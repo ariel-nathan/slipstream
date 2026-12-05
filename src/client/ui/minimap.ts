@@ -3,10 +3,9 @@
  * frame only blits it and draws the kart dots.
  */
 import type { KartView, Track } from "../../sim/index.ts";
+import { kartColor } from "../render/colors.ts";
 
-export function kartColor(id: number): string {
-	return `hsl(${Math.round(((id * 5) % 12) * 30)} 85% 60%)`;
-}
+export { kartColor };
 
 export class Minimap {
 	readonly el: HTMLCanvasElement;

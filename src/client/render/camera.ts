@@ -141,8 +141,8 @@ export class ChaseCamera {
 		const first = this.mode !== "orbit";
 		this.mode = "orbit";
 		this.orbitA += dt * 0.09;
-		const r = 26 + Math.sin(this.time * 0.13) * 8;
-		const h = 7 + Math.sin(this.time * 0.21) * 3;
+		const r = 30 + Math.sin(this.time * 0.13) * 6;
+		const h = 14 + Math.sin(this.time * 0.21) * 3;
 		const desired = _v.set(
 			c.x + Math.sin(this.orbitA) * r,
 			c.y + h,

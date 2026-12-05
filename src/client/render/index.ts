@@ -79,10 +79,7 @@ export interface Renderer {
 }
 
 /** CSS colour of kart `id`'s paint (matches the 3D karts; for HUD/minimap). */
-export function kartColor(id: number): string {
-	const hex = KART_PAINTS[((id % 12) + 12) % 12] as number;
-	return `#${hex.toString(16).padStart(6, "0")}`;
-}
+export { kartColor } from "./colors.ts";
 
 interface World {
 	info: TrackInfo;
@@ -339,7 +336,7 @@ export async function createRenderer(
 			const w = world;
 			if (!w) return;
 			karts.update(frame.karts, dt, time, particles);
-			particles.update(dt);
+			particles.update(dt, camera.position);
 			const k = frame.focus >= 0 ? frame.karts[frame.focus] : undefined;
 			if (!k) {
 				const lead =

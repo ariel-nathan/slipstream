@@ -215,7 +215,8 @@ export class Particles {
 		a[o + 11] = p.b;
 	}
 
-	update(dt: number): void {
+	/** Advance particles. `cam` (camera world position) shrinks puffs that drift into the lens. */
+	update(dt: number, cam?: { x: number; y: number; z: number }): void {
 		// glow: integrate, compact dead ones, write GPU arrays
 		const g = this.glow;
 		const gp = this.gPos.array as Float32Array;
@@ -289,7 +290,15 @@ export class Particles {
 			pp[w * 4] = p[q] as number;
 			pp[w * 4 + 1] = p[q + 1] as number;
 			pp[w * 4 + 2] = p[q + 2] as number;
-			pp[w * 4 + 3] = (p[q + 8] as number) * (0.3 + 1.1 * grow) * shrink;
+			let near = 1;
+			if (cam) {
+				const dx = (p[q] as number) - cam.x;
+				const dy = (p[q + 1] as number) - cam.y;
+				const dz = (p[q + 2] as number) - cam.z;
+				const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+				near = Math.min(1, Math.max(0, (d - 2.5) / 4));
+			}
+			pp[w * 4 + 3] = (p[q + 8] as number) * (0.3 + 1.1 * grow) * shrink * near;
 			pc[w * 4] = p[q + 9] as number;
 			pc[w * 4 + 1] = p[q + 10] as number;
 			pc[w * 4 + 2] = p[q + 11] as number;

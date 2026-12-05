@@ -399,7 +399,7 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 			const drifting = k.drift !== 0 && !k.air && k.speed > 4;
 			if (drifting) {
 				const lvl = Math.max(0, Math.min(3, k.driftLevel));
-				s.smokeAcc += dt * 14 * fx.rate;
+				s.smokeAcc += dt * 10 * fx.rate;
 				while (s.smokeAcc >= 1) {
 					s.smokeAcc -= 1;
 					const side = Math.random() < 0.5 ? 1 : -1;
@@ -414,8 +414,8 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 						r: 0.92,
 						g: 0.92,
 						b: 0.95,
-						size: 0.13 + Math.random() * 0.12,
-						life: 0.35 + Math.random() * 0.25,
+						size: 0.1 + Math.random() * 0.08,
+						life: 0.3 + Math.random() * 0.2,
 					});
 				}
 				if (lvl > 0) {

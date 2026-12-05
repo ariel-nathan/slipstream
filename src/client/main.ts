@@ -454,6 +454,9 @@ let fpsFrames = 0;
 let fpsAt = lastNow;
 let fps = 0;
 
+/** Debug: ?autopilot lets the bot brain drive the player's kart (testing). */
+const AUTOPILOT = new URLSearchParams(location.search).has("autopilot");
+
 if (new URLSearchParams(location.search).has("debug"))
 	Object.assign(window, {
 		slipstream: {
@@ -479,7 +482,7 @@ function frame(now: number) {
 	const w0 = lastWorld;
 	const localDone = (w0?.karts[local]?.finishTick ?? -1) >= 0;
 	let send: Input;
-	if (mode === "race" && !localDone && !spectating)
+	if (mode === "race" && !localDone && !spectating && !AUTOPILOT)
 		send = { steer: input.steer, buttons: input.buttons };
 	else if (w0) send = botInput(w0, track, local, BOT_SKILL);
 	else send = { steer: 0, buttons: 0 };
