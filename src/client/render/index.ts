@@ -298,7 +298,17 @@ export async function createRenderer(
 	if (debug) {
 		(globalThis as Record<string, unknown>).__slipstreamRender = Object.assign(
 			debug,
-			{ renderer, scene, camera, world: () => world, times: () => buildTimes },
+			{
+				renderer,
+				scene,
+				camera,
+				sun,
+				mats,
+				uniforms,
+				particles: () => particles,
+				world: () => world,
+				times: () => buildTimes,
+			},
 		);
 	}
 
@@ -363,6 +373,7 @@ export async function createRenderer(
 				focusPos.set(lx, ly, lz);
 			}
 			sky.follow(camera);
+			mats.viewPos.value.copy(camera.position);
 			// Centre the shadow box a little ahead of the camera.
 			tmpV.set(0, 0, -1).applyQuaternion(camera.quaternion);
 			tmpV.y = 0;
