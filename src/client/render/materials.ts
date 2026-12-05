@@ -1,9 +1,12 @@
 // Shared materials. Keep this list short: every distinct material is a shader
 // program, and three builds those lazily (we warm them with compileAsync).
 import {
+	abs,
 	attribute,
+	dot,
 	Fn,
 	float,
+	floor,
 	hash,
 	instanceIndex,
 	mix,
@@ -45,8 +48,14 @@ export interface Materials {
 	ramp: THREE.DataTexture;
 	/** Static props: palette colour only. */
 	world: THREE.MeshToonNodeMaterial;
-	/** Kart bodies + wheels: palette with per-instance paint (attribute "paint"). */
+	/** Balloons and item pods: palette with per-instance paint (attribute "paint"). */
 	paint: THREE.MeshToonNodeMaterial;
+	/**
+	 * Kart bodies + wheels: per-instance looks. Vertices whose gate doesn't
+	 * match the instance's looks collapse (render/kartgeo.ts); U offsets pick
+	 * a paint channel: 1 primary, 2 accent, 3 helmet, 4 visor.
+	 */
+	kart: THREE.MeshToonNodeMaterial;
 	/** Instanced foliage: wind sway in the vertex stage + per-instance leaf tint. */
 	foliage: THREE.MeshToonNodeMaterial;
 	/** Main view camera position (drives the foliage sway distance fade). */
@@ -87,6 +96,33 @@ export function createMaterials(palette: THREE.DataTexture): Materials {
 		const p2 = p.mul(0.3).add(vec3(0.62, 0.62, 0.66));
 		const c = mix(base, base.mul(p), primary);
 		return vec4(mix(c, base.mul(p2), secondary), 1);
+	})();
+
+	const kart = toon(palette, ramp);
+	kart.name = "kart";
+	kart.positionNode = Fn(() => {
+		const look = attribute("klook", "vec4");
+		const mask = attribute("kpaint", "vec4").w;
+		const sel = attribute("ksel", "vec4");
+		const opt = attribute("kopt", "vec2");
+		const match = step(abs(dot(sel, look).sub(opt.x)), 0.5);
+		// Number segments: bit opt.y (a power of two, 0 = none) of the mask.
+		const bit = floor(mask.div(opt.y.max(1))).mod(2);
+		const lit = mix(float(1), bit, step(0.5, opt.y));
+		return positionLocal.mul(match.mul(lit));
+	})();
+	kart.colorNode = Fn(() => {
+		const u = uv();
+		const base = texture(palette, u).rgb;
+		const ch = floor(u.x);
+		const is = (k: number) => step(abs(ch.sub(k)), 0.5);
+		const p = vec3(1)
+			.mul(is(0))
+			.add(attribute("kpaint", "vec4").xyz.mul(is(1)))
+			.add(attribute("kaccent", "vec3").mul(is(2)))
+			.add(attribute("khelm", "vec3").mul(is(3)))
+			.add(attribute("kvisor", "vec3").mul(is(4)));
+		return vec4(base.mul(p), 1);
 	})();
 
 	// Foliage: vertices above ~0.5 m sway; leaf texels are shifted to one of 4
@@ -165,11 +201,12 @@ export function createMaterials(palette: THREE.DataTexture): Materials {
 		ramp,
 		world,
 		paint,
+		kart,
 		foliage,
 		viewPos,
 		sway,
 		crowd,
 		flag,
-		all: [world, paint, foliage, crowd, flag],
+		all: [world, paint, kart, foliage, crowd, flag],
 	};
 }

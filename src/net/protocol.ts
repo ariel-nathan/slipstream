@@ -12,8 +12,10 @@ import {
 	type ReplayChunk,
 	TICK_RATE,
 } from "../sim/index.ts";
+import { decodeLooks, encodeLooks, LOOKS_BYTES, type Looks } from "./looks.ts";
 
-export const PROTOCOL_VERSION = 4;
+/** v5: Join carries the player's Looks; RaceInfo carries per-kart looks. */
+export const PROTOCOL_VERSION = 5;
 
 /** Server sends a snapshot every this many ticks (60 Hz / 2 = 30 Hz). */
 export const SNAPSHOT_INTERVAL = 2;
@@ -62,10 +64,21 @@ export interface RaceInfo {
 	items: boolean;
 	/** Names of connected players without a seat (joined mid-race), in join order. */
 	spectators: string[];
+	/**
+	 * Per kart index: the looks of the player who has (or had) the seat this
+	 * race, null for a bot seat (clients derive bot looks from the seed).
+	 */
+	looks: (Looks | null)[];
 }
 
 export type ClientMsg =
-	| { type: typeof Msg.Join; name: string; time: number }
+	| {
+			type: typeof Msg.Join;
+			name: string;
+			time: number;
+			/** Cosmetic only; the server cleans it (null = none sent). */
+			looks?: Looks | null;
+	  }
 	| {
 			type: typeof Msg.Input;
 			raceId: number;
@@ -312,6 +325,12 @@ function writeRace(w: Writer, r: RaceInfo): void {
 	const spectators = r.spectators.slice(0, 255);
 	w.u8(spectators.length);
 	for (const name of spectators) w.str(name);
+	// v5: per kart, 0 = bot seat or 1 + LOOKS_BYTES.
+	for (let i = 0; i < r.kartCount; i++) {
+		const l = r.looks[i];
+		w.u8(l ? 1 : 0);
+		if (l) w.bytes(encodeLooks(l));
+	}
 }
 
 function readRace(r: Reader): RaceInfo {
@@ -325,7 +344,20 @@ function readRace(r: Reader): RaceInfo {
 	for (let i = 0; i < kartCount; i++) names.push(r.str());
 	const spectators: string[] = [];
 	for (let n = r.u8(); n > 0; n--) spectators.push(r.str());
-	return { raceId, seed, kartCount, kartIndex, names, bots, items, spectators };
+	const looks: (Looks | null)[] = [];
+	for (let i = 0; i < kartCount && r.more(); i++)
+		looks.push(r.u8() ? decodeLooks(r.take(LOOKS_BYTES)) : null);
+	return {
+		raceId,
+		seed,
+		kartCount,
+		kartIndex,
+		names,
+		bots,
+		items,
+		spectators,
+		looks,
+	};
 }
 
 /** u8 status (0 none, 1 more to come, 2 complete), then the chunk. */
@@ -379,6 +411,7 @@ export function encodeClient(m: ClientMsg): Uint8Array {
 	switch (m.type) {
 		case Msg.Join:
 			w.u8(PROTOCOL_VERSION).f64(m.time).str(cleanName(m.name));
+			if (m.looks) w.bytes(encodeLooks(m.looks));
 			break;
 		case Msg.Input:
 			w.u16(m.raceId).u32(m.latestTick).u8(m.inputs.length);
@@ -411,7 +444,10 @@ export function decodeClient(data: Uint8Array): ClientMsg | null {
 			case Msg.Join: {
 				r.u8(); // version
 				const time = r.f64();
-				return { type, time, name: cleanName(r.str()) };
+				const name = cleanName(r.str());
+				// Older clients send no looks; decodeLooks clamps every byte.
+				const looks = r.more() ? decodeLooks(r.rest()) : null;
+				return { type, time, name, looks };
 			}
 			case Msg.Input: {
 				const raceId = r.u16();

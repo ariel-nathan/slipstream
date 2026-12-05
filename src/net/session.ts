@@ -18,6 +18,7 @@ import {
 	portConnection,
 	webSocketConnection,
 } from "./connections.ts";
+import type { Looks } from "./looks.ts";
 import type { Connection } from "./transport.ts";
 import {
 	webTransportConnection,
@@ -32,6 +33,8 @@ export interface SessionOptions {
 	karts?: number;
 	/** Display name for the local player. */
 	name?: string;
+	/** Cosmetic looks for the local player's kart (sent with Join). */
+	looks?: Looks;
 	/** Items on (default true). Online: applies when the room is new. */
 	items?: boolean;
 	/** Solo only: run the Room in this thread instead of a Web Worker (debugging). */
@@ -174,11 +177,12 @@ async function startWorker(
 	karts: number,
 	name: string | undefined,
 	items: boolean,
+	looks: Looks | undefined,
 ): Promise<NetSession> {
 	const worker = new Worker(workerUrl(), { type: "module", name: "room" });
 	const channel = new MessageChannel();
 	const conn = portConnection(channel.port1);
-	const client = new NetClient(conn, { name });
+	const client = new NetClient(conn, { name, looks });
 	worker.postMessage(
 		{ type: "init", seed, karts, items, port: channel.port2 },
 		[channel.port2],
@@ -217,6 +221,7 @@ async function startInline(
 	karts: number,
 	name: string | undefined,
 	items: boolean,
+	looks: Looks | undefined,
 ): Promise<NetSession> {
 	const { Room } = await import("../server/room.ts");
 	const room = new Room({
@@ -228,7 +233,7 @@ async function startInline(
 	});
 	const [clientEnd, roomEnd] = createPipe();
 	room.join(roomEnd);
-	const client = new NetClient(clientEnd, { name });
+	const client = new NetClient(clientEnd, { name, looks });
 	const timer = setInterval(() => room.advance(performance.now()), 4);
 	room.advance(performance.now());
 	await client.ready;
@@ -246,12 +251,12 @@ export async function createLocalSession(
 	const items = opts.items ?? true;
 	if (!opts.inline && typeof Worker !== "undefined") {
 		try {
-			return await startWorker(opts.seed, karts, opts.name, items);
+			return await startWorker(opts.seed, karts, opts.name, items, opts.looks);
 		} catch (e) {
 			console.warn("slipstream: solo worker unavailable, running inline", e);
 		}
 	}
-	return startInline(opts.seed, karts, opts.name, items);
+	return startInline(opts.seed, karts, opts.name, items, opts.looks);
 }
 
 /**
@@ -296,7 +301,7 @@ export async function createOnlineSession(
 						hello,
 						hash,
 					);
-					return await connectSession(conn, opts.name);
+					return await connectSession(conn, opts.name, opts.looks);
 				}
 			} catch (e) {
 				console.warn("slipstream: WebTransport failed, using WebSocket", e);
@@ -309,7 +314,7 @@ export async function createOnlineSession(
 	base.searchParams.set("seed", String(hello.seed));
 	if (opts.karts) base.searchParams.set("karts", String(opts.karts));
 	if (!hello.items) base.searchParams.set("items", "0");
-	return connectSession(webSocketConnection(base.href), opts.name);
+	return connectSession(webSocketConnection(base.href), opts.name, opts.looks);
 }
 
 /** GET /transport response (mirrors src/server/main.ts TransportInfo). */
@@ -321,8 +326,10 @@ interface TransportInfo {
 export async function connectSession(
 	conn: Connection,
 	name?: string,
+	looks?: Looks,
 ): Promise<NetSession> {
-	const client = new NetClient(conn, { name });
+	const client = new NetClient(conn, { name, looks });
+
 	await client.ready;
 	return wrap(client, () => {});
 }

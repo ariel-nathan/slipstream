@@ -30,7 +30,10 @@ export function navigate(root: HTMLElement, action: MenuAction): boolean {
 			const step = Number(cur.step) || 1;
 			const v = Math.min(
 				Number(cur.max),
-				Math.max(Number(cur.min), Number(cur.value) + dir * step * 5),
+				Math.max(
+					Number(cur.min),
+					Number(cur.value) + dir * (Number(cur.dataset.navStep) || step * 5),
+				),
 			);
 			cur.value = String(v);
 			cur.dispatchEvent(new Event("input", { bubbles: true }));

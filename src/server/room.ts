@@ -18,6 +18,7 @@
  *   request (Msg.ReplayRequest), so a client can watch while the room moves on.
  */
 
+import type { Looks } from "../net/looks.ts";
 import {
 	botName,
 	botSkill,
@@ -82,6 +83,8 @@ interface Player {
 	id: number;
 	conn: Connection;
 	name: string;
+	/** Cosmetic looks sent with Join (already cleaned), relayed in RaceInfo. */
+	looks: Looks | null;
 	/** Seat in the current race, -1 = spectating. */
 	kart: number;
 	/** Buffered inputs by tick. */
@@ -102,6 +105,8 @@ export class Room {
 	private readonly kartCount: number;
 	private readonly seats: (Player | null)[];
 	private readonly names: string[];
+	/** Looks per seat this race (kept when a bot takes over a seat). */
+	private readonly looks: (Looks | null)[];
 	private readonly applied: Input[];
 	private readonly players: Player[] = [];
 	private nextPlayerId = 1;
@@ -124,6 +129,7 @@ export class Room {
 		this.replay = Replay.start(this.world, this.seed);
 		this.seats = new Array(this.kartCount).fill(null);
 		this.names = Array.from({ length: this.kartCount }, (_, i) => botName(i));
+		this.looks = new Array(this.kartCount).fill(null);
 		this.applied = Array.from({ length: this.kartCount }, () => ({
 			...NEUTRAL_INPUT,
 		}));
@@ -157,7 +163,7 @@ export class Room {
 				if (player) return;
 				// Full: the client sees the connection close before Welcome.
 				if (this.players.length >= MAX_PLAYERS) conn.close();
-				else player = this.addPlayer(conn, m.name, m.time);
+				else player = this.addPlayer(conn, m.name, m.time, m.looks ?? null);
 				return;
 			}
 			if (!player) return;
@@ -228,11 +234,17 @@ export class Room {
 
 	// ------------------------------------------------------------ internals
 
-	private addPlayer(conn: Connection, name: string, time: number): Player {
+	private addPlayer(
+		conn: Connection,
+		name: string,
+		time: number,
+		looks: Looks | null,
+	): Player {
 		const p: Player = {
 			id: this.nextPlayerId++,
 			conn,
 			name,
+			looks,
 			kart: -1,
 			inputs: new Map(),
 			last: { ...NEUTRAL_INPUT },
@@ -273,6 +285,7 @@ export class Room {
 		p.kart = kart;
 		this.seats[kart] = p;
 		this.names[kart] = p.name;
+		this.looks[kart] = p.looks;
 	}
 
 	private onInput(
@@ -360,6 +373,7 @@ export class Room {
 			bots: this.botMask(),
 			items: this.world.items,
 			spectators: this.players.filter((o) => o.kart < 0).map((o) => o.name),
+			looks: [...this.looks],
 		};
 	}
 
@@ -418,6 +432,7 @@ export class Room {
 		this.seats.fill(null);
 		for (let k = 0; k < this.kartCount; k++) {
 			this.names[k] = botName(k);
+			this.looks[k] = null;
 			this.applied[k] = { ...NEUTRAL_INPUT };
 		}
 		for (const p of this.players) {

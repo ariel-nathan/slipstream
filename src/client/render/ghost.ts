@@ -10,8 +10,16 @@
 // drops the outline first so it never clutters the view.
 import { dot, Fn, texture, uniform, uv, vec3, vec4 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import { DEFAULT_LOOKS } from "../../net/looks.ts";
 import type { KartView } from "../../sim/index.ts";
-import { buildBody, buildWheel, WHEELS } from "./karts.ts";
+import {
+	bodyLook,
+	buildBody,
+	buildWheel,
+	gatedCopy,
+	WHEELS,
+	wheelLook,
+} from "./kartgeo.ts";
 import { damp } from "./rng.ts";
 
 /** A replayed pose. `opacity` (0..1) lets the shell fade it in and out. */
@@ -69,17 +77,32 @@ function merge(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
 	return out;
 }
 
+/** Only the parts of the classic kart (no number), as a plain geometry. */
+function gated(
+	geo: THREE.BufferGeometry,
+	look: readonly number[],
+): THREE.BufferGeometry {
+	const out = gatedCopy(geo, look, 0);
+	geo.dispose();
+	return out;
+}
+
 function buildGhostGeometry(): THREE.BufferGeometry {
 	const m = new THREE.Matrix4();
 	const s = new THREE.Matrix4();
+	const looks = { ...DEFAULT_LOOKS, decal: 0, number: 0 };
+	const wheel = gated(buildWheel(), wheelLook(looks));
 	const wheels = WHEELS.map(([x, y, z, r, front]) =>
-		buildWheel().applyMatrix4(
-			m
-				.makeTranslation(x, y, z)
-				.multiply(s.makeScale(front ? 0.24 : 0.3, r, r)),
-		),
+		wheel
+			.clone()
+			.applyMatrix4(
+				m
+					.makeTranslation(x, y, z)
+					.multiply(s.makeScale(front ? 0.24 : 0.3, r, r)),
+			),
 	);
-	return merge([buildBody(), ...wheels]);
+	wheel.dispose();
+	return merge([gated(buildBody(), bodyLook(looks)), ...wheels]);
 }
 
 const smooth = (a: number, b: number, v: number) => {

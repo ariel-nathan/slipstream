@@ -45,7 +45,13 @@ export class GeoBuilder {
 		src: THREE.BufferGeometry,
 		m: THREE.Matrix4,
 		color: ColorName,
-		opts: { flat?: boolean; paint?: Paint; colorOffset?: number } = {},
+		opts: {
+			flat?: boolean;
+			paint?: Paint;
+			colorOffset?: number;
+			/** Whole-texture offset on U (kart paint channels, see karts.ts). */
+			channel?: number;
+		} = {},
 	): this {
 		const flat = opts.flat ?? true;
 		const g = src.index ? src.toNonIndexed() : src.clone();
@@ -54,7 +60,7 @@ export class GeoBuilder {
 		const p = g.getAttribute("position");
 		const n = g.getAttribute("normal");
 		const [u, v] = palUV(color, opts.colorOffset ?? 0);
-		const pu = u + (opts.paint === 1 ? 1 : 0);
+		const pu = u + (opts.paint === 1 ? 1 : 0) + (opts.channel ?? 0);
 		const pv = v + (opts.paint === 2 ? 1 : 0);
 		for (let i = 0; i < p.count; i++) {
 			this.pos.push(p.getX(i), p.getY(i), p.getZ(i));

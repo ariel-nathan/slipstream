@@ -7,6 +7,7 @@
  * (scripts/build.ts), else port 8787 on the page's own host, which is where
  * `bun scripts/server.ts` (and `bun dev`) put it.
  */
+import type { Looks } from "../net/looks.ts";
 import type { NetSession } from "../net/session.ts";
 
 declare const __SLIPSTREAM_SERVER__: string | undefined;
@@ -121,6 +122,8 @@ export interface JoinOptions {
 	name: string;
 	/** Items on, used only if the room is new. */
 	items: boolean;
+	/** Cosmetic looks, shown to everyone in the room. */
+	looks?: Looks;
 }
 
 export interface Joined {
