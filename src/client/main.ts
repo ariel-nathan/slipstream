@@ -20,7 +20,7 @@ import {
 	VMAX,
 	type World,
 } from "../sim/index.ts";
-import { GameAudio } from "./audio/index.ts";
+import { GameAudio, type MusicCue, type MusicState } from "./audio/index.ts";
 import { cloud } from "./cloud/api.ts";
 import type { CloudUi } from "./cloud/ui.ts";
 import { dailyLabel, dailySeed } from "./daily.ts";
@@ -162,6 +162,7 @@ const rumble = new Rumble(
 rumble.enabled = settings.vibration;
 const audio = new GameAudio();
 audio.setVolume(settings.volume, settings.muted);
+audio.setMusicVolume(settings.musicVolume);
 audio.calm = settings.calm;
 const hud = new Hud(ui);
 hud.calm = settings.calm;
@@ -1127,6 +1128,9 @@ settingsScreen.onChange = (s, key) => {
 		case "muted":
 			audio.setVolume(s.volume, s.muted);
 			break;
+		case "musicVolume":
+			audio.setMusicVolume(s.musicVolume);
+			break;
 		case "name":
 			refreshNames();
 			break;
@@ -1288,6 +1292,38 @@ function sharpAhead(t: Track, s: number): boolean {
 		if (Math.abs(c) > SHARP_CURVATURE) return true;
 	}
 	return false;
+}
+
+// ---- Music: what the soundtrack should play for the screen and race state --
+
+function musicFor(
+	w: World,
+	local: number,
+	view: KartView | undefined,
+): MusicState {
+	const me = w.karts[local];
+	const racing = mode === "race" && w.phase === "racing";
+	// Finished: the finish sting (audio.finish) hands over to the results loop.
+	const done = (me?.finishTick ?? -1) >= 0;
+	let cue: MusicCue = "none";
+	if (mode === "title") cue = "title";
+	else if (mode === "lobby") cue = "lobby";
+	else if (mode === "results") cue = "results";
+	else if (mode === "replay") cue = "race";
+	else if (mode === "race")
+		cue = done || w.phase === "finished" ? "results" : racing ? "race" : "none";
+	const inRace = racing && !done && !!me;
+	const env = (mode === "replay" && replay ? replay.track : track).theme.env;
+	const menu = overlay === "pause" || overlay === "lost";
+	return {
+		cue,
+		env,
+		final: inRace && (me?.lap ?? 0) >= w.laps - 1,
+		boost: inRace && view?.boosting === true,
+		front: inRace && me?.place === 1 && w.karts.length > 1,
+		level: menu ? 0.6 : mode === "replay" ? 0.75 : 1,
+		muffle: menu || (overlay === "settings" && mode === "race"),
+	};
 }
 
 // ---- Impact frames + hitstop (render/audio only; the sim never pauses) -----
@@ -1695,6 +1731,7 @@ function frame(now: number) {
 	}
 
 	// Audio
+	audio.setMusic(musicFor(curr, local, mv));
 	const fv = focus >= 0 ? (shown[focus] ?? null) : null;
 	audio.update({
 		listener: fv,

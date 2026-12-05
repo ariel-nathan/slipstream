@@ -322,7 +322,8 @@ export class SettingsScreen extends Screen {
 		rows.append(this.controlsSlot);
 		section("Sound");
 		rows.append(
-			this.row("Volume", this.slider()),
+			this.row("Volume", this.slider("volume", "Volume")),
+			this.row("Music", this.slider("musicVolume", "Music volume")),
 			this.row("Mute", this.toggle("muted")),
 		);
 		section("Profile");
@@ -444,15 +445,15 @@ export class SettingsScreen extends Screen {
 
 	private syncs: (() => void)[] = [];
 
-	private slider(): HTMLElement {
-		const out = h("span", "slider-v", `${Math.round(this.s.volume * 100)}`);
+	private slider(key: "volume" | "musicVolume", label: string): HTMLElement {
+		const out = h("span", "slider-v", `${Math.round(this.s[key] * 100)}`);
 		const input = h("input", {
 			type: "range",
 			min: 0,
 			max: 100,
 			step: 1,
-			value: Math.round(this.s.volume * 100),
-			"aria-label": "Volume",
+			value: Math.round(this.s[key] * 100),
+			"aria-label": label,
 		});
 		const sync = () => {
 			input.style.setProperty("--v", `${input.value}%`);
@@ -460,9 +461,9 @@ export class SettingsScreen extends Screen {
 		};
 		sync();
 		input.addEventListener("input", () => {
-			this.s.volume = Number(input.value) / 100;
+			this.s[key] = Number(input.value) / 100;
 			sync();
-			this.emit("volume");
+			this.emit(key);
 		});
 		return h("div", "slider", input, out);
 	}
