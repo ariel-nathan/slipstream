@@ -8,11 +8,14 @@ import {
 	instanceIndex,
 	mix,
 	normalLocal,
+	positionGeometry,
 	positionLocal,
 	sin,
+	smoothstep,
 	step,
 	texture,
 	time,
+	uniform,
 	uv,
 	vec2,
 	vec3,
@@ -46,6 +49,8 @@ export interface Materials {
 	paint: THREE.MeshToonNodeMaterial;
 	/** Instanced foliage: wind sway in the vertex stage + per-instance leaf tint. */
 	foliage: THREE.MeshToonNodeMaterial;
+	/** Main view camera position (drives the foliage sway distance fade). */
+	viewPos: { value: THREE.Vector3 };
 	/** Crowd blobs: bob up and down, per-instance shirt colour. */
 	crowd: THREE.MeshToonNodeMaterial;
 	/** Flags: cloth wave. */
@@ -87,20 +92,30 @@ export function createMaterials(palette: THREE.DataTexture): Materials {
 	const foliage = toon(palette, ramp);
 	foliage.name = "foliage";
 	const h = hash(instanceIndex.add(17));
+	// Main camera position (not the shadow camera's) so shadows sway in step.
+	const viewPos = uniform(new THREE.Vector3());
 	foliage.positionNode = Fn(() => {
+		// NB: three applies the instance matrix *before* positionNode, so
+		// positionLocal here is already in world space (the tile meshes sit at
+		// the origin). Height within the tree must come from the raw geometry,
+		// otherwise trees on hills sway by metres.
 		const p = positionLocal;
-		const k = p.y.max(0).mul(0.09).pow(2);
+		const k = positionGeometry.y.max(0).mul(0.09).pow(2);
 		const ph = h.mul(6.283);
 		const w = sin(time.mul(1.3).add(ph))
 			.mul(0.6)
 			.add(sin(time.mul(2.9).add(ph.mul(2))).mul(0.25));
+		// Gentle near-field sway only: far trees are a few pixels wide and any
+		// sub-pixel motion reads as shimmer.
+		const near = smoothstep(110, 45, p.sub(viewPos).length());
+		const s = w.mul(k).mul(near);
 		// Several shapes share one geometry; collapse those that are not this
 		// instance's kind (one draw call per tile instead of one per shape).
 		const keep = step(
 			attribute("variant", "float").sub(attribute("kind", "float")).abs(),
 			0.5,
 		);
-		return p.add(vec3(w.mul(k), 0, w.mul(k).mul(0.6))).mul(keep);
+		return p.add(vec3(s, 0, s.mul(0.6))).mul(keep);
 	})();
 	foliage.colorNode = Fn(() => {
 		const u = uv();
@@ -147,6 +162,7 @@ export function createMaterials(palette: THREE.DataTexture): Materials {
 		world,
 		paint,
 		foliage,
+		viewPos,
 		crowd,
 		flag,
 		all: [world, paint, foliage, crowd, flag],

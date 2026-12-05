@@ -14,6 +14,7 @@ import {
 	mix,
 	mod,
 	mx_noise_float,
+	round,
 	smoothstep,
 	step,
 	uniform,
@@ -60,7 +61,10 @@ export function createRoadMaterial(ramp: THREE.Texture): RoadMaterial {
 		);
 		const paint = color(0xf3f0e8);
 		// Centre dashes.
-		const dash = step(al, 0.13).mul(step(fract(s.div(9)), 0.45));
+		// Stripe periods are stretched a hair so a whole number fits the lap
+		// (no stub dash / kerb block at the s = 0 seam).
+		const dashP = uLen.div(round(uLen.div(9)));
+		const dash = step(al, 0.13).mul(step(fract(s.div(dashP)), 0.45));
 		asphalt.assign(mix(asphalt, paint, dash.mul(0.75)));
 		// Solid edge lines inboard of the kerbs.
 		const edgeLat = hw.sub(kw).sub(0.35);
@@ -88,7 +92,7 @@ export function createRoadMaterial(ramp: THREE.Texture): RoadMaterial {
 
 		// Kerbs: red/white blocks, wider in corners (kw comes from curvature).
 		const inKerb = step(hw.sub(kw), al);
-		const blocks = step(0.5, fract(s.div(2.6)));
+		const blocks = step(0.5, fract(s.div(uLen.div(round(uLen.div(2.6))))));
 		const kerbCol = mix(color(0xe8403b), color(0xf7f4ee), blocks);
 		// A thin dark seam where kerb meets asphalt and a soft 3D bevel.
 		const kt = al.sub(hw.sub(kw)).div(max(kw, 0.01));
@@ -231,11 +235,15 @@ export function createTrackMeshes(
 	const Nv = v();
 	const inward = v();
 	const bStep = Math.max(1, Math.round(2.0 / t.spacing));
+	// Last segment closes the loop exactly (no overlap with the first one,
+	// which z-fought at the seam whenever count was not a multiple of bStep).
+	const next = (r: number) => (r + bStep >= n ? 0 : r + bStep);
+	const blockP = t.length / (2 * Math.max(1, Math.round(t.length / 5.2)));
 	for (let r = 0; r < n; r += bStep) {
 		const i = r;
-		const j = (r + bStep) % n;
-		const sMid = (r + bStep * 0.5) * t.spacing;
-		const block = Math.floor(sMid / 2.6) % 2;
+		const j = next(r);
+		const sMid = (r + Math.min(bStep, n - r) * 0.5) * t.spacing;
+		const block = Math.floor(sMid / blockP) % 2;
 		const corner = Math.abs(info.curvature[i] as number) > 0.012;
 		// Straights: blue/white blocks. Corners: yellow/blue, so the barrier
 		// never reads as a second red/white kerb.
@@ -304,8 +312,10 @@ export function createTrackMeshes(
 			);
 			put(new THREE.BoxGeometry(0.8, 0.25, 0.8), sx * pillarX, 7.1, 0, "red");
 		}
-		const span = pillarX * 2;
-		put(new THREE.BoxGeometry(span + 0.7, 1.5, 0.5), 0, 6.2, 0, "darkMetal");
+		// The beam ends are buried in the pillars (never coplanar with a pillar
+		// face) and the checker banner fills only the clear span between them.
+		put(new THREE.BoxGeometry(pillarX * 2, 1.5, 0.5), 0, 6.2, 0, "darkMetal");
+		const span = (pillarX - 0.35) * 2 - 0.04;
 		const cells = Math.max(8, Math.round(span / 1.0));
 		const cw = span / cells;
 		for (let k = 0; k < cells; k++) {
@@ -367,7 +377,7 @@ export function createTrackMeshes(
 	// Road underside so bridges are not see-through from below.
 	for (let r = 0; r < n; r += bStep) {
 		const i = r;
-		const j = (r + bStep) % n;
+		const j = next(r);
 		const gi = info.py(i) - heightAt(info.px(i), info.pz(i));
 		if (gi < 1.5) continue;
 		const hi = info.halfWidth(i);

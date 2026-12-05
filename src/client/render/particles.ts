@@ -2,21 +2,30 @@
 // works). Two systems, one draw call each:
 //  - glow: additive camera-facing streaks in HDR (sparks, flames, air lines);
 //    they also write the emissive MRT target so bloom picks them up.
-//  - puffs: opaque toon blobs that grow and shrink (smoke, dust, bump puffs);
-//    being opaque they get the ink outline like everything else.
+//  - puffs: light, self-lit cartoon smoke/dust blobs (two flat tones, soft
+//    rim) that pop out, drift up and dissolve. Alpha blended and kept out of
+//    the depth / normal / emissive targets, so they never read as solid rocks
+//    or pick up ink lines.
 import {
 	attribute,
 	cameraProjectionMatrix,
 	cameraViewMatrix,
+	dot,
 	Fn,
 	length,
+	mix,
 	mrt,
+	normalGeometry,
+	normalView,
 	positionGeometry,
 	positionLocal,
+	positionViewDirection,
 	select,
 	smoothstep,
+	step,
 	varying,
 	vec2,
+	vec3,
 	vec4,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
@@ -54,6 +63,34 @@ export interface PuffSpawn {
 }
 
 const GLOW_STRIDE = 16;
+/** Fixed key light for the two-tone puff shading (up and a little sideways). */
+const PUFF_LIGHT = vec3(0.35, 0.85, 0.4).normalize();
+
+/** A small cartoon cloud: one big lobe and two smaller ones (unit radius). */
+function cloudGeometry(): THREE.BufferGeometry {
+	const lobes: [number, number, number, number, number][] = [
+		// radius, x, y, z, detail
+		[0.8, 0, 0, 0, 1],
+		[0.55, 0.6, -0.15, 0.2, 0],
+		[0.5, -0.45, 0.1, -0.4, 0],
+	];
+	const pos: number[] = [];
+	const nrm: number[] = [];
+	for (const [r, x, y, z, d] of lobes) {
+		const g = new THREE.IcosahedronGeometry(r, d);
+		const p = g.getAttribute("position");
+		const n = g.getAttribute("normal");
+		for (let i = 0; i < p.count; i++) {
+			pos.push(p.getX(i) + x, p.getY(i) + y, p.getZ(i) + z);
+			nrm.push(n.getX(i), n.getY(i), n.getZ(i));
+		}
+		g.dispose();
+	}
+	const out = new THREE.BufferGeometry();
+	out.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+	out.setAttribute("normal", new THREE.Float32BufferAttribute(nrm, 3));
+	return out;
+}
 const PUFF_STRIDE = 12;
 
 export class Particles {
@@ -71,11 +108,13 @@ export class Particles {
 	private gCol: THREE.InstancedBufferAttribute;
 	private pPos: THREE.InstancedBufferAttribute;
 	private pCol: THREE.InstancedBufferAttribute;
+	private glowAttrs: THREE.InstancedBufferAttribute[];
+	private puffAttrs: THREE.InstancedBufferAttribute[];
 	readonly materials: THREE.Material[];
 	/** Emission multiplier (quality). */
 	rate = 1;
 
-	constructor(glowMax: number, puffMax: number, ramp: THREE.Texture) {
+	constructor(glowMax: number, puffMax: number) {
 		this.glowMax = glowMax;
 		this.puffMax = puffMax;
 		this.glow = new Float32Array(glowMax * GLOW_STRIDE);
@@ -145,11 +184,10 @@ export class Particles {
 		glowMesh.name = "glow-particles";
 
 		// --- puffs
-		const ico = new THREE.IcosahedronGeometry(1, 1);
+		const cloud = cloudGeometry();
 		this.puffGeo = new THREE.InstancedBufferGeometry();
-		this.puffGeo.index = ico.index;
-		this.puffGeo.setAttribute("position", ico.getAttribute("position"));
-		this.puffGeo.setAttribute("normal", ico.getAttribute("normal"));
+		this.puffGeo.setAttribute("position", cloud.getAttribute("position"));
+		this.puffGeo.setAttribute("normal", cloud.getAttribute("normal"));
 		this.pPos = new THREE.InstancedBufferAttribute(
 			new Float32Array(puffMax * 4),
 			4,
@@ -163,15 +201,37 @@ export class Particles {
 		this.puffGeo.setAttribute("iPos", this.pPos);
 		this.puffGeo.setAttribute("iCol", this.pCol);
 		this.puffGeo.instanceCount = 0;
-		const pm = new THREE.MeshToonNodeMaterial({ gradientMap: ramp });
+		const pm = new THREE.MeshBasicNodeMaterial({
+			transparent: true,
+			depthWrite: false,
+		});
 		pm.name = "puff";
 		const pp = attribute("iPos", "vec4");
-		pm.positionNode = positionLocal.mul(pp.w).add(pp.xyz);
-		pm.colorNode = vec4(attribute("iCol", "vec4").rgb, 1);
+		pm.positionNode = positionLocal
+			.mul(vec3(pp.w, pp.w.mul(0.85), pp.w))
+			.add(pp.xyz);
+		const pcol = varying(attribute("iCol", "vec4"));
+		pm.colorNode = Fn(() => {
+			// Two flat tones: a bright top and a cool underside (toon look), then
+			// a soft rim so the silhouette dissolves instead of reading as solid.
+			const lit = step(0.1, dot(normalGeometry, PUFF_LIGHT));
+			const tone = mix(vec3(0.8, 0.85, 0.97), vec3(1), lit);
+			const facing = dot(normalView, positionViewDirection).max(0);
+			const rim = smoothstep(0.04, 0.3, facing);
+			// Self-lit and a little over 1 so tone mapping keeps it white.
+			return vec4(pcol.rgb.mul(tone).mul(1.45), pcol.a.mul(rim));
+		})();
+		pm.mrtNode = mrt({
+			emissive: vec4(0, 0, 0, 0),
+			normal: vec4(0, 0, 0, 0),
+		});
 		const puffMesh = new THREE.Mesh(this.puffGeo, pm);
 		puffMesh.frustumCulled = false;
+		puffMesh.renderOrder = 9;
 		puffMesh.name = "puff-particles";
 
+		this.glowAttrs = [this.gPos, this.gVel, this.gCol];
+		this.puffAttrs = [this.pPos, this.pCol];
 		this.group.add(puffMesh, glowMesh);
 		this.materials = [gm, pm];
 	}
@@ -257,7 +317,7 @@ export class Particles {
 		this.glowCount = w;
 		this.glowGeo.instanceCount = w;
 		if (w > 0) {
-			for (const a of [this.gPos, this.gVel, this.gCol]) {
+			for (const a of this.glowAttrs) {
 				a.clearUpdateRanges();
 				a.addUpdateRange(0, w * 4);
 				a.needsUpdate = true;
@@ -274,9 +334,9 @@ export class Particles {
 			const age = (p[o + 6] as number) + dt;
 			const life = p[o + 7] as number;
 			if (age >= life) continue;
-			const drag = Math.exp(-3 * dt);
+			const drag = Math.exp(-4 * dt);
 			p[o + 3] = (p[o + 3] as number) * drag;
-			p[o + 4] = (p[o + 4] as number) * drag + 0.8 * dt;
+			p[o + 4] = (p[o + 4] as number) * drag + 1.2 * dt;
 			p[o + 5] = (p[o + 5] as number) * drag;
 			p[o] = (p[o] as number) + (p[o + 3] as number) * dt;
 			p[o + 1] = (p[o + 1] as number) + (p[o + 4] as number) * dt;
@@ -285,8 +345,10 @@ export class Particles {
 			if (w !== k) p.copyWithin(w * PUFF_STRIDE, o, o + PUFF_STRIDE);
 			const q = w * PUFF_STRIDE;
 			const t = age / life;
-			const grow = Math.sqrt(Math.min(1, t / 0.6));
-			const shrink = 1 - t * t * t;
+			// Pop out fast, keep growing gently, dissolve (alpha) toward the end.
+			const grow = Math.sqrt(Math.min(1, t / 0.25));
+			const shrink = 1 - t * t * 0.35;
+			const fade = (1 - t * t) * Math.min(1, t * 15);
 			pp[w * 4] = p[q] as number;
 			pp[w * 4 + 1] = p[q + 1] as number;
 			pp[w * 4 + 2] = p[q + 2] as number;
@@ -298,17 +360,18 @@ export class Particles {
 				const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
 				near = Math.min(1, Math.max(0, (d - 2.5) / 4));
 			}
-			pp[w * 4 + 3] = (p[q + 8] as number) * (0.3 + 1.1 * grow) * shrink * near;
+			pp[w * 4 + 3] =
+				(p[q + 8] as number) * (0.4 + 0.9 * grow + 0.5 * t) * shrink * near;
 			pc[w * 4] = p[q + 9] as number;
 			pc[w * 4 + 1] = p[q + 10] as number;
 			pc[w * 4 + 2] = p[q + 11] as number;
-			pc[w * 4 + 3] = 1;
+			pc[w * 4 + 3] = fade * 0.9;
 			w++;
 		}
 		this.puffCount = w;
 		this.puffGeo.instanceCount = w;
 		if (w > 0) {
-			for (const a of [this.pPos, this.pCol]) {
+			for (const a of this.puffAttrs) {
 				a.clearUpdateRanges();
 				a.addUpdateRange(0, w * 4);
 				a.needsUpdate = true;

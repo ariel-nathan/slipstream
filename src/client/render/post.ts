@@ -98,16 +98,20 @@ export function createPost(
 	const outlined = Fn(() => {
 		const uv0 = screenUV;
 		const col = colorNode.sample(uv0).rgb.toVar();
+		const zc = invZ(uv0);
+		const dist = float(1).div(zc);
 		// Hand-drawn wobble: thickness varies along the line, boiling ~5x/s.
+		// It settles with distance: on small far silhouettes (trees on the
+		// hills) a boiling line reads as the objects themselves jittering.
 		const step = floor(time.mul(5)).mul(uBoil);
 		const px = screenUV.mul(screenSize);
 		const wob = mx_noise_float(vec3(px.mul(0.035), step.mul(7.13)));
-		const thick = uThick.mul(wob.mul(0.45).add(1.0));
+		const wobAmt = smoothstep(90, 25, dist).mul(0.45);
+		const thick = uThick.mul(wob.mul(wobAmt).add(1.0));
 		const texel = vec2(1).div(screenSize).mul(thick);
 		const ox = vec2(texel.x, 0);
 		const oy = vec2(0, texel.y);
 
-		const zc = invZ(uv0);
 		const zl = invZ(uv0.sub(ox));
 		const zr = invZ(uv0.add(ox));
 		const zd = invZ(uv0.sub(oy));
@@ -124,7 +128,6 @@ export function createPost(
 		);
 		const normalEdge = smoothstep(0.55, 0.3, nd);
 
-		const dist = float(1).div(zc);
 		const fade = smoothstep(high ? 260 : 140, high ? 40 : 25, dist);
 		const edge = max(depthEdge, normalEdge.mul(0.85)).mul(fade);
 		const ink = vec3(0.045, 0.035, 0.09);

@@ -13,6 +13,11 @@ import type { TrackInfo } from "./trackinfo.ts";
 export interface Scenery {
 	group: THREE.Group;
 	update(time: number): void;
+	/**
+	 * Highest scenery point (world Y) within a few metres of (x, z), or -Infinity
+	 * where there is nothing tall. Lets cameras keep clear of props and trees.
+	 */
+	skyline(x: number, z: number): number;
 	dispose(): void;
 }
 
@@ -226,6 +231,15 @@ function combine(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
 	return out;
 }
 
+/**
+ * Instanced capacity floor. Below the uniform-buffer limit (64 KB = 1024
+ * matrices) three bakes the instance count into the shader, so every tile
+ * with a different count became its own program (and new tracks compiled
+ * fresh ones). Past it, instance matrices are vertex attributes and one
+ * program serves every count; `mesh.count` limits what is drawn.
+ */
+const INSTANCE_CAPACITY = 1025;
+
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
 const _p = new THREE.Vector3();
@@ -299,6 +313,33 @@ export function createScenery(
 		keepOut.push({ x, z, r: 12 });
 	}
 
+	// --- Skyline: coarse grid of the tallest thing in each cell (camera clearance).
+	const SKY_CELL = 4;
+	const skyX0 = terrain.minX;
+	const skyZ0 = terrain.minZ;
+	const skyW = Math.max(1, Math.ceil((terrain.maxX - terrain.minX) / SKY_CELL));
+	const skyH = Math.max(1, Math.ceil((terrain.maxZ - terrain.minZ) / SKY_CELL));
+	const sky = new Float32Array(skyW * skyH).fill(-Infinity);
+	/** Raise the skyline to `top` over a disc of radius `rad` around (x, z). */
+	const block = (x: number, z: number, rad: number, top: number) => {
+		const i0 = Math.max(0, Math.floor((x - rad - skyX0) / SKY_CELL));
+		const i1 = Math.min(skyW - 1, Math.floor((x + rad - skyX0) / SKY_CELL));
+		const j0 = Math.max(0, Math.floor((z - rad - skyZ0) / SKY_CELL));
+		const j1 = Math.min(skyH - 1, Math.floor((z + rad - skyZ0) / SKY_CELL));
+		for (let j = j0; j <= j1; j++) {
+			for (let i = i0; i <= i1; i++) {
+				const k = j * skyW + i;
+				if ((sky[k] as number) < top) sky[k] = top;
+			}
+		}
+	};
+	const skyline = (x: number, z: number) => {
+		const i = Math.floor((x - skyX0) / SKY_CELL);
+		const j = Math.floor((z - skyZ0) / SKY_CELL);
+		if (i < 0 || j < 0 || i >= skyW || j >= skyH) return -Infinity;
+		return sky[j * skyW + i] as number;
+	};
+
 	// --- Scatter.
 	const TILE = 360;
 	type Kind = "round" | "pine" | "rock" | "bush";
@@ -360,6 +401,8 @@ export function createScenery(
 			_p.set(jx, y - 0.15, jz);
 			_m.compose(_p, _q, _s);
 			push(kind, jx, jz, _m);
+			if (kind === "round" || kind === "pine")
+				block(jx, jz, 2.4 * scale + 1, y + 7.2 * scale);
 		}
 	}
 	// One instanced mesh per tile and group (trees / small stuff). The shared
@@ -395,17 +438,18 @@ export function createScenery(
 				}
 			}
 			if (mats4.length === 0) continue;
+			const cap = Math.max(mats4.length, INSTANCE_CAPACITY);
 			const g = new THREE.BufferGeometry();
 			for (const a of ["position", "normal", "uv", "variant"]) {
 				g.setAttribute(a, base.getAttribute(a));
 			}
-			g.setAttribute(
-				"kind",
-				new THREE.InstancedBufferAttribute(new Float32Array(kindVals), 1),
-			);
+			const kindArr = new Float32Array(cap);
+			kindArr.set(kindVals);
+			g.setAttribute("kind", new THREE.InstancedBufferAttribute(kindArr, 1));
 			g.boundingSphere = base.boundingSphere;
 			tileGeos.push(g);
-			const im = new THREE.InstancedMesh(g, mats.foliage, mats4.length);
+			const im = new THREE.InstancedMesh(g, mats.foliage, cap);
+			im.count = mats4.length;
 			mats4.forEach((m, k) => {
 				im.setMatrixAt(k, m);
 			});
@@ -486,6 +530,13 @@ export function createScenery(
 	standMesh.receiveShadow = true;
 	standMesh.name = "grandstand";
 	group.add(standMesh);
+	// Roof footprint (it overhangs the front by ~2 m): a row of discs.
+	for (let x = -standLen / 2 - 1; x <= standLen / 2 + 1; x += 2) {
+		for (const zz of [1.5, -tiers * 0.625, -tiers * 1.25 - 1]) {
+			_p.set(x, 0, zz).applyMatrix4(standM);
+			block(_p.x, _p.z, 2.5, standY + 10);
+		}
+	}
 
 	const people: THREE.Matrix4[] = [];
 	const rp = rng(seed + 404);
@@ -507,7 +558,7 @@ export function createScenery(
 	const crowd = new THREE.InstancedMesh(
 		sh.person,
 		mats.crowd,
-		Math.max(1, people.length),
+		Math.max(INSTANCE_CAPACITY, people.length),
 	);
 	people.forEach((m, k) => {
 		crowd.setMatrixAt(k, m);
@@ -599,6 +650,7 @@ export function createScenery(
 	disposables.push(flagGeo);
 	const flags = new THREE.Mesh(flagGeo, mats.flag);
 	flags.castShadow = true;
+	flags.receiveShadow = true;
 	flags.name = "flags";
 	group.add(flags);
 
@@ -619,9 +671,11 @@ export function createScenery(
 			},
 		);
 	}
+	for (const p of poles) block(p.x, p.z, 1.5, p.y + 6.7);
 	poles.length = 0;
 	let blades: THREE.Mesh | null = null;
 	if (mill) {
+		block(mill.x, mill.z, 10, mill.y + 20);
 		const base = new THREE.Matrix4().makeRotationY(mill.face);
 		base.setPosition(mill.x, mill.y - 0.5, mill.z);
 		const L = (
@@ -673,6 +727,8 @@ export function createScenery(
 		blades.position.copy(hub);
 		blades.rotation.set(0, mill.face, 0, "YXZ");
 		blades.castShadow = true;
+		// Same shader variant as the other world props (no extra pipeline).
+		blades.receiveShadow = true;
 		blades.name = "windmill-blades";
 		group.add(blades);
 	}
@@ -716,6 +772,7 @@ export function createScenery(
 	disposables.push(balGeo);
 	const balloonMesh = new THREE.InstancedMesh(balGeo, mats.paint, BAL);
 	balloonMesh.castShadow = true;
+	balloonMesh.receiveShadow = true;
 	balloonMesh.frustumCulled = false;
 	balloonMesh.name = "balloons";
 	group.add(balloonMesh);
@@ -740,9 +797,24 @@ export function createScenery(
 	};
 	update(0);
 
+	// Start gantry pillars (built with the track meshes): 7.3 m tall.
+	{
+		const g0 = idxAt(s0);
+		const f = hframe(g0);
+		const off = info.halfWidth(g0) + 1;
+		for (const sd of [-1, 1])
+			block(
+				info.px(g0) + f.rx * sd * off,
+				info.pz(g0) + f.rz * sd * off,
+				1.5,
+				info.py(g0) + 7.4,
+			);
+	}
+
 	return {
 		group,
 		update,
+		skyline,
 		dispose() {
 			for (const g of disposables) g.dispose();
 			for (const g of tileGeos) {

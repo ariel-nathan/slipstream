@@ -20,12 +20,7 @@ import type { KartView, Track } from "../../sim/index.ts";
 import { ChaseCamera } from "./camera.ts";
 import { createKarts } from "./karts.ts";
 import { createMaterials } from "./materials.ts";
-import {
-	createPalette,
-	fillPalette,
-	KART_PAINTS,
-	themeFromHue,
-} from "./palette.ts";
+import { createPalette, fillPalette, themeFromHue } from "./palette.ts";
 import { Particles } from "./particles.ts";
 import { createPost, type Post, type PostUniforms } from "./post.ts";
 import { hash2 } from "./rng.ts";
@@ -95,10 +90,16 @@ export async function createRenderer(
 	opts: RenderOptions,
 ): Promise<Renderer> {
 	const options: RenderOptions = { ...opts };
+	const params =
+		typeof location !== "undefined"
+			? new URLSearchParams(location.search)
+			: new URLSearchParams();
 	const renderer = new THREE.WebGPURenderer({
 		canvas,
 		antialias: false,
 		powerPreference: "high-performance",
+		// ?webgl forces the WebGL2 fallback backend (for testing it).
+		forceWebGL: params.has("webgl"),
 	});
 	await renderer.init();
 	renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -137,12 +138,12 @@ export async function createRenderer(
 	const karts = createKarts(mats.paint);
 	scene.add(karts.group);
 
-	let particles = new Particles(1, 1, mats.ramp);
+	let particles = new Particles(1, 1);
 	const makeParticles = () => {
 		const high = options.quality === "high";
 		scene.remove(particles.group);
 		particles.dispose();
-		particles = new Particles(high ? 1800 : 600, high ? 420 : 160, mats.ramp);
+		particles = new Particles(high ? 1800 : 600, high ? 420 : 160);
 		particles.rate = high ? 1 : 0.5;
 		scene.add(particles.group);
 	};
@@ -197,12 +198,23 @@ export async function createRenderer(
 		sky.sunDir.copy(sunDir);
 	};
 
+	/**
+	 * The previous world is freed a couple of frames after the new one has
+	 * drawn: disposing it first would release shader programs that the new
+	 * world needs straight away, recompiling them (a hitch on every new track).
+	 */
+	let retired: { world: World; frames: number } | null = null;
+	const disposeWorld = (w: World) => {
+		w.trackMeshes.dispose();
+		w.terrain.dispose();
+		w.scenery.dispose();
+	};
 	const buildWorld = (t: Track) => {
+		if (retired) disposeWorld(retired.world);
+		retired = null;
 		if (world) {
 			scene.remove(world.group);
-			world.trackMeshes.dispose();
-			world.terrain.dispose();
-			world.scenery.dispose();
+			retired = { world, frames: 2 };
 		}
 		applyTheme(t);
 		const b0 = performance.now();
@@ -277,28 +289,59 @@ export async function createRenderer(
 		const px = height * pixelRatio;
 		uniforms.thickness.value = Math.max(1, (px / 1080) * 1.4);
 	};
+	/**
+	 * Build every pipeline up front. compileAsync only builds what the camera
+	 * can see, so frustum culling is lifted meanwhile: otherwise props that come
+	 * into view later (windmill, far tiles) or effects that first appear
+	 * mid-race would compile then and hitch.
+	 */
+	const precompile = async () => {
+		particles.primeForCompile();
+		const culled: THREE.Object3D[] = [];
+		scene.traverse((o) => {
+			if (o.frustumCulled) {
+				o.frustumCulled = false;
+				culled.push(o);
+			}
+		});
+		try {
+			await post.compile();
+		} catch (e) {
+			console.warn("[render] precompile failed", e);
+		}
+		for (const o of culled) o.frustumCulled = true;
+		particles.clear();
+	};
 	karts.update([], 0, 0, null);
-	particles.primeForCompile();
 	camera.position.set(orbitAt.x + 30, orbitAt.y + 12, orbitAt.z + 30);
 	camera.lookAt(orbitAt);
 	placeSun(orbitAt);
-	try {
-		await post.compile();
-	} catch (e) {
-		console.warn("[render] precompile failed", e);
-	}
-	particles.clear();
+	await precompile();
 
-	// Dev-only inspection hook (?rdebug): renderer.info, scene, and a camera
-	// override { pos: [x,y,z], look: [x,y,z] } for screenshots.
-	const debug: { cam?: { pos: number[]; look: number[] } } | null =
+	// Dev-only inspection hook (?rdebug): renderer.info, scene, a camera
+	// override { pos: [x,y,z], look: [x,y,z] } and `freeze` for screenshots.
+	const debug: {
+		cam?: { pos: number[]; look: number[] };
+		/** Hold the current frame (effects, karts, camera) for inspection. */
+		freeze?: boolean;
+	} | null =
 		typeof location !== "undefined" && location.search.includes("rdebug")
 			? {}
 			: null;
 	if (debug) {
 		(globalThis as Record<string, unknown>).__slipstreamRender = Object.assign(
 			debug,
-			{ renderer, scene, camera, world: () => world, times: () => buildTimes },
+			{
+				renderer,
+				scene,
+				camera,
+				sun,
+				mats,
+				uniforms,
+				particles: () => particles,
+				world: () => world,
+				times: () => buildTimes,
+			},
 		);
 	}
 
@@ -335,6 +378,10 @@ export async function createRenderer(
 			time += dt;
 			const w = world;
 			if (!w) return;
+			if (debug?.freeze) {
+				post.pipeline.render();
+				return;
+			}
 			karts.update(frame.karts, dt, time, particles);
 			particles.update(dt, camera.position);
 			const k = frame.focus >= 0 ? frame.karts[frame.focus] : undefined;
@@ -342,7 +389,8 @@ export async function createRenderer(
 				const lead =
 					frame.leader !== undefined ? frame.karts[frame.leader] : undefined;
 				if (lead) orbitAt.set(lead.x, lead.y, lead.z);
-				else ChaseCamera.startOf(currentTrack, orbitAt);
+				else if (!packCentre(frame.karts, orbitAt))
+					ChaseCamera.startOf(currentTrack, orbitAt);
 			}
 			chase.update({
 				kart: k,
@@ -352,6 +400,7 @@ export async function createRenderer(
 				calm: options.calm,
 				heightAt: w.terrain.heightAt,
 				keepInside,
+				skyline: w.scenery.skyline,
 			});
 			if (k) focusPos.set(k.x, k.y, k.z);
 			else focusPos.copy(orbitAt);
@@ -363,6 +412,7 @@ export async function createRenderer(
 				focusPos.set(lx, ly, lz);
 			}
 			sky.follow(camera);
+			mats.viewPos.value.copy(camera.position);
 			// Centre the shadow box a little ahead of the camera.
 			tmpV.set(0, 0, -1).applyQuaternion(camera.quaternion);
 			tmpV.y = 0;
@@ -373,6 +423,10 @@ export async function createRenderer(
 			uniforms.speedLines.value = options.calm ? 0 : chase.boostAmount;
 			uniforms.boil.value = options.calm ? 0 : 1;
 			post.pipeline.render();
+			if (retired && --retired.frames <= 0) {
+				disposeWorld(retired.world);
+				retired = null;
+			}
 		},
 		setTrack(t) {
 			currentTrack = t;
@@ -388,6 +442,7 @@ export async function createRenderer(
 				applyShadowQuality();
 				makeParticles();
 				buildWorld(currentTrack);
+				void precompile();
 			}
 		},
 		resize(wd, ht, pr) {
@@ -401,11 +456,8 @@ export async function createRenderer(
 			updateThickness();
 		},
 		dispose() {
-			if (world) {
-				world.trackMeshes.dispose();
-				world.terrain.dispose();
-				world.scenery.dispose();
-			}
+			if (world) disposeWorld(world);
+			if (retired) disposeWorld(retired.world);
 			post.dispose();
 			karts.dispose();
 			particles.dispose();
@@ -421,5 +473,47 @@ export async function createRenderer(
 	};
 }
 
+/**
+ * Centre of the biggest bunch of karts (the kart with the most neighbours
+ * within 22 m, averaged with them), so the title orbit frames the pack on the
+ * grid and keeps following the main group once the attract race spreads out.
+ */
+function packCentre(karts: readonly KartView[], out: THREE.Vector3): boolean {
+	let best = -1;
+	let bestN = -1;
+	let prevN = -1;
+	for (let i = 0; i < karts.length; i++) {
+		const a = karts[i] as KartView;
+		let cnt = 0;
+		for (const b of karts) {
+			const dx = a.x - b.x;
+			const dz = a.z - b.z;
+			if (dx * dx + dz * dz < 22 * 22) cnt++;
+		}
+		if (i === packPrev) prevN = cnt;
+		if (cnt > bestN) {
+			bestN = cnt;
+			best = i;
+		}
+	}
+	// Hysteresis: only switch groups for a clearly bigger one (no ping-pong).
+	if (prevN >= 0 && prevN >= bestN - 1) {
+		best = packPrev;
+		bestN = prevN;
+	}
+	packPrev = best;
+	const c = karts[best];
+	if (!c) return false;
+	out.set(0, 0, 0);
+	for (const b of karts) {
+		const dx = c.x - b.x;
+		const dz = c.z - b.z;
+		if (dx * dx + dz * dz < 22 * 22) out.add(_pk.set(b.x, b.y, b.z));
+	}
+	out.multiplyScalar(1 / bestN);
+	return true;
+}
+let packPrev = -1;
+const _pk = new THREE.Vector3();
 const _zero = new THREE.Vector3();
 const _yUp = new THREE.Vector3(0, 1, 0);
