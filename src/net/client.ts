@@ -12,7 +12,9 @@
  *   The visual jump is folded into a per-kart render offset that decays in
  *   ~100 ms; the offset is applied to copies, never to sim history.
  * - Clock sync: nudges the local tick rate by up to ±2% to hold the
- *   server-reported input slack near TARGET_SLACK; hard-resyncs when far off.
+ *   server-reported input slack near TARGET_SLACK. When far off it jumps
+ *   forward (behind) or drains the excess lead at reduced speed (ahead), so
+ *   the karts never stand still while the clock corrects.
  */
 import {
 	botInput,
@@ -58,6 +60,14 @@ const SNAP_DISTANCE = 8;
 const HARD_RESYNC_TICKS = 8;
 /** Smoothed slack error (ticks) that also triggers a resync. */
 const SOFT_RESYNC_TICKS = 3;
+/**
+ * When our clock runs too far ahead it gives the lead back by running at
+ * (1 - DRAIN_FRACTION) speed instead of stopping: stepping it back would hold
+ * every kart still for the whole error (a visible freeze).
+ */
+const DRAIN_FRACTION = 0.25;
+/** Leads bigger than this (ticks) are cut at once instead of drained. */
+const MAX_DRAIN_TICKS = 30;
 const PING_INTERVAL_MS = 1000;
 
 type Snapshot = Extract<ServerMsg, { type: typeof Msg.Snapshot }>;
@@ -150,12 +160,21 @@ export class NetClient {
 	private tickF = 0;
 	private lastNow = -1;
 	private rate = 1;
+	/** Ticks of excess lead still to give back (see DRAIN_FRACTION). */
+	private drain = 0;
 	private slackEma: number | null = null;
+	/**
+	 * `ping` is still the Join -> Welcome round trip, which also counts the
+	 * room's start-up (solo: the worker booting). The first Pong replaces it.
+	 */
+	private pingFromJoin = true;
 	/** Ignore slack reports until this time (ms): they predate the last resync. */
 	private holdSlackUntil = 0;
 	private lastPing = -Infinity;
 
 	private pending: Snapshot | null = null;
+	/** this.now() when `pending` arrived. */
+	private pendingAt = 0;
 	private lastSnapTick = -1;
 	private offsets: Offset[] = [];
 	private outPrev: World | null = null;
@@ -268,13 +287,20 @@ export class NetClient {
 			this.lastPing = nowMs;
 			this.conn.send(encodeClient({ type: Msg.Ping, time: this.now() }), false);
 		}
+		// Advance the clock before applying the snapshot: if that re-places the
+		// clock (adopt), the placement already covers the time since the last
+		// frame. Adding it on top after a long first frame (renderer start-up)
+		// ran us up to a second ahead, then froze the karts to give it back.
+		const elapsed = (dtMs / TICK_MS) * this.rate;
+		const giveBack = Math.min(this.drain, elapsed * DRAIN_FRACTION);
+		this.drain -= giveBack;
+		this.tickF += elapsed - giveBack;
 		if (this.pending) {
 			const s = this.pending;
 			this.pending = null;
 			this.applySnapshot(s);
 		}
 
-		this.tickF += (dtMs / TICK_MS) * this.rate;
 		let steps = 0;
 		if (this.synced) {
 			const target = Math.floor(this.tickF);
@@ -313,6 +339,12 @@ export class NetClient {
 				this.playerId = m.playerId;
 				this.ping = Math.max(0, this.now() - m.time);
 				this.onRace(m.race, m.serverTick);
+				// Measure the real RTT right away: the host may not call update()
+				// for a while (renderer start-up) and the next placement needs it.
+				this.conn.send(
+					encodeClient({ type: Msg.Ping, time: this.now() }),
+					false,
+				);
 				this.resolveReady();
 				break;
 			case Msg.Race:
@@ -320,11 +352,18 @@ export class NetClient {
 				break;
 			case Msg.Snapshot:
 				if (m.raceId !== this.raceId) return;
-				if (!this.pending || m.tick > this.pending.tick) this.pending = m;
+				if (!this.pending || m.tick > this.pending.tick) {
+					this.pending = m;
+					this.pendingAt = this.now();
+				}
 				break;
 			case Msg.Pong: {
 				const rtt = Math.max(0, this.now() - m.time);
-				this.ping = this.ping === 0 ? rtt : this.ping + (rtt - this.ping) * 0.2;
+				this.ping =
+					this.pingFromJoin || this.ping === 0
+						? rtt
+						: this.ping + (rtt - this.ping) * 0.2;
+				this.pingFromJoin = false;
 				break;
 			}
 		}
@@ -367,17 +406,40 @@ export class NetClient {
 		this.resync(serverTick);
 	}
 
-	/** Place our clock RTT + slack ahead of the server's `serverTick`. */
-	private resync(serverTick: number): void {
-		this.tickF = serverTick + this.ping / TICK_MS + TARGET_SLACK + 0.5;
+	/**
+	 * Place our clock RTT + slack ahead of the server's `serverTick`, as
+	 * reported in a message that has waited `ageMs` since it arrived.
+	 */
+	private resync(serverTick: number, ageMs = 0): void {
+		this.tickF =
+			serverTick + (this.ping + ageMs) / TICK_MS + TARGET_SLACK + 0.5;
+		this.drain = 0;
 		// Anchor the clock now: time until the first update() still counts.
 		if (this.lastNow < 0) this.lastNow = this.now();
 		this.holdSlack();
 	}
 
+	/**
+	 * Correct the clock by `ticks` after a slack report. Behind: jump forward
+	 * now (late inputs cost mispredictions). Ahead: drain the lead smoothly.
+	 */
+	private shiftClock(ticks: number): void {
+		if (ticks >= 0 || -ticks > MAX_DRAIN_TICKS) {
+			this.tickF += ticks;
+			this.drain = 0;
+		} else this.drain = -ticks;
+		this.holdSlack();
+		this.stats.resyncs++;
+	}
+
 	private holdSlack(): void {
+		// Slack reports lag the correction by a round trip (and the drain).
 		this.holdSlackUntil =
-			Math.max(0, this.lastNow) + this.ping * 1.5 + 4 * TICK_MS * 2 + 50;
+			Math.max(0, this.lastNow) +
+			this.ping * 1.5 +
+			4 * TICK_MS * 2 +
+			50 +
+			(this.drain * TICK_MS) / DRAIN_FRACTION;
 		this.slackEma = null;
 		this.rate = 1;
 	}
@@ -414,7 +476,7 @@ export class NetClient {
 			this.worlds.fill(undefined);
 			this.storeHistory(this.world);
 			for (const o of this.offsets) o.x = o.y = o.z = o.yaw = 0;
-			this.resync(s.tick);
+			this.resync(s.tick, Math.max(0, this.now() - this.pendingAt));
 			this.synced = true;
 			this.stats.adopts++;
 			return;
@@ -475,9 +537,7 @@ export class NetClient {
 		if (s.ack < 0 || this.lastNow < this.holdSlackUntil) return;
 		const err = s.slack - TARGET_SLACK;
 		if (Math.abs(err) > HARD_RESYNC_TICKS) {
-			this.tickF -= err;
-			this.holdSlack();
-			this.stats.resyncs++;
+			this.shiftClock(-err);
 			return;
 		}
 		// Start from "on target" so one jittery sample cannot trigger a resync.
@@ -485,10 +545,8 @@ export class NetClient {
 		this.slackEma = prev + (s.slack - prev) * 0.15;
 		const e = this.slackEma - TARGET_SLACK;
 		if (Math.abs(e) > SOFT_RESYNC_TICKS) {
-			// Consistently off by several ticks: jump rather than crawl at 2%.
-			this.tickF -= e;
-			this.holdSlack();
-			this.stats.resyncs++;
+			// Consistently off by several ticks: correct rather than crawl at 2%.
+			this.shiftClock(-e);
 			return;
 		}
 		this.rate = 1 - Math.max(-0.02, Math.min(0.02, e * 0.01));
