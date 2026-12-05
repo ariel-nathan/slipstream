@@ -12,7 +12,7 @@ export const Button = {
 	Brake: 2,
 	Drift: 4,
 	Item: 8,
-	/** Respawn on the track centreline (instant reset). */
+	/** Respawn on the track centreline at the current spot, facing forward (instant reset). Edge-triggered. */
 	Reset: 16,
 } as const;
 
@@ -49,6 +49,11 @@ export interface Track {
 	right: Float64Array;
 	/** Full drivable road width in metres (wall to wall). */
 	width: Float64Array;
+	/**
+	 * Signed horizontal curvature per sample (1/m, lightly smoothed; positive =
+	 * the road turns right). Handy for kerbs, signage and camera.
+	 */
+	curvature: Float64Array;
 	/** Arc-length of lap gates, in order; gates[0] is the start/finish line. */
 	gates: number[];
 	/** Visual/style parameters chosen from the seed (palette index, scenery density...). */
@@ -118,13 +123,24 @@ export interface KartState {
 	driftLevel: number;
 	/** Remaining boost ticks (>0 = boosting). */
 	boost: number;
-	/** Race progress. lap counts completed laps; progress is laps*length + s for ranking. */
+	/**
+	 * Race progress. lap counts completed laps: it is -1 on the grid (behind
+	 * the line), becomes 0 when the kart first crosses gates[0] at the start,
+	 * and the kart finishes when lap reaches World.laps. HUD lap = clamp(lap + 1, 1, laps).
+	 * Gates must be passed in order (nextGate indexes track.gates); reversing
+	 * over a gate un-passes it. progress = lap*length + s (continuous, negative
+	 * on the grid) and drives ranking. Frozen once the kart finishes.
+	 */
 	lap: number;
 	nextGate: number;
 	progress: number;
-	/** 1-based race position, recomputed every tick. */
+	/**
+	 * 1-based race position, recomputed every tick while racing: finished karts
+	 * first (by finishTick), then by progress, ties by id. Frozen when the phase
+	 * becomes "finished".
+	 */
 	place: number;
-	/** Tick the kart crossed the finish line, or -1. */
+	/** Tick the kart crossed the finish line, or -1 (stays -1 for karts timed out by the 30 s rule). */
 	finishTick: number;
 	/** Ticks since this kart last touched the ground (0 = grounded). */
 	air: number;
@@ -132,8 +148,30 @@ export interface KartState {
 	draft: number;
 	/** Impact speed (m/s) of a collision this tick, 0 if none. For audio/camera. */
 	bump: number;
+	/* ---- Sim-internal bookkeeping (part of the state for rollback; renderers may ignore). ---- */
+	/** Input buttons seen last tick (edge detection: hop, drift, reset). */
+	buttons: number;
+	/** Seconds of drift charge accumulated (driftLevel thresholds: 0.6 / 1.3 / 2.2). */
+	driftCharge: number;
+	/** Ticks left in which steering will turn a Drift press into a drift. */
+	driftArm: number;
+	/** 1 after a drift was cancelled (brake/wall) until Drift is released. */
+	driftLock: number;
+	/** Ticks of post-respawn grace: no kart collisions, no boosts/draft. */
+	grace: number;
+	/** Ticks spent stuck / going the wrong way (auto-respawn at 3 s). */
+	stuck: number;
+	/** Ticks Accel has been held during the countdown (start boost if pressed in the last 0.4 s). */
+	startHold: number;
 }
 
+/**
+ * countdown: karts frozen on the grid for COUNTDOWN_TICKS (holding Accel only
+ * in the final 0.4 s earns a start boost). racing: the race. finished: all
+ * karts finished, or 30 s passed since the first finisher. Karts keep
+ * simulating in every phase after the countdown (feed finished karts bot
+ * inputs); results (lap, progress, finishTick, place) are frozen.
+ */
 export type Phase = "countdown" | "racing" | "finished";
 
 export interface World {
@@ -164,4 +202,6 @@ export interface KartView {
 	air: boolean;
 	draft: number;
 	bump: number;
+	/** Respawn grace (blink the kart; it passes through others). */
+	ghost: boolean;
 }

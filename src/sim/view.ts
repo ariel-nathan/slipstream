@@ -37,6 +37,7 @@ export function interpolateKart(
 	out.air = b.air > 3;
 	out.draft = b.draft;
 	out.bump = b.bump;
+	out.ghost = b.grace > 0;
 	return out;
 }
 
@@ -58,5 +59,6 @@ export function emptyKartView(): KartView {
 		air: false,
 		draft: 0,
 		bump: 0,
+		ghost: false,
 	};
 }
