@@ -66,6 +66,44 @@ export function trackStyle(seed: number): { env: Environment; layout: Layout } {
 interface Built {
 	track: Track;
 	score: number;
+	/** How it was made, for specFromSeed (trackspec.ts). */
+	shape: BuiltShape;
+}
+
+/**
+ * The polygon a track was built from and what was rolled for it: enough for
+ * trackspec.ts to turn any seed into an editable spec (specFromSeed).
+ */
+export interface BuiltShape {
+	/** Polygon corners after the length rescale (m) and their fillet picks (0..1). */
+	px: number[];
+	pz: number[];
+	picks: number[];
+	/** mulberry32 state the hills, width, palette and name were rolled from. */
+	hillSeed: number;
+	/** Start line as a fraction of the planar loop. */
+	start: number;
+	/** Crests: centre and half-width as lap fractions from the start line. */
+	crests: { at: number; half: number }[];
+}
+
+/**
+ * Knobs of a hand-made track (trackspec.ts); generated tracks have none. The
+ * polygon is used as is (no length rescale).
+ */
+export interface CustomShape {
+	/** Start line as a fraction of the planar loop, null = the calmest stretch. */
+	start: number | null;
+	/** Hill amplitude factor (1 = the environment's usual). */
+	hills: number;
+	/** Number of crests, null = rolled as for a generated track. */
+	crests: number | null;
+	/** Elevation and width offsets (m) by planar arc length on the dense loop. */
+	offsets(
+		x: Float64Array,
+		z: Float64Array,
+		cum: Float64Array,
+	): { elev(s: number): number; width(s: number): number };
 }
 
 /** Layout features found by scoreFeatures. */
@@ -172,6 +210,21 @@ const HILLS: Record<Environment, [number, number]> = {
 };
 
 export function generateTrack(seed: number): Track {
+	return generateBuilt(seed).track;
+}
+
+/** The polygon and rolls behind generateTrack(seed) (see BuiltShape). */
+export function seedShape(seed: number): {
+	env: Environment;
+	layout: Layout;
+	shape: BuiltShape;
+} {
+	const built = generateBuilt(seed);
+	const { env, layout } = built.track.theme;
+	return { env, layout, shape: built.shape };
+}
+
+function generateBuilt(seed: number): Built {
 	const { env, layout } = trackStyle(seed);
 	const accept = PROFILES[layout].accept;
 	let best: Built | null = null;
@@ -183,10 +236,10 @@ export function generateTrack(seed: number): Track {
 			layout,
 		);
 		if (!built) continue;
-		if (built.score >= accept) return built.track;
+		if (built.score >= accept) return built;
 		if (!best || built.score > best.score) best = built;
 	}
-	return best ? best.track : buildFallback(seed, env);
+	return best ?? buildFallback(seed, env);
 }
 
 function buildCandidate(
@@ -196,7 +249,14 @@ function buildCandidate(
 	layout: Layout,
 ): Built | null {
 	const P = PROFILES[layout];
-	const rng = mulberry32(sub);
+	// Calls are counted: mulberry32's state after k calls is sub + k * step,
+	// which lets specFromSeed resume the stream where buildFromPolygon took it.
+	const stream = mulberry32(sub);
+	let calls = 0;
+	const rng = () => {
+		calls++;
+		return stream();
+	};
 	const targetLen = P.len[0] + P.len[1] * rng();
 	const n = P.points[0] + Math.floor(rng() * P.points[1]);
 	const aspect = P.aspect[0] + P.aspect[1] * rng();
@@ -283,7 +343,19 @@ function buildCandidate(
 	const radii: number[] = [];
 	for (let i = 0; i < px.length; i++)
 		radii.push(P.pickMin + (1 - P.pickMin) * rng());
-	return buildFromPolygon(seed, rng, px, pz, radii, targetLen, env, layout);
+	const hillSeed = (sub + Math.imul(calls, 0x6d2b79f5)) >>> 0;
+	const built = buildFromPolygon(
+		seed,
+		rng,
+		px,
+		pz,
+		radii,
+		targetLen,
+		env,
+		layout,
+	);
+	if (built) built.shape.hillSeed = hillSeed;
+	return built;
 }
 
 function cosr(a: number): number {
@@ -291,7 +363,7 @@ function cosr(a: number): number {
 }
 
 /** A rounded-rectangle oval; always valid. Only used if every candidate failed. */
-function buildFallback(seed: number, env: Environment): Track {
+function buildFallback(seed: number, env: Environment): Built {
 	const built = buildFromPolygon(
 		seed,
 		mulberry32(seed ^ 0x5eed),
@@ -304,7 +376,8 @@ function buildFallback(seed: number, env: Environment): Track {
 		false,
 	);
 	if (!built) throw new Error("fallback track failed");
-	return built.track;
+	built.shape.hillSeed = (seed ^ 0x5eed) >>> 0;
+	return built;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -440,7 +513,7 @@ function filletLoop(
 	return { x: ox, z: oz };
 }
 
-function buildFromPolygon(
+export function buildFromPolygon(
 	seed: number,
 	rng: () => number,
 	cx: number[],
@@ -450,17 +523,23 @@ function buildFromPolygon(
 	env: Environment,
 	layout: Layout,
 	validate = true,
+	custom?: CustomShape,
 ): Built | null {
 	const P = PROFILES[layout];
-	// 1. Filleted loop, polygon rescaled once so the length lands near the target.
+	// 1. Filleted loop, polygon rescaled once so the length lands near the target
+	// (a hand-made polygon is used as drawn).
 	let dense = filletLoop(cx, cz, picks, P.fillet);
 	if (!dense) return null;
-	const firstLen = polyLength(dense.x, dense.z);
-	const f = targetLen / firstLen;
-	const sx = cx.map((v) => v * f);
-	const sz = cz.map((v) => v * f);
-	dense = filletLoop(sx, sz, picks, P.fillet);
-	if (!dense) return null;
+	let sx = cx;
+	let sz = cz;
+	if (!custom) {
+		const firstLen = polyLength(dense.x, dense.z);
+		const f = targetLen / firstLen;
+		sx = cx.map((v) => v * f);
+		sz = cz.map((v) => v * f);
+		dense = filletLoop(sx, sz, picks, P.fillet);
+		if (!dense) return null;
+	}
 	const dx = dense.x;
 	const dz = dense.z;
 	const m = dx.length;
@@ -495,13 +574,14 @@ function buildFromPolygon(
 	let start = 0;
 	for (let i = 1; i < n2; i++)
 		if ((startCost[i] as number) < (startCost[start] as number)) start = i;
-	const startS2 = start * sp2;
+	const startS2 =
+		custom && custom.start !== null ? custom.start * L2 : start * sp2;
 
 	// 4. Elevation as a function of planar arc length: smooth hills + crests.
 	const hillA = [3 + 4 * rng(), 2 + 3 * rng(), 0.6 + 1.6 * rng()];
 	const hillP = [rng() * TAU, rng() * TAU, rng() * TAU];
 	const [hBase, hSpan] = HILLS[env];
-	const amp = (hBase + hSpan * rng()) * P.hills;
+	const amp = (hBase + hSpan * rng()) * P.hills * (custom ? custom.hills : 1);
 	const hill = (s: number): number => {
 		const u = (s - startS2) / L2;
 		let h = 0;
@@ -522,7 +602,8 @@ function buildFromPolygon(
 	// Crests sit on straight bits away from the start.
 	const crestCost = windowMax(absK, Math.round(40 / sp2), Math.round(40 / sp2));
 	const crests: { s: number; h: number; w: number }[] = [];
-	const wantCrests = 1 + (rng() < 0.55 ? 1 : 0);
+	const rolled = 1 + (rng() < 0.55 ? 1 : 0);
+	const wantCrests = custom && custom.crests !== null ? custom.crests : rolled;
 	for (let c = 0; c < wantCrests; c++) {
 		let bestI = -1;
 		let bestC = 1 / 220;
@@ -560,8 +641,12 @@ function buildFromPolygon(
 	};
 
 	// 5. 3D dense curve and uniform arc-length resample starting at the line.
+	const offsets = custom?.offsets(dx, dz, cum2);
 	const dy = new Float64Array(m);
 	for (let i = 0; i < m; i++) dy[i] = elevation(cum2[i] as number);
+	if (offsets)
+		for (let i = 0; i < m; i++)
+			dy[i] = (dy[i] as number) + offsets.elev(cum2[i] as number);
 	const cum3 = new Float64Array(m + 1);
 	let startS3 = 0;
 	for (let i = 0; i < m; i++) {
@@ -631,6 +716,11 @@ function buildFromPolygon(
 		w = Math.max(w, 14 + 6.5 * blend);
 		width[i] = clamp(w, 14, 20.5);
 	}
+	if (offsets)
+		for (let i = 0; i < count; i++) {
+			const s2 = mod(startS2 + ((i * spacing) / length) * L2, L2);
+			width[i] = clamp((width[i] as number) + offsets.width(s2), 12, 22);
+		}
 
 	if (validate) {
 		for (let i = 0; i < count; i++) {
@@ -705,7 +795,18 @@ function buildFromPolygon(
 			name: trackName(rng, env, layout),
 		},
 	};
-	return { track, score };
+	const shape: BuiltShape = {
+		px: sx,
+		pz: sz,
+		picks,
+		hillSeed: 0,
+		start: startS2 / L2,
+		crests: crests.map((c) => ({
+			at: mod(c.s - startS2, L2) / L2,
+			half: c.w / L2,
+		})),
+	};
+	return { track, score, shape };
 }
 
 /** Find the layout's features: hairpins, an S-section, corners, length in range. */

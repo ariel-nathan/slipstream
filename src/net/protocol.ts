@@ -12,6 +12,7 @@ import {
 	MAX_KARTS,
 	MAX_LAPS,
 	type ReplayChunk,
+	SPEC_MAX_BYTES,
 	TICK_RATE,
 } from "../sim/index.ts";
 import { decodeLooks, encodeLooks, LOOKS_BYTES, type Looks } from "./looks.ts";
@@ -20,8 +21,10 @@ import { decodeLooks, encodeLooks, LOOKS_BYTES, type Looks } from "./looks.ts";
  * v5: pre-race lobby (Lobby, Ready, Settings, Start), laps in RaceInfo, RTT in Ping.
  * v6: Join carries the player's Looks; RaceInfo and Lobby carry looks.
  * v7: world encoding v6 (per-kart lapTick and gateTick).
+ * v8: track codes: settings, race info, Restart and replay chunks carry an
+ *     optional code (a hand-made track; the seed is then derived from it).
  */
-export const PROTOCOL_VERSION = 7;
+export const PROTOCOL_VERSION = 8;
 
 /** Server sends a snapshot every this many ticks (60 Hz / 2 = 30 Hz). */
 export const SNAPSHOT_INTERVAL = 2;
@@ -110,6 +113,11 @@ export interface RoomSettings {
 	items: boolean;
 	/** Bots to add to the grid (MAX_BOTS = fill every empty seat). */
 	bots: number;
+	/**
+	 * v8: a track code (trackcode.ts) to race instead of the seed's track;
+	 * the room checks it and sets `seed` to customSeed(code). Private rooms only.
+	 */
+	code?: Uint8Array | null;
 }
 
 export const MAX_BOTS = MAX_KARTS - 1;
@@ -123,8 +131,24 @@ export function cleanSettings(s: RoomSettings, kind: RoomKind): RoomSettings {
 		laps: clampInt(s.laps, 1, MAX_LAPS, LAPS),
 		items: s.items,
 		bots: roomRules(kind).bots ? clampInt(s.bots, 0, MAX_BOTS, 0) : 0,
+		// Ranked and casual rooms race seeds only.
+		code:
+			kind === "private" && s.code && s.code.length <= SPEC_MAX_BYTES
+				? s.code
+				: null,
 	};
 }
+
+/** Same bytes (null and empty count as the same). */
+export function sameCode(
+	a: Uint8Array | null | undefined,
+	b: Uint8Array | null | undefined,
+): boolean {
+	const x = a ?? EMPTY;
+	const y = b ?? EMPTY;
+	return x.length === y.length && x.every((v, i) => v === y[i]);
+}
+const EMPTY = new Uint8Array(0);
 
 /** floor(v) clamped to [min, max]; `fallback` if v isn't a finite number. */
 function clampInt(v: number, min: number, max: number, fallback: number) {
@@ -186,6 +210,8 @@ export interface RaceInfo {
 	 * race, null for a bot seat (clients derive bot looks from the seed).
 	 */
 	looks: (Looks | null)[];
+	/** v8: the race's track code (null: the seed's generated track). */
+	code?: Uint8Array | null;
 }
 
 export type ClientMsg =
@@ -216,6 +242,8 @@ export type ClientMsg =
 			seed: number | null;
 			/** Turn items on/off from this race on (null = keep). */
 			items?: boolean | null;
+			/** v8: race this track code instead (the seed is derived from it). */
+			code?: Uint8Array | null;
 	  }
 	| { type: typeof Msg.Pause; paused: boolean }
 	| {
@@ -490,6 +518,19 @@ function writeRace(w: Writer, r: RaceInfo): void {
 	for (const name of spectators) w.str(name);
 	w.u8(r.laps);
 	writeLooksList(w, r.looks.slice(0, r.kartCount));
+	writeCode(w, r.code);
+}
+
+/** v8: u8 length (0 = none), then the code's bytes. */
+function writeCode(w: Writer, code: Uint8Array | null | undefined): void {
+	const c = code && code.length <= SPEC_MAX_BYTES ? code : null;
+	w.u8(c?.length ?? 0);
+	if (c) w.bytes(c);
+}
+
+function readCode(r: Reader): Uint8Array | null {
+	const n = r.u8();
+	return n > 0 ? r.take(n).slice() : null;
 }
 
 /** v6: a looks list: u8 count, then per entry 0 (none) or 1 + LOOKS_BYTES. */
@@ -525,6 +566,7 @@ function readRace(r: Reader): RaceInfo {
 	for (let n = r.u8(); n > 0; n--) spectators.push(r.str());
 	const laps = r.more() ? r.u8() : LAPS;
 	const looks = readLooksList(r, kartCount);
+	const code = r.more() ? readCode(r) : null;
 	return {
 		raceId,
 		seed,
@@ -536,6 +578,7 @@ function readRace(r: Reader): RaceInfo {
 		spectators,
 		laps,
 		looks,
+		code,
 	};
 }
 
@@ -544,13 +587,15 @@ function writeSettings(w: Writer, s: RoomSettings): void {
 		.u8(s.laps)
 		.u8(s.items ? 1 : 0)
 		.u8(s.bots);
+	writeCode(w, s.code);
 }
 
 function readSettings(r: Reader): RoomSettings {
 	const seed = r.u32();
 	const laps = r.u8();
 	const items = r.u8() !== 0;
-	return { seed, laps, items, bots: r.u8() };
+	const bots = r.u8();
+	return { seed, laps, items, bots, code: readCode(r) };
 }
 
 function writeLobby(w: Writer, l: LobbyState): void {
@@ -612,6 +657,7 @@ function writeReplay(w: Writer, c: ReplayChunk | null): void {
 	w.u8(c.complete ? 2 : 1)
 		.u32(c.seed)
 		.u8(c.kartCount);
+	writeCode(w, c.code);
 	w.u32(c.from).u32(c.to).u32(c.end);
 	const n = (c.to - c.from) * c.kartCount;
 	w.bytes(new Uint8Array(c.steer.buffer, c.steer.byteOffset, n));
@@ -625,6 +671,7 @@ function readReplay(r: Reader): ReplayChunk | null {
 	if (status === 0) return null;
 	const seed = r.u32();
 	const kartCount = r.u8();
+	const code = readCode(r);
 	const from = r.u32();
 	const to = r.u32();
 	const end = r.u32();
@@ -638,6 +685,7 @@ function readReplay(r: Reader): ReplayChunk | null {
 	}
 	return {
 		seed,
+		code,
 		kartCount,
 		from,
 		to,
@@ -677,6 +725,7 @@ export function encodeClient(m: ClientMsg): Uint8Array {
 			w.u8(m.seed === null ? 0 : 1)
 				.u32(m.seed ?? 0)
 				.u8(m.items == null ? 0 : m.items ? 2 : 1);
+			writeCode(w, m.code);
 			break;
 		case Msg.Pause:
 			w.u8(m.paused ? 1 : 0);
@@ -726,10 +775,12 @@ export function decodeClient(data: Uint8Array): ClientMsg | null {
 				const has = r.u8();
 				const seed = r.u32();
 				const items = r.more() ? r.u8() : 0;
+				const code = r.more() ? readCode(r) : null;
 				return {
 					type,
 					seed: has ? seed : null,
 					items: items === 0 ? null : items === 2,
+					code,
 				};
 			}
 			case Msg.Pause:

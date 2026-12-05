@@ -3,8 +3,9 @@
  * plus the tick it passed each gate (for live splits).
  *
  * Binary, little endian, then base64 (≈13 KB for a 40 s lap at 20 Hz):
- *   u8 version, u8 step, u8 splitCount, u8 0, f32 trackLength, u32 ticks,
- *   u32 sampleCount, u16 split[splitCount], f32 x0, f32 y0, f32 z0, then per
+ *   u8 version, u8 step, u8 splitCount, u8 codeLength, f32 trackLength,
+ *   u32 ticks, u32 sampleCount, u16 split[splitCount], the track code
+ *   (codeLength bytes; 0 = a seeded track), f32 x0, f32 y0, f32 z0, then per
  *   sample: i16 dx, dy, dz (cm, delta from the previous decoded position),
  *   u16 yaw, i8 upX, i8 upZ, i8 steer, i8 drift (12 bytes).
  */
@@ -31,6 +32,8 @@ export interface GhostLap {
 	length: number;
 	/** Lap time in ticks. */
 	ticks: number;
+	/** Track code of a hand-made track (trackcode.ts), null for a seed's. */
+	code?: Uint8Array | null;
 	/** Ticks from the lap start at which gates 1..n-1 were passed. */
 	splits: number[];
 	/** One sample every GHOST_STEP ticks from the lap start, POSE_FLOATS each. */
@@ -48,11 +51,14 @@ const clamp = (v: number, lo: number, hi: number) =>
 export function encodeGhost(lap: GhostLap): string {
 	const n = Math.floor(lap.poses.length / POSE_FLOATS);
 	const ns = lap.splits.length;
-	const buf = new ArrayBuffer(HEADER + ns * 2 + 12 + n * SAMPLE);
+	const code = lap.code && lap.code.length <= 255 ? lap.code : null;
+	const nc = code?.length ?? 0;
+	const buf = new ArrayBuffer(HEADER + ns * 2 + nc + 12 + n * SAMPLE);
 	const dv = new DataView(buf);
 	dv.setUint8(0, VERSION);
 	dv.setUint8(1, GHOST_STEP);
 	dv.setUint8(2, ns);
+	dv.setUint8(3, nc);
 	dv.setFloat32(4, lap.length, true);
 	dv.setUint32(8, lap.ticks, true);
 	dv.setUint32(12, n, true);
@@ -61,6 +67,8 @@ export function encodeGhost(lap: GhostLap): string {
 		dv.setUint16(o, clamp(Math.round(s), 0, 65535), true);
 		o += 2;
 	}
+	if (code) new Uint8Array(buf, o, nc).set(code);
+	o += nc;
 	const p = lap.poses;
 	const x0 = p[0] ?? 0;
 	const y0 = p[1] ?? 0;
@@ -115,13 +123,16 @@ export function decodeGhost(text: string): GhostLap | null {
 		if (bytes.length < HEADER || dv.getUint8(0) !== VERSION) return null;
 		if (dv.getUint8(1) !== GHOST_STEP) return null;
 		const ns = dv.getUint8(2);
+		const nc = dv.getUint8(3);
 		const length = dv.getFloat32(4, true);
 		const ticks = dv.getUint32(8, true);
 		const n = dv.getUint32(12, true);
-		if (bytes.length !== HEADER + ns * 2 + 12 + n * SAMPLE) return null;
+		if (bytes.length !== HEADER + ns * 2 + nc + 12 + n * SAMPLE) return null;
 		let o = HEADER;
 		const splits: number[] = [];
 		for (let i = 0; i < ns; i++, o += 2) splits.push(dv.getUint16(o, true));
+		const code = nc > 0 ? bytes.slice(o, o + nc) : null;
+		o += nc;
 		const pos = [
 			Math.fround(dv.getFloat32(o, true)) * 100,
 			Math.fround(dv.getFloat32(o + 4, true)) * 100,
@@ -144,7 +155,7 @@ export function decodeGhost(text: string): GhostLap | null {
 			poses[b + Pose.steer] = dv.getInt8(o + 10) / 127;
 			poses[b + Pose.drift] = dv.getInt8(o + 11);
 		}
-		return { length, ticks, splits, poses };
+		return { length, ticks, code, splits, poses };
 	} catch {
 		return null;
 	}

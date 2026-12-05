@@ -15,6 +15,8 @@ export interface WorkerInit {
 	karts: number;
 	/** Items on (default true). */
 	items?: boolean;
+	/** Track code to race instead of the seed's track. */
+	code?: Uint8Array | null;
 	port: MessagePort;
 }
 
@@ -31,6 +33,7 @@ globalThis.addEventListener("message", (e: Event) => {
 	if (msg?.type !== "init" || room) return;
 	room = new Room({
 		seed: msg.seed,
+		code: msg.code ?? null,
 		karts: msg.karts,
 		items: msg.items,
 		restart: "anyone",

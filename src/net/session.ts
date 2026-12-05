@@ -11,7 +11,7 @@
  * The main thread never steps the authoritative sim, it only predicts.
  */
 import type { Input, ReplayChunk, Track, World } from "../sim/index.ts";
-import { MAX_KARTS } from "../sim/index.ts";
+import { MAX_KARTS, toBase64Url } from "../sim/index.ts";
 import { NetClient, type RosterEntry } from "./client.ts";
 import {
 	createPipe,
@@ -30,6 +30,8 @@ export type { RosterEntry } from "./client.ts";
 
 export interface SessionOptions {
 	seed: number;
+	/** A track code to race instead of the seed's track (online: new rooms only). */
+	code?: Uint8Array | null;
 	/** Total karts including the local player (bots fill the rest). */
 	karts?: number;
 	/** Display name for the local player. */
@@ -69,9 +71,12 @@ export interface Session {
 	 * Ask the server for a new race (same or new seed). Asynchronous: the new
 	 * race (raceId + 1, maybe a new `track`) shows up a few ms later. Online
 	 * rooms only honour it when nobody else is racing (spectators don't count).
-	 * `items` turns items on or off from that race on (omit to keep).
+	 * `items` turns items on or off from that race on (omit to keep). `code`
+	 * races a hand-made track instead of the seed's (trackcode.ts).
 	 */
-	restart(seed?: number, items?: boolean): void;
+	restart(seed?: number, items?: boolean, code?: Uint8Array | null): void;
+	/** The current race's track code (null: the seed's generated track). */
+	readonly code?: Uint8Array | null;
 	close(): void;
 
 	// ---- optional additions (net agent); always present on NetSession ----
@@ -144,6 +149,9 @@ function wrap(client: NetClient, dispose: () => void): NetSession {
 		get localKart() {
 			return client.localKart;
 		},
+		get code() {
+			return client.code;
+		},
 		get spectating() {
 			return client.spectating;
 		},
@@ -179,7 +187,7 @@ function wrap(client: NetClient, dispose: () => void): NetSession {
 		startNow: () => client.startNow(),
 		setInput: (input) => client.setInput(input),
 		update: (now) => client.update(now),
-		restart: (seed, items) => client.restart(seed, items),
+		restart: (seed, items, code) => client.restart(seed, items, code),
 		setPaused: (paused) => client.setPaused(paused),
 		fetchReplay: (raceId, from) => client.fetchReplay(raceId, from),
 		close() {
@@ -212,13 +220,14 @@ async function startWorker(
 	name: string | undefined,
 	items: boolean,
 	looks: Looks | undefined,
+	code: Uint8Array | null,
 ): Promise<NetSession> {
 	const worker = new Worker(workerUrl(), { type: "module", name: "room" });
 	const channel = new MessageChannel();
 	const conn = portConnection(channel.port1);
 	const client = new NetClient(conn, { name, looks });
 	worker.postMessage(
-		{ type: "init", seed, karts, items, port: channel.port2 },
+		{ type: "init", seed, karts, items, code, port: channel.port2 },
 		[channel.port2],
 	);
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -256,10 +265,12 @@ async function startInline(
 	name: string | undefined,
 	items: boolean,
 	looks: Looks | undefined,
+	code: Uint8Array | null,
 ): Promise<NetSession> {
 	const { Room } = await import("../server/room.ts");
 	const room = new Room({
 		seed,
+		code,
 		karts,
 		items,
 		restart: "anyone",
@@ -285,12 +296,26 @@ export async function createLocalSession(
 	const items = opts.items ?? true;
 	if (!opts.inline && typeof Worker !== "undefined") {
 		try {
-			return await startWorker(opts.seed, karts, opts.name, items, opts.looks);
+			return await startWorker(
+				opts.seed,
+				karts,
+				opts.name,
+				items,
+				opts.looks,
+				opts.code ?? null,
+			);
 		} catch (e) {
 			console.warn("slipstream: solo worker unavailable, running inline", e);
 		}
 	}
-	return startInline(opts.seed, karts, opts.name, items, opts.looks);
+	return startInline(
+		opts.seed,
+		karts,
+		opts.name,
+		items,
+		opts.looks,
+		opts.code ?? null,
+	);
 }
 
 /**
@@ -313,6 +338,7 @@ export async function createOnlineSession(
 		seed: opts.seed >>> 0,
 		karts: opts.karts,
 		items: opts.items ?? true,
+		track: opts.code ? toBase64Url(opts.code) : undefined,
 	};
 	if (base.protocol === "http:" || base.protocol === "https:") {
 		if (webTransportSupported()) {
@@ -348,6 +374,7 @@ export async function createOnlineSession(
 	base.searchParams.set("seed", String(hello.seed));
 	if (opts.karts) base.searchParams.set("karts", String(opts.karts));
 	if (!hello.items) base.searchParams.set("items", "0");
+	if (hello.track) base.searchParams.set("track", hello.track);
 	return connectSession(webSocketConnection(base.href), opts.name, opts.looks);
 }
 

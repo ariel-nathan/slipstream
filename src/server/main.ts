@@ -21,7 +21,7 @@ import type { ServerWebSocket } from "bun";
 import type { TransportHello } from "../net/framing.ts";
 import { decodeClient, Msg } from "../net/protocol.ts";
 import type { Connection } from "../net/transport.ts";
-import { MAX_KARTS } from "../sim/index.ts";
+import { fromBase64Url, MAX_KARTS } from "../sim/index.ts";
 import { ensureDevCert } from "./certs.ts";
 import { MAX_PLAYERS, Room } from "./room.ts";
 import {
@@ -58,6 +58,8 @@ export interface TransportInfo {
 interface SocketData {
 	code: string;
 	seed: number;
+	/** Track code for a new room (null: race the seed). */
+	track: Uint8Array | null;
 	karts: number;
 	items: boolean;
 	ip: string;
@@ -118,6 +120,7 @@ export function startServer(opts: ServerOptions = {}) {
 		karts: number,
 		items: boolean,
 		ip: string | null,
+		track: Uint8Array | null = null,
 	): Room | null => {
 		karts = Math.min(MAX_KARTS, Math.max(1, Math.floor(karts) || MAX_KARTS));
 		let entry = rooms.get(code);
@@ -133,6 +136,7 @@ export function startServer(opts: ServerOptions = {}) {
 				// Invite-code rooms: a private lobby the creator hosts.
 				room: new Room({
 					seed,
+					code: track,
 					karts,
 					items,
 					restart: "alone",
@@ -158,6 +162,7 @@ export function startServer(opts: ServerOptions = {}) {
 				const seed = Number(url.searchParams.get("seed") ?? 1) >>> 0;
 				const karts = Number(url.searchParams.get("karts"));
 				const items = url.searchParams.get("items") !== "0";
+				const track = fromBase64Url(url.searchParams.get("track") ?? "");
 				const ip = srv.requestIP(req)?.address ?? "";
 				if ((connections.get(ip) ?? 0) >= MAX_CONNECTIONS_PER_IP)
 					return new Response("too many connections", { status: 429 });
@@ -165,6 +170,7 @@ export function startServer(opts: ServerOptions = {}) {
 					data: {
 						code,
 						seed,
+						track: track?.length ? track : null,
 						karts,
 						items,
 						ip,
@@ -196,11 +202,11 @@ export function startServer(opts: ServerOptions = {}) {
 		},
 		websocket: {
 			open(ws) {
-				const { code, seed, karts, items, ip } = ws.data;
+				const { code, seed, karts, items, ip, track } = ws.data;
 				connections.set(ip, (connections.get(ip) ?? 0) + 1);
 				admit(
 					socketConnection(ws),
-					() => getRoom(code, seed, karts, items, ip),
+					() => getRoom(code, seed, karts, items, ip, track),
 					() => {
 						const n = (connections.get(ip) ?? 1) - 1;
 						if (n > 0) connections.set(ip, n);
@@ -250,6 +256,9 @@ export function startServer(opts: ServerOptions = {}) {
 										Number(hello.karts),
 										hello.items !== false,
 										null,
+										typeof hello.track === "string"
+											? fromBase64Url(hello.track)
+											: null,
 									),
 								);
 							},

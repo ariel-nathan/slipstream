@@ -24,6 +24,8 @@ export const MAX_REPLAY_TICKS = 20 * 60 * TICK_RATE;
 /** A slice of a replay: inputs for ticks from+1..to and the keyframes in [from, to]. */
 export interface ReplayChunk {
 	seed: number;
+	/** The race's track code, if it was a hand-made track (trackcode.ts). */
+	code?: Uint8Array | null;
 	kartCount: number;
 	from: number;
 	to: number;
@@ -50,6 +52,8 @@ export class Replay {
 	constructor(
 		readonly seed: number,
 		readonly kartCount: number,
+		/** The race's track code (null: the seed's generated track). */
+		readonly code: Uint8Array | null = null,
 	) {
 		const cap = kartCount * 3 * 60 * TICK_RATE;
 		this.steer = new Int8Array(cap);
@@ -57,8 +61,12 @@ export class Replay {
 	}
 
 	/** Start recording a race from its first world (tick 0). */
-	static start(world: World, seed: number): Replay {
-		const r = new Replay(seed >>> 0, world.karts.length);
+	static start(
+		world: World,
+		seed: number,
+		code: Uint8Array | null = null,
+	): Replay {
+		const r = new Replay(seed >>> 0, world.karts.length, code);
 		r.keyframes[0] = encodeWorld(world);
 		return r;
 	}
@@ -117,6 +125,7 @@ export class Replay {
 		}
 		return {
 			seed: this.seed,
+			code: this.code,
 			kartCount: n,
 			from: f,
 			to,

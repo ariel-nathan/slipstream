@@ -49,7 +49,12 @@ import {
 	type RaceResult,
 	Room,
 } from "../../src/server/room.ts";
-import { MAX_KARTS, TICK_RATE } from "../../src/sim/index.ts";
+import {
+	fromBase64Url,
+	MAX_KARTS,
+	SPEC_MAX_BYTES,
+	TICK_RATE,
+} from "../../src/sim/index.ts";
 import { recordResult } from "./db.ts";
 import { type Env, error, json, matchmaker } from "./env.ts";
 import { verify } from "./tokens.ts";
@@ -59,6 +64,8 @@ export interface RoomInit {
 	kind: RoomKind;
 	code: string;
 	seed: number;
+	/** Private rooms: a track code (base64url) raced instead of the seed, if valid. */
+	track?: string;
 	karts: number;
 	items: boolean;
 	/** Ranked: who gets a seat (narrowed to who turned up when the race is made). */
@@ -204,6 +211,7 @@ export class RoomDO extends DurableObject<Env> {
 				kind: "private",
 				code,
 				seed: Number(url.searchParams.get("seed") ?? 1) >>> 0,
+				track: url.searchParams.get("track")?.slice(0, SPEC_MAX_BYTES * 2),
 				karts: Math.min(MAX_KARTS, Math.max(1, Math.floor(karts) || MAX_KARTS)),
 				items: url.searchParams.get("items") !== "0",
 			};
@@ -253,6 +261,11 @@ export class RoomDO extends DurableObject<Env> {
 		const ranked = init.kind === "ranked";
 		const room = new Room({
 			seed: init.seed,
+			// The room checks it and races the seed if it isn't a drivable track.
+			code:
+				init.kind === "private" && init.track
+					? fromBase64Url(init.track)
+					: null,
 			karts: ranked ? Math.max(1, init.expected?.length ?? 1) : init.karts,
 			items: init.items,
 			lobby: true,

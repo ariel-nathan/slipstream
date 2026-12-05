@@ -25,8 +25,8 @@ import {
 	createWorld,
 	decodeWorld,
 	encodeWorld,
-	generateTrack,
 	type Input,
+	loadTrack,
 	NEUTRAL_INPUT,
 	type ReplayChunk,
 	stepWorld,
@@ -135,6 +135,8 @@ export class NetClient {
 	raceId = -1;
 	playerId = 0;
 	seed = 0;
+	/** The current race's track code (null: the seed's generated track). */
+	code: Uint8Array | null = null;
 	kartCount = 0;
 	/** Own kart index this race, -1 when spectating. */
 	racer = -1;
@@ -289,13 +291,17 @@ export class NetClient {
 		this.input = { steer: input.steer, buttons: input.buttons };
 	}
 
-	/** New race (same or new seed); `items` turns items on/off from then on. */
-	restart(seed?: number, items?: boolean): void {
+	/**
+	 * New race (same or new seed, or a track code); `items` turns items on/off
+	 * from then on.
+	 */
+	restart(seed?: number, items?: boolean, code?: Uint8Array | null): void {
 		this.conn.send(
 			encodeClient({
 				type: Msg.Restart,
 				seed: seed ?? null,
 				items: items ?? null,
+				code: code ?? null,
 			}),
 			true,
 		);
@@ -504,7 +510,8 @@ export class NetClient {
 		this.raceLaps = race.laps;
 		if (!this.track || race.seed !== this.seed) {
 			this.seed = race.seed;
-			this.track = generateTrack(race.seed);
+			this.code = race.code ?? null;
+			this.track = loadTrack(race.seed, this.code);
 		}
 		this.world = createWorld(this.track, race.kartCount, {
 			items: race.items,

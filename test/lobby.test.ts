@@ -146,6 +146,7 @@ test("everyone ready counts down, races, and the room returns to the lobby with 
 		laps: 1,
 		items: true,
 		bots: 2,
+		code: null,
 	});
 	// A settings change un-readies the others.
 	expect(b.lobby().members.find((m) => m.id === b.id)?.ready).toBe(false);
@@ -386,7 +387,7 @@ test("names and settings from the wire are made safe", () => {
 	expect(cleanName(cp(0x1f469, 0x202e, 0x200d, 0x1f4bb))).toBe(coder);
 	expect(
 		cleanSettings({ seed: 1, laps: 0.5, items: true, bots: NaN }, "private"),
-	).toEqual({ seed: 1, laps: 1, items: true, bots: 0 });
+	).toEqual({ seed: 1, laps: 1, items: true, bots: 0, code: null });
 	expect(
 		cleanSettings({ seed: 1, laps: NaN, items: true, bots: 99 }, "private"),
 	).toMatchObject({ laps: LAPS, bots: 11 });
