@@ -9,6 +9,7 @@
       },
       "devDependencies": {
         "@biomejs/biome": "^2.6.10",
+        "@grame/faustwasm": "^0.23.2",
         "@types/bun": "^1.4.5",
         "@types/three": "0.187.0",
         "@webgpu/types": "^0.1.74",
@@ -53,6 +54,8 @@
 
     "@fails-components/webtransport-transport-http3-quiche": ["@fails-components/webtransport-transport-http3-quiche@1.6.12", "", { "dependencies": { "@types/debug": "^4.1.7", "bindings": "^1.5.0", "cmake-js": "^8.0.0", "debug": "^4.3.4", "node-addon-api": "^7.0.0", "prebuild-install": "^7.1.1" }, "hasInstallScript": true }, "sha512-xpx7uPtdrCtBP81mUzndvTZSCLSHpQetCONs5CiGc09DzwUB0KTWhm0Uw3TkmBRvB9kDRYVzsGhM0AxroL+zow=="],
 
+    "@grame/faustwasm": ["@grame/faustwasm@0.23.2", "", { "dependencies": { "@types/emscripten": "^1.39.10" }, "bin": { "faust2svg-ts": "scripts/faust2svg.js", "faust2wasm-ts": "scripts/faust2wasm.js", "faust2sndfile-ts": "scripts/faust2sndfile.js", "faust-remote-server-ts": "scripts/faust-remote-server.js" } }, "sha512-BRAk1aouIOmNVE4v95zXix8eFhlQnfLvzLUAtPNa2TPO10Jw/To4fuyRneqQO1F7KL1lz8wEkfI6JALLf7atXw=="],
+
     "@isaacs/fs-minipass": ["@isaacs/fs-minipass@4.0.1", "", { "dependencies": { "minipass": "^7.0.4" } }, "sha512-wgm9Ehl2jpeqP3zw/7mo3kRHFp5MEDhqAdwy1fTGkHAwnkGOVsgpvQhL8B5n1qlb01jV3n/bI0ZfZp5lWA1k4w=="],
 
     "@tweenjs/tween.js": ["@tweenjs/tween.js@23.1.3", "", {}, "sha512-vJmvvwFxYuGnF2axRtPYocag6Clbb5YS7kLL+SO/TeVFzHqDIWrNKYtcsPMibjDx9O+bu+psAy9NKfWklassUA=="],
@@ -60,6 +63,8 @@
     "@types/bun": ["@types/bun@1.4.5", "", { "dependencies": { "bun-types": "1.4.5" } }, "sha512-DpgwNI9z0L1S0gtb45QLCWgwCUcMLnsHYMJHQvpNj7erGiCGBvpggltAIeARrtobNMKMuy0UP7i56tKKgwFs/Q=="],
 
     "@types/debug": ["@types/debug@4.1.13", "", { "dependencies": { "@types/ms": "*" } }, "sha512-KSVgmQmzMwPlmtljOomayoR89W4FynCAi3E8PPs7vmDVPe84hT+vGPKkJfThkmXs0x0jAaa9U8uW8bbfyS2fWw=="],
+
+    "@types/emscripten": ["@types/emscripten@1.41.6", "", {}, "sha512-uN+9i8bFT5CUcZfyIEYDrSueACEyKGbUs5kC/72DGlZZoinh84sJfVV0i8UOJD1asdzkvLPBRrKs41kZ8MdEXg=="],
 
     "@types/ms": ["@types/ms@2.1.0", "", {}, "sha512-GsCCIZDE/p3i96vtEqx+7dBUGXrc7zeSK3wwPHIaRThS+9OhWIXRqzs4d6k1SVU8g91DrNRWxWUGhp5KXQb2VA=="],
 
