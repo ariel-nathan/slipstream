@@ -6,6 +6,7 @@ import {
 	COUNTDOWN_TICKS,
 	createWorld,
 	DRIFT_BOOST_TICKS,
+	emptyTrackSample,
 	generateTrack,
 	type Input,
 	type KartState,
@@ -13,6 +14,7 @@ import {
 	NEUTRAL_INPUT,
 	START_GOOD_BOOST_TICKS,
 	START_PERFECT_BOOST_TICKS,
+	sampleTrack,
 	stepWorld,
 	TICK_RATE,
 	type Track,
@@ -163,7 +165,7 @@ describe("start boost", () => {
 });
 
 describe("kart contact", () => {
-	test("the pack can't shove an idle kart up to speed or into a slipstream", () => {
+	test("the pack can't shove an idle kart up to speed", () => {
 		for (const seed of [1, 4, 8]) {
 			const t = generateTrack(seed);
 			const w = createWorld(t, MAX_KARTS);
@@ -178,11 +180,52 @@ describe("kart contact", () => {
 				const k = kart(w);
 				if (k.bump > 0) hits++;
 				top = Math.max(top, Math.hypot(k.vx, k.vz));
-				expect(k.draft).toBe(0);
 				expect(k.boost).toBe(0);
 			}
 			expect(hits).toBeGreaterThan(0);
 			expect(top).toBeLessThan(6);
+		}
+	});
+});
+
+describe("parked on a hill", () => {
+	test("an idle kart holds still and is never reset; driving the wrong way is", () => {
+		const S = emptyTrackSample();
+		for (const seed of [1, 4, 9]) {
+			const t = generateTrack(seed);
+			let s = 0;
+			let grade = 0;
+			for (let q = 0; q < t.length; q += 2) {
+				sampleTrack(t, q, S);
+				if (Math.abs(S.ty) > grade) [s, grade] = [q, Math.abs(S.ty)];
+			}
+			expect(grade).toBeGreaterThan(0.15);
+			const w = createWorld(t, 1);
+			w.phase = "racing";
+			w.phaseTick = w.tick;
+			const k = kart(w);
+			sampleTrack(t, s, S);
+			Object.assign(k, {
+				x: S.x + S.rx * 3,
+				y: S.y + S.ry * 3,
+				z: S.z + S.rz * 3,
+				yaw: Math.atan2(S.tx, S.tz) + Math.PI,
+				s,
+				lateral: 3,
+				upX: S.nx,
+				upY: S.ny,
+				upZ: S.nz,
+			});
+			const [x0, z0] = [k.x, k.z];
+			for (let i = 0; i < 20 * TICK_RATE; i++) {
+				tick(w, t, 0, 0);
+				expect(k.grace).toBe(0);
+			}
+			expect(Math.hypot(k.x - x0, k.z - z0)).toBeLessThan(0.05);
+			let reset = false;
+			for (let i = 0; i < 4 * TICK_RATE && !reset; i++)
+				reset = tick(w, t, 0, A).grace > 0;
+			expect(reset).toBe(true);
 		}
 	});
 });

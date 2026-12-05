@@ -711,7 +711,6 @@ function frame(now: number) {
 			drift: mv.drift,
 			driftLevel: mv.driftLevel,
 			boosting: mv.boosting,
-			draft: mv.draft,
 			wrongWay: wrongWayTime > 0.7,
 		});
 		hud.minimap.draw(views, local);
@@ -729,7 +728,6 @@ function frame(now: number) {
 				drift: mv.drift,
 				driftLevel: mv.driftLevel,
 				boosting: mv.boosting,
-				draft: mv.draft,
 				sharpAhead: racing && sharpAhead(track, me.s),
 				stuck: me.stuck / TICK_RATE,
 				wrongWay: wrongWayTime,

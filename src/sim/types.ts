@@ -144,8 +144,6 @@ export interface KartState {
 	finishTick: number;
 	/** Ticks since this kart last touched the ground (0 = grounded). */
 	air: number;
-	/** Slipstream charge 0..1 while drafting behind another kart. */
-	draft: number;
 	/** Impact speed (m/s) of a collision this tick, 0 if none. For audio/camera. */
 	bump: number;
 	/* ---- Sim-internal bookkeeping (part of the state for rollback; renderers may ignore). ---- */
@@ -165,9 +163,9 @@ export interface KartState {
 	driftGap: number;
 	/** Consecutive ticks Brake has been held (a tap up to DRIFT_BRAKE_TAP_TICKS doesn't cancel a drift). */
 	brakeHold: number;
-	/** Ticks of post-respawn grace: no kart collisions, no boosts/draft. */
+	/** Ticks of post-respawn grace: no kart collisions, no drift boosts. */
 	grace: number;
-	/** Ticks spent stuck / going the wrong way (auto-respawn at 3 s). */
+	/** Ticks spent driving (Accel or Brake held) without headway: stuck or wrong way (auto-respawn at 3 s). */
 	stuck: number;
 	/** Ticks Accel has been held during the countdown (start boost tiers: see startTier in tuning.ts). */
 	startHold: number;
@@ -216,7 +214,6 @@ export interface KartView {
 	driftLevel: number;
 	boosting: boolean;
 	air: boolean;
-	draft: number;
 	bump: number;
 	/** Respawn grace (blink the kart; it passes through others). */
 	ghost: boolean;

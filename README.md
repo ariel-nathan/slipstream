@@ -1,6 +1,6 @@
 # slipstream
 
-An original kart racer for the browser. Toon world, seeded tracks, 12 karts, drift boosts and slipstreams. Built with WebGPU and Bun.
+An original kart racer for the browser. Toon world, seeded tracks, 12 karts and drift boosts. Built with WebGPU and Bun.
 
 ```sh
 bun install
@@ -20,7 +20,7 @@ Press **Race**. Every track is a seed: `?t=1234` shares one.
 | Reset to track                 | R             | Y                  | —                       |
 | Pause                          | Esc / P       | Start              | Pause button            |
 
-Drift through corners to charge cyan → amber → magenta boosts. Tuck in behind a kart to fill your slipstream and slingshot past.
+Drift through corners to charge cyan → amber → magenta boosts.
 
 ## Scripts
 
