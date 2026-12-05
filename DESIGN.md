@@ -79,6 +79,15 @@ Desktop first (keyboard and gamepad). Mobile works from day one on the Low prese
 3. 12-kart online rooms over WebTransport, with invite codes.
 4. A small set of original items (projectile, hazard, boost), more tracks, broadcast-camera replays, and maybe a track editor.
 
+### Later (backlog, not scheduled)
+
+- Gamepad polish: basic support exists (sticks, triggers, menus); add rebinding, rumble and per-pad glyphs.
+- Driver and kart customization.
+- Accounts.
+- Lobbies: casual and ranked.
+- Matchmaking.
+- More to come.
+
 ## Testing
 
 Minimal and never tautological: sim determinism (same inputs give the same state) and track math. Nothing else unless it earns its place.
