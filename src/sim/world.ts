@@ -132,6 +132,8 @@ function newKart(id: number): KartState {
 		progress: 0,
 		place: id + 1,
 		finishTick: -1,
+		lapTick: -1,
+		gateTick: -1,
 		air: 0,
 		bump: 0,
 		buttons: 0,
@@ -156,6 +158,12 @@ export interface WorldOptions {
 	items?: boolean;
 	/** Laps to race (default LAPS), 1..MAX_LAPS. */
 	laps?: number;
+}
+
+/** Laps to race: LAPS unless finite, else floored into 1..MAX_LAPS. */
+function raceLaps(laps: number | undefined): number {
+	if (laps === undefined || !Number.isFinite(laps)) return LAPS;
+	return clamp(Math.floor(laps), 1, MAX_LAPS);
 }
 
 /** Grid: two staggered columns behind gates[0], first row 6 m back. */
@@ -189,10 +197,7 @@ export function createWorld(
 		tick: 0,
 		phase: "countdown",
 		phaseTick: 0,
-		laps: Math.max(
-			1,
-			Math.min(MAX_LAPS, Math.floor(opts.laps ?? LAPS) || LAPS),
-		),
+		laps: raceLaps(opts.laps),
 		karts,
 		items: opts.items ?? true,
 		pods: [],
@@ -706,7 +711,11 @@ function advanceRace(
 		const G = gates[k.nextGate] as number;
 		const d = mod(G - s0, L);
 		if (d > 0 && d <= ds) {
-			if (k.nextGate === 0) k.lap++;
+			if (k.nextGate === 0) {
+				k.lap++;
+				k.lapTick = world.tick;
+			}
+			k.gateTick = world.tick;
 			k.nextGate = (k.nextGate + 1) % g;
 		}
 	} else if (ds < 0) {
@@ -800,7 +809,7 @@ function updatePlaces(world: World): void {
 const KART_FIELDS = Object.keys(newKart(0)) as (keyof KartState)[];
 const PHASES = ["countdown", "racing", "finished"] as const;
 const HEADER_BYTES = 4 + 8 + 8;
-const ENCODE_VERSION = 5;
+const ENCODE_VERSION = 6;
 /** Phase byte flag: items are on. */
 const ITEMS_FLAG = 0x80;
 /** Encoded live item: u8 slot, kind, owner, bounces; u16 age; f64 s, lat, vs, vl. */
@@ -881,8 +890,13 @@ export function encodeWorld(world: World): Uint8Array {
 	return bytes;
 }
 
+/** Throws on a snapshot that encodeWorld could not have made. */
 export function decodeWorld(bytes: Uint8Array): World {
 	const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	const need = (end: number) => {
+		if (end > bytes.byteLength) throw new Error("world snapshot truncated");
+	};
+	need(HEADER_BYTES);
 	if (dv.getUint8(0) !== ENCODE_VERSION)
 		throw new Error("world snapshot version mismatch");
 	const pb = dv.getUint8(1);
@@ -892,6 +906,7 @@ export function decodeWorld(bytes: Uint8Array): World {
 	const n = dv.getUint8(3);
 	const karts: KartState[] = [];
 	let o = HEADER_BYTES;
+	need(o + n * KART_FIELDS.length * 8 + (items ? 2 : 0));
 	for (let i = 0; i < n; i++) {
 		const k = newKart(i);
 		const r = k as unknown as Record<string, number>;
@@ -905,14 +920,17 @@ export function decodeWorld(bytes: Uint8Array): World {
 	const things: ItemThing[] = [];
 	if (items) {
 		const pc = dv.getUint8(o++);
+		need(o + pc * 2 + 1);
 		for (let i = 0; i < pc; i++) {
 			pods.push(dv.getUint16(o, true));
 			o += 2;
 		}
 		for (let i = 0; i < MAX_THINGS; i++) things.push(emptyThing());
 		const live = dv.getUint8(o++);
+		need(o + live * THING_BYTES);
 		for (let i = 0; i < live; i++) {
-			const t = things[dv.getUint8(o)] as ItemThing;
+			const t = things[dv.getUint8(o)];
+			if (t?.kind !== 0) throw new Error("world snapshot bad item slot");
 			t.kind = dv.getUint8(o + 1);
 			t.owner = dv.getUint8(o + 2);
 			t.bounces = dv.getUint8(o + 3);
