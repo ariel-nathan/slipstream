@@ -39,7 +39,9 @@
  *   been finished for INTERMISSION_TICKS (or no member is racing any more,
  *   or the host ends it with Restart) everyone goes back to the lobby and
  *   ready states reset. Rooms with `onResult` never drop a race unreported:
- *   if the last racer leaves, the race is called there and then.
+ *   a race ended early is called (reported as it stands, leavers marked
+ *   left); if the last racer leaves, after RECLAIM_GRACE_TICKS for them to
+ *   come back.
  * - Host: the first member; when the host leaves, the longest present. Only
  *   the host changes settings, and only if roomRules(kind) allows it.
  * - The grid is every racing member plus `settings.bots` bots (at most
@@ -117,6 +119,11 @@ const LOBBY_REFRESH_TICKS = TICK_RATE;
  */
 const CASUAL_READY_TICKS = 20 * TICK_RATE;
 const CASUAL_READY_MIN = 2;
+/**
+ * Rooms with onResult: when the last racer drops, the bots drive this long
+ * before the race is called, so a reconnect can take its kart back.
+ */
+const RECLAIM_GRACE_TICKS = 12 * TICK_RATE;
 /** Connected players per room, racing or spectating (one per kart). */
 export const MAX_PLAYERS = MAX_KARTS;
 
@@ -230,6 +237,8 @@ export class Room {
 	private leftEarly: boolean[] = [];
 	/** The current race's result has gone to onResult. */
 	private reported = false;
+	/** World tick the last racer dropped (RECLAIM_GRACE_TICKS), -1 = racers in. */
+	private abandonedAt = -1;
 	private applied: Input[] = [];
 	private readonly players: Player[] = [];
 	/** Connections that haven't sent Join yet, with the room time they came. */
@@ -389,8 +398,9 @@ export class Room {
 					);
 					if (this.lobbyOn) {
 						// Lobby rooms: end the race and go back to the lobby.
+						// The race is called: its result counts (leavers marked left).
 						if (this.phase === "race" && (!othersRacing || this.isHost(me)))
-							this.toLobby();
+							this.endRace();
 					} else if (this.opts.restart === "anyone" || !othersRacing) {
 						if (m.seed !== null) this.settings.seed = m.seed >>> 0;
 						if (m.items != null) this.settings.items = m.items;
@@ -534,7 +544,11 @@ export class Room {
 				: -1;
 		if (back >= 0) this.seat(p, back);
 		else if (this.phase === "race" && this.world.phase === "countdown") {
-			const free = this.seats.indexOf(null);
+			// Only a seat nobody started in: a leaver's stays theirs (results,
+			// and to reclaim).
+			const free = this.seats.findIndex(
+				(o, k) => o === null && !this.starters[k],
+			);
 			if (free >= 0) this.seat(p, free);
 		}
 		if (this.lobbyOn) {
@@ -584,10 +598,13 @@ export class Room {
 		this.broadcastRace();
 		if (!this.lobbyOn) return;
 		if (this.phase === "race" && !this.players.some((o) => o.kart >= 0)) {
-			// Only bots left racing: nobody to wait for. A race whose result
-			// counts is called now (leavers marked left), never dropped.
-			if (!this.reported) this.reportResult();
-			this.toLobby();
+			// Only bots left racing. A race whose result counts is never
+			// dropped: the bots drive for RECLAIM_GRACE_TICKS, so a racer who
+			// only dropped can take their kart back, then it is called
+			// (leavers marked left). Otherwise nobody to wait for.
+			if (this.opts.onResult && !this.reported) {
+				if (this.abandonedAt < 0) this.abandonedAt = this.world.tick;
+			} else this.endRace();
 		} else {
 			this.checkReady();
 			this.markLobby();
@@ -595,6 +612,7 @@ export class Room {
 	}
 
 	private seat(p: Player, kart: number): void {
+		this.abandonedAt = -1;
 		p.kart = kart;
 		this.seats[kart] = p;
 		this.starters[kart] = p;
@@ -804,7 +822,17 @@ export class Room {
 		if (w.phase === "finished" && w.tick - w.phaseTick >= INTERMISSION_TICKS) {
 			if (this.lobbyOn) this.toLobby();
 			else this.newRace();
-		}
+		} else if (
+			this.abandonedAt >= 0 &&
+			w.tick - this.abandonedAt >= RECLAIM_GRACE_TICKS
+		)
+			this.endRace();
+	}
+
+	/** Lobby rooms: call the race now (reported once) and go back to the lobby. */
+	private endRace(): void {
+		if (!this.reported) this.reportResult();
+		this.toLobby();
 	}
 
 	/**
@@ -993,6 +1021,7 @@ export class Room {
 		this.starters = new Array(this.kartCount).fill(null);
 		this.leftEarly = new Array(this.kartCount).fill(false);
 		this.reported = false;
+		this.abandonedAt = -1;
 		this.names = Array.from({ length: this.kartCount }, (_, k) => botName(k));
 		this.looks = new Array(this.kartCount).fill(null);
 		this.applied = Array.from({ length: this.kartCount }, () => ({
