@@ -410,3 +410,34 @@ test("the lobby preview runs in the client: the room neither steps nor snapshots
 	expect(snapshots).toBe(0);
 	expect(room.msUntilNextTick()).toBeGreaterThan(TICK_MS);
 });
+
+test("a racer who drops out mid-race gets their kart back on rejoining", () => {
+	const results: RaceResult[] = [];
+	const room = new Room({
+		seed: 5,
+		karts: 2,
+		laps: 1,
+		lobby: true,
+		kind: "ranked",
+		restart: "never",
+		onResult: (r) => results.push(r),
+	});
+	const run = clock(room);
+	const a = connect(room, "A", { identity: { id: "a" } });
+	const b = connect(room, "B", { identity: { id: "b" } });
+	a.send({ type: Msg.Ready, ready: true, watch: false });
+	b.send({ type: Msg.Ready, ready: true, watch: false });
+	run(LOBBY_COUNTDOWN_TICKS + 2);
+	expect([a.kart(), b.kart()]).toEqual([0, 1]);
+	run(5 * TICK_RATE);
+	a.leave();
+	const again = connect(room, "A", { identity: { id: "a" } });
+	expect(again.kart()).toBe(0);
+	// B quits for good: a bot finishes for them, the finish timeout ends it.
+	b.leave();
+	run(4 * 60 * TICK_RATE);
+	expect(results[0]?.karts.map((k) => [k.id, k.left])).toEqual([
+		["a", false],
+		["b", true],
+	]);
+});

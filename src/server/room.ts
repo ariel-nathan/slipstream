@@ -501,7 +501,19 @@ export class Room {
 		};
 		this.players.push(p);
 		if (this.hostId === 0) this.hostId = p.id;
-		if (this.phase === "race" && this.world.phase === "countdown") {
+		// A starter back from a dropped connection takes their kart back from
+		// the bot (and is no longer a leaver).
+		const back =
+			this.phase === "race" && identity !== null
+				? this.starters.findIndex(
+						(o, k) =>
+							o?.identity === identity &&
+							this.seats[k] === null &&
+							(this.world.karts[k]?.finishTick ?? 0) < 0,
+					)
+				: -1;
+		if (back >= 0) this.seat(p, back);
+		else if (this.phase === "race" && this.world.phase === "countdown") {
 			const free = this.seats.indexOf(null);
 			if (free >= 0) this.seat(p, free);
 		}
