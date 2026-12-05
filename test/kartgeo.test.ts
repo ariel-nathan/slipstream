@@ -27,6 +27,26 @@ const AXLE_R = 0.05;
 const SLACK = 0.004;
 
 /**
+ * Whether `p` could get inside any wheel in some pose. A pose rotates by at
+ * most LEAN_MAX + the biggest pitch and lifts by BOB, so a point moves less
+ * than |p| * angle + BOB; every steer angle of a wheel stays inside the
+ * sphere around its centre. Points farther out can't clip: skip them (speed
+ * only, the result is the same).
+ */
+function reach(p: THREE.Vector3): boolean {
+	const move =
+		p.length() *
+			(LEAN_MAX + Math.max(Math.abs(PITCH_BOOST), Math.abs(PITCH_AIR))) +
+		BOB +
+		SLACK;
+	return WHEELS.some(([wx, wy, wz, rad, front]) => {
+		const w = front ? FRONT_W : REAR_W;
+		const r = Math.hypot(rad * TREAD_R, (w * HUB_W) / 2);
+		return Math.hypot(p.x - wx, p.y - wy, p.z - wz) < r + move;
+	});
+}
+
+/**
  * Worst depth (m) any surface of `body` (driver and helmet included) reaches
  * inside any wheel's volume, over every combination of the pose extremes.
  * Surfaces are sampled on a grid, not just at vertices, so a big panel whose
@@ -57,7 +77,7 @@ function worstClip(body: number): { depth: number; where: string } {
 					const axle = WHEELS.some(
 						([, wy, wz]) => Math.hypot(pt.y - wy, pt.z - wz) < AXLE_R,
 					);
-					if (!axle) pts.push(pt);
+					if (!axle && reach(pt)) pts.push(pt);
 				}
 		}
 	}

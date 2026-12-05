@@ -88,6 +88,8 @@ export interface RenderFrame {
 	 * draw the classic kart in its id colour.
 	 */
 	looks?: readonly Looks[];
+	/** Optional: karts whose drivers celebrate (index as `karts`). */
+	cheer?: readonly boolean[];
 }
 
 /** A fixed camera pose for one frame: position, look-at point, FOV (degrees). */
@@ -598,6 +600,7 @@ export async function createRenderer(
 				particles,
 				impacts.animScale,
 				frame.looks,
+				frame.cheer,
 			);
 
 			items.update(frame.items ?? null, w.track, animTime, particles);

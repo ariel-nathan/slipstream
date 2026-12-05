@@ -3,6 +3,8 @@
 import {
 	abs,
 	attribute,
+	cos,
+	diffuseColor,
 	dot,
 	Fn,
 	float,
@@ -11,8 +13,11 @@ import {
 	instanceIndex,
 	mix,
 	normalLocal,
+	normalView,
+	normalWorld,
 	positionGeometry,
 	positionLocal,
+	positionViewDirection,
 	sin,
 	smoothstep,
 	step,
@@ -25,6 +30,7 @@ import {
 	vec4,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import { HIP, NECK, OP } from "./kartgeo.ts";
 import { TEXEL } from "./palette.ts";
 
 /** 3-band toon ramp, sampled with dot(N, L) * 0.5 + 0.5. */
@@ -69,6 +75,116 @@ export interface Materials {
 	all: THREE.Material[];
 }
 
+type Vec3Node = THREE.Node<"vec3">;
+type FloatNode = THREE.Node<"float">;
+/** Rotations of a vector node about the kart's axes (radians). */
+const rotX = (v: Vec3Node, a: FloatNode) =>
+	vec3(
+		v.x,
+		v.y.mul(cos(a)).sub(v.z.mul(sin(a))),
+		v.y.mul(sin(a)).add(v.z.mul(cos(a))),
+	);
+const rotY = (v: Vec3Node, a: FloatNode) =>
+	vec3(
+		v.x.mul(cos(a)).add(v.z.mul(sin(a))),
+		v.y,
+		v.z.mul(cos(a)).sub(v.x.mul(sin(a))),
+	);
+const rotZ = (v: Vec3Node, a: FloatNode) =>
+	vec3(
+		v.x.mul(cos(a)).sub(v.y.mul(sin(a))),
+		v.x.mul(sin(a)).add(v.y.mul(cos(a))),
+		v.z,
+	);
+
+/**
+ * Kart material: the toon look plus the driver's pose (kart space, before
+ * the instance transform; see the part codes in kartgeo.ts) and a soft rim
+ * light that keeps dark karts readable against the asphalt. The pose only
+ * shows in the main pass: shadows use the rest pose, which nobody notices.
+ */
+class KartMaterial extends THREE.MeshToonNodeMaterial {
+	override setupPosition(
+		builder: Parameters<THREE.MeshToonNodeMaterial["setupPosition"]>[0],
+	) {
+		// Per vertex: pivot + part code. Per instance: kanim (head yaw,
+		// torso lean, right / left arm raise), kanim2 (look, blink, whip
+		// sway x / z), kaccent.w (bounce in the seat).
+		const part = attribute("kpart", "vec4");
+		const a1 = attribute("kanim", "vec4");
+		const a2 = attribute("kanim2", "vec4");
+		const bounce = attribute("kaccent", "vec4").w;
+		const group = floor(part.w.add(0.5).div(8));
+		const op = part.w.sub(group.mul(8));
+		const is = (k: number) => step(abs(op.sub(k)), 0.5);
+		const pv = part.xyz;
+		let p: Vec3Node = positionLocal.sub(pv);
+		let n: Vec3Node = normalLocal;
+		// Eyes close about their own centre; pupils glance sideways.
+		const eye = is(OP.lid).add(is(OP.pupil)).add(is(OP.bigPupil));
+		p = vec3(p.x, p.y.mul(float(1).sub(a2.y.mul(0.92).mul(eye))), p.z);
+		const glance = is(OP.pupil).mul(0.016).add(is(OP.bigPupil).mul(0.032));
+		p = p.add(vec3(a2.x.mul(glance), 0, 0));
+		// Arms swing up about the shoulder and wave.
+		const raise = is(OP.armL).mul(a1.w).add(is(OP.armR).mul(a1.z));
+		const side = is(OP.armL).sub(is(OP.armR));
+		const ph = hash(instanceIndex.add(3)).mul(6.283);
+		const wave = sin(time.mul(11).add(ph)).mul(0.28).add(0.42);
+		const up = raise.mul(-2.0);
+		const out = side.mul(raise).mul(wave).negate();
+		p = rotZ(rotX(p, up), out);
+		n = rotZ(rotX(n, up), out);
+		// Whips sway with the kart's spring.
+		const whip = is(OP.whip);
+		p = rotZ(rotX(p, a2.z.mul(whip)), a2.w.mul(whip));
+		n = rotZ(rotX(n, a2.z.mul(whip)), a2.w.mul(whip));
+		// Scarf tails flutter more towards their ends.
+		const d = p.length().mul(is(OP.flutter));
+		const t = time.add(ph);
+		p = p.add(
+			vec3(
+				sin(t.mul(17).add(d.mul(22))).mul(0.06),
+				sin(t.mul(13).add(d.mul(16))).mul(0.045),
+				0,
+			).mul(d),
+		);
+		p = p.add(pv);
+		// Head turns about the neck, the whole driver leans about the hip.
+		const neck = vec3(...NECK);
+		const hip = vec3(...HIP);
+		const yaw = a1.x.mul(step(1.5, group));
+		p = rotY(p.sub(neck), yaw).add(neck);
+		n = rotY(n, yaw);
+		const torso = step(0.5, group);
+		const lean = a1.y.mul(torso);
+		p = rotZ(p.sub(hip), lean)
+			.add(hip)
+			.add(vec3(0, bounce.mul(torso), 0));
+		n = rotZ(n, lean);
+		positionLocal.assign(p);
+		normalLocal.assign(n);
+		return super.setupPosition(builder);
+	}
+
+	override setupOutput(
+		builder: Parameters<THREE.MeshToonNodeMaterial["setupOutput"]>[0],
+		outputNode: Parameters<THREE.MeshToonNodeMaterial["setupOutput"]>[1],
+	) {
+		// Rim: a thin band on edges facing away from the camera, stronger on
+		// upward faces (sky light), tinted by the surface colour.
+		const fres = float(1).sub(dot(normalView, positionViewDirection).max(0));
+		const rim = smoothstep(0.62, 0.9, fres)
+			.mul(normalWorld.y.mul(0.35).add(0.65))
+			.mul(RIM);
+		const tint = mix(vec3(1), diffuseColor.rgb, 0.6);
+		const o = (outputNode as THREE.Node<"vec4">).toVar();
+		return super.setupOutput(builder, vec4(o.rgb.add(tint.mul(rim)), o.a));
+	}
+}
+
+/** Rim light strength (linear, added to the lit colour). */
+const RIM = 0.32;
+
 function toon(
 	palette: THREE.DataTexture,
 	ramp: THREE.DataTexture,
@@ -98,7 +214,7 @@ export function createMaterials(palette: THREE.DataTexture): Materials {
 		return vec4(mix(c, base.mul(p2), secondary), 1);
 	})();
 
-	const kart = toon(palette, ramp);
+	const kart = new KartMaterial({ gradientMap: ramp });
 	kart.name = "kart";
 	kart.positionNode = Fn(() => {
 		const look = attribute("klook", "vec4");
@@ -119,7 +235,7 @@ export function createMaterials(palette: THREE.DataTexture): Materials {
 		const p = vec3(1)
 			.mul(is(0))
 			.add(attribute("kpaint", "vec4").xyz.mul(is(1)))
-			.add(attribute("kaccent", "vec3").mul(is(2)))
+			.add(attribute("kaccent", "vec4").xyz.mul(is(2)))
 			.add(attribute("khelm", "vec3").mul(is(3)))
 			.add(attribute("kvisor", "vec3").mul(is(4)));
 		return vec4(base.mul(p), 1);

@@ -1370,6 +1370,8 @@ function leaderIndex(w: World): number {
 }
 
 const views: KartView[] = [];
+/** Karts that crossed the line (their drivers celebrate). */
+const cheers: boolean[] = [];
 let lastNow = performance.now();
 let simClock = lastNow;
 let fpsFrames = 0;
@@ -1520,6 +1522,10 @@ function frame(now: number) {
 	const inGarage = overlay === "garage";
 	let shown = rf ? rf.views : views;
 	const shownLooks = rf ? resultsLooks : currentLooks(n);
+	const cheerWorld = rf ? rf.curr : curr;
+	cheers.length = cheerWorld.karts.length;
+	for (let i = 0; i < cheers.length; i++)
+		cheers[i] = (cheerWorld.karts[i]?.finishTick ?? -1) >= 0;
 	if (mode === "race") {
 		raceNames = names;
 		raceLooksShown = shownLooks;
@@ -1562,6 +1568,7 @@ function frame(now: number) {
 				: { prev, curr, alpha },
 			camera: rf?.shot?.pose ?? null,
 			looks: shownLooks,
+			cheer: cheers,
 		});
 
 	// Attract mode loops forever.
