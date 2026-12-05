@@ -49,6 +49,13 @@ const PLAN_BRAKE = 13;
 const ZONE_ON = 1 / 42;
 const ZONE_OFF = 1 / 70;
 const ZONE_MIN_LENGTH = 20;
+/** Slipstream: tuck in while more than TUCK_GAP m behind and closing slower than TUCK_CLOSING m/s. */
+const TUCK_GAP = 4;
+const TUCK_CLOSING = 2.5;
+/** m/s over the planned speed a tucked-in bot keeps accelerating to. */
+const TUCK_OVERSPEED = 2;
+/** Lateral offset (m) from a kart being passed. */
+const PASS_OFFSET = 3.2;
 
 function getBotTrack(track: Track): BotTrack {
 	let bt = cache.get(track);
@@ -298,6 +305,9 @@ export function botInput(
 	lat += (valueNoise(world.tick / 80, id, seed) - 0.5) * 2 * (1 - sk) * 2.2;
 	const curZone = bt.zone[at(k.s)] as number;
 	let traffic = false;
+	// Slipstreamers tuck in behind a kart and pull out once the slingshot fires.
+	const drafter = hash01(seed, id, 0x77) < 0.5 + 0.5 * sk;
+	let tucked = false;
 	for (let j = 0; j < world.karts.length; j++) {
 		const o = world.karts[j] as KartState;
 		if (o === k || o.grace > 0) continue;
@@ -306,9 +316,22 @@ export function botInput(
 		const near = 9 + spd * 0.35;
 		const oSpd = Math.sqrt(o.vx * o.vx + o.vz * o.vz);
 		if (ds < near) {
-			if (Math.abs(o.lateral - lat) < 2.6 && spd - oSpd > -1.5) {
-				const left = o.lateral - 2.8;
-				const right = o.lateral + 2.8;
+			const closing = spd - oSpd;
+			if (
+				drafter &&
+				curZone < 0 &&
+				k.boost === 0 &&
+				ds > TUCK_GAP &&
+				closing < TUCK_CLOSING &&
+				Math.abs(o.lateral - k.lateral) < 3
+			) {
+				lat = o.lateral;
+				traffic = true;
+				tucked = true;
+			} else if (Math.abs(o.lateral - lat) < 2.6 && closing > -1.5) {
+				// Pass with room to spare (karts are 2.2 m wide at the bumpers).
+				const left = o.lateral - PASS_OFFSET;
+				const right = o.lateral + PASS_OFFSET;
 				const okL = left > -half;
 				const okR = right < half;
 				if (okL && (!okR || Math.abs(left - lat) <= Math.abs(right - lat)))
@@ -321,7 +344,7 @@ export function botInput(
 			ds < 28 &&
 			curZone < 0 &&
 			Math.abs(o.lateral - k.lateral) < 5 &&
-			hash01(seed, id, 0x77) < 0.4 + 0.6 * sk
+			drafter
 		) {
 			lat = o.lateral;
 		}
@@ -382,7 +405,8 @@ export function botInput(
 	const plan = useZone(up) ? bt.vDrift : bt.vGrip;
 	const vt = (plan[at(k.s + 2 + spd * 0.2)] as number) * (0.9 + 0.1 * sk);
 	let buttons = 0;
-	if (fwd < vt) buttons |= Button.Accel;
+	// Tucked in, stay on the power to use the slipstream's extra top speed.
+	if (fwd < vt + (tucked ? TUCK_OVERSPEED : 0)) buttons |= Button.Accel;
 	else if (fwd > vt + 2.5 && k.drift === 0) buttons |= Button.Brake;
 	if (wantDrift && k.driftLock === 0) {
 		// A new drift needs a fresh press: release for a tick if still held.
