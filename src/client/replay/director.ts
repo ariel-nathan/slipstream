@@ -324,7 +324,10 @@ export class Director {
 			}
 		}
 		const countdown = f.world.phase === "countdown";
-		const radius = (countdown ? 12 : 3.4) + spread * 0.55;
+		const sp = this.spot;
+		// Half-size of what's framed (m): tight from the trackside, wider from
+		// the helicopter so the road around the kart reads too.
+		const radius = (countdown ? 12 : sp ? 3.4 : 8) + spread * 0.55;
 		const dt = f.dt;
 		if (fresh) {
 			p.lx = cx;
@@ -336,7 +339,6 @@ export class Director {
 			p.ly += (cy - p.ly) * t;
 			p.lz += (cz - p.lz) * t;
 		}
-		const sp = this.spot;
 		if (sp) {
 			p.x = sp.x;
 			p.y = sp.y;
