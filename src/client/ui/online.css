@@ -175,6 +175,139 @@
 	color: var(--dim);
 }
 
+/* ---- Lobby (ui/lobby.ts) --------------------------------------------------- */
+
+.lobby-panel .room-head .chip-btn {
+	margin-left: 0;
+}
+.lobby-panel .room-head .chip-btn:first-of-type {
+	margin-left: auto;
+}
+.lobby-body {
+	min-height: 0;
+	overflow-y: auto;
+	margin: 14px -8px 0;
+	padding: 0 8px;
+	scrollbar-width: thin;
+}
+.lobby-body .section:first-child {
+	margin-top: 4px;
+}
+.lobby-members {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin-top: 8px;
+}
+.lobby-member {
+	display: flex;
+	align-items: center;
+	gap: 9px;
+	min-height: 38px;
+	padding: 0 12px;
+	border-radius: 12px;
+	border: 1px solid transparent;
+	background: var(--glass-2);
+	font-size: 15px;
+	font-weight: 650;
+}
+.lobby-member.me {
+	border-color: rgba(77, 232, 255, 0.4);
+}
+.lobby-member .dot {
+	flex-shrink: 0;
+	width: 10px;
+	height: 10px;
+	border-radius: 50%;
+	background: var(--faint);
+}
+.lobby-name {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.lobby-tag {
+	padding: 2px 7px;
+	border-radius: 999px;
+	border: 1px solid var(--line);
+	font-style: normal;
+	font-size: 10px;
+	font-weight: 700;
+	letter-spacing: 0.12em;
+	text-transform: uppercase;
+	color: var(--faint);
+}
+.lobby-tag.host {
+	border-color: rgba(255, 181, 71, 0.5);
+	color: var(--amber);
+}
+.lobby-ping {
+	margin-left: auto;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--faint);
+	font-variant-numeric: tabular-nums;
+}
+.lobby-state {
+	min-width: 76px;
+	text-align: right;
+	font-size: 13px;
+	font-weight: 700;
+	color: var(--faint);
+}
+.lobby-state.ready {
+	color: #7dffb0;
+}
+.lobby-state.race {
+	color: var(--cyan);
+}
+.lobby-race-head {
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+}
+.lobby-setby {
+	letter-spacing: 0.04em;
+	text-transform: none;
+	font-weight: 600;
+}
+.lobby-track {
+	display: flex;
+	gap: 6px;
+}
+.lobby-val {
+	font-size: 15px;
+	font-weight: 650;
+	color: var(--dim);
+}
+.lobby-status {
+	min-height: 20px;
+	margin-top: 14px;
+	font-size: 14px;
+	color: var(--dim);
+}
+.lobby-status.go {
+	color: var(--cyan);
+	font-weight: 700;
+}
+.lobby .btn[aria-pressed="true"]:not(.btn-primary) {
+	border-color: var(--cyan);
+}
+@media (max-width: 520px) {
+	.lobby .row {
+		flex-wrap: wrap;
+		gap: 6px 18px;
+	}
+	.lobby-ping {
+		display: none;
+	}
+	.lobby-state {
+		margin-left: auto;
+		min-width: 0;
+	}
+}
+
 /* ---- Results footer -------------------------------------------------------- */
 
 .room-next {

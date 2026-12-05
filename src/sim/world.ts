@@ -4,7 +4,7 @@
  * Deterministic: fixed DT, sim math only (see math.ts), no hidden state
  * outside World (module scratch is fully rewritten every call).
  */
-import { COUNTDOWN_TICKS, DT, LAPS, TICK_RATE } from "./constants.ts";
+import { COUNTDOWN_TICKS, DT, LAPS, MAX_LAPS, TICK_RATE } from "./constants.ts";
 import {
 	emptyThing,
 	HIT_KEEP,
@@ -154,6 +154,8 @@ function newKart(id: number): KartState {
 export interface WorldOptions {
 	/** Items on (default true). Off: pure racing. */
 	items?: boolean;
+	/** Laps to race (default LAPS), 1..MAX_LAPS. */
+	laps?: number;
 }
 
 /** Grid: two staggered columns behind gates[0], first row 6 m back. */
@@ -187,7 +189,10 @@ export function createWorld(
 		tick: 0,
 		phase: "countdown",
 		phaseTick: 0,
-		laps: LAPS,
+		laps: Math.max(
+			1,
+			Math.min(MAX_LAPS, Math.floor(opts.laps ?? LAPS) || LAPS),
+		),
 		karts,
 		items: opts.items ?? true,
 		pods: [],
