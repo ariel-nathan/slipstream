@@ -7,6 +7,7 @@ import { smaa } from "three/addons/tsl/display/SMAANode.js";
 import {
 	abs,
 	atan,
+	convertToTexture,
 	dot,
 	emissive,
 	Fn,
@@ -63,6 +64,32 @@ export interface Post {
 	dispose(): void;
 }
 
+type MRT = ReturnType<typeof mrt>;
+/**
+ * One MRT layout per renderer and variant, shared by every Post. Render
+ * contexts (and with them the scene's render objects) are keyed by the MRT
+ * node: a new one per quality switch would leave a full set of render objects
+ * behind for every mesh that outlives the switch (karts, sky, items).
+ */
+const MRTS = new WeakMap<THREE.WebGPURenderer, { low?: MRT; full?: MRT }>();
+function sceneMRT(renderer: THREE.WebGPURenderer, low: boolean): MRT {
+	let m = MRTS.get(renderer);
+	if (!m) {
+		m = {};
+		MRTS.set(renderer, m);
+	}
+	const key = low ? "low" : "full";
+	const have = m[key];
+	if (have) return have;
+	const made = mrt(
+		low
+			? { output, normal: packNormalToRGB(normalView) }
+			: { output, normal: packNormalToRGB(normalView), emissive },
+	);
+	m[key] = made;
+	return made;
+}
+
 export function createPost(
 	renderer: THREE.WebGPURenderer,
 	scene: THREE.Scene,
@@ -74,13 +101,7 @@ export function createPost(
 	const low = quality === "low";
 	const scenePass = pass(scene, camera, { samples: 0 });
 	// Low has no bloom, so it skips the emissive target (bandwidth on phones).
-	scenePass.setMRT(
-		mrt(
-			low
-				? { output, normal: packNormalToRGB(normalView) }
-				: { output, normal: packNormalToRGB(normalView), emissive },
-		),
-	);
+	scenePass.setMRT(sceneMRT(renderer, low));
 	const normalTex = scenePass.getTexture("normal");
 	normalTex.type = THREE.UnsignedByteType;
 	if (!low) scenePass.getTexture("emissive").type = THREE.HalfFloatType;
@@ -152,10 +173,10 @@ export function createPost(
 
 	let hdr = outlined;
 	// Bloom from Medium up; Low skips it (a full mip chain of extra passes).
-	if (!low) {
-		const glow = bloom(scenePass.getTextureNode("emissive"), 1.1, 0.45, 0);
-		hdr = outlined.add(glow.rgb);
-	}
+	const glow = low
+		? null
+		: bloom(scenePass.getTextureNode("emissive"), 1.1, 0.45, 0);
+	if (glow) hdr = outlined.add(glow.rgb);
 
 	const withLines = Fn(() => {
 		const c = vec2(
@@ -208,7 +229,9 @@ export function createPost(
 		c.rgb.assign(mix(soft, two, uImpact));
 		return c;
 	})();
-	const finalNode = high ? smaa(impacted) : fxaa(impacted);
+	// The AA input is rendered to a texture of its own (kept to dispose it).
+	const aaInput = convertToTexture(impacted);
+	const finalNode = high ? smaa(aaInput) : fxaa(aaInput);
 
 	const pipeline = new THREE.RenderPipeline(renderer);
 	pipeline.outputColorTransform = false;
@@ -219,7 +242,12 @@ export function createPost(
 		uniforms,
 		compile: () => scenePass.compileAsync(renderer),
 		dispose() {
+			// Each node that owns render targets or quad materials: the bloom
+			// mip chain, the AA input texture and SMAA's edge / weight targets.
 			pipeline.dispose();
+			finalNode.dispose();
+			aaInput.dispose();
+			glow?.dispose();
 			scenePass.dispose();
 		},
 	};

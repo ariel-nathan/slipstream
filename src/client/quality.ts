@@ -61,6 +61,15 @@ const SLOW_WINDOWS = 3;
 const FAST_WINDOWS = 4;
 /** A frame this long is a hitch (held frame, tab switch): restart the window. */
 const HITCH_MS = 250;
+/**
+ * A window at least this fast that misses (almost) no display refreshes is a
+ * 48 / 50 Hz display, not a slow GPU: 49.9 fps there is as good as it gets.
+ * Slower steady rates still count as slow (e.g. 30 fps on a 60 Hz display:
+ * a GPU just too slow for every refresh paces exactly like that).
+ */
+const VSYNC_FPS = 45;
+/** Missed refreshes (fraction of frames) a vsync-locked window may have. */
+const VSYNC_MISSES = 0.05;
 
 export type GovernorAction = "scale" | "downgrade" | null;
 
@@ -69,13 +78,16 @@ export type GovernorAction = "scale" | "downgrade" | null;
  * duration; it answers "scale" when `scale` changed and "downgrade" when even
  * the lowest useful resolution is too slow. A resolution cut that buys no
  * frame rate (CPU bound, or the browser caps the frame rate, as iOS Low Power
- * Mode does at 30) is undone, and only a lower tier is tried after that.
+ * Mode does at 30) is undone, and only a lower tier is tried after that. A
+ * steady rate locked to a 48 / 50 Hz display never counts as slow.
  */
 export class FrameGovernor {
 	/** Resolution multiplier, MIN_SCALE..1. */
 	scale = 1;
 	private frames = 0;
 	private elapsed = 0;
+	/** Shortest frame in the window: about one display refresh. */
+	private shortest = Infinity;
 	private slow = 0;
 	private fast = 0;
 	private fastNeed = FAST_WINDOWS;
@@ -87,25 +99,27 @@ export class FrameGovernor {
 
 	frame(ms: number): GovernorAction {
 		if (!(ms >= 0) || ms > HITCH_MS) {
-			this.frames = 0;
-			this.elapsed = 0;
+			this.clearWindow();
 			return null;
 		}
 		this.frames++;
 		this.elapsed += ms;
+		if (ms > 0 && ms < this.shortest) this.shortest = ms;
 		if (this.elapsed < WINDOW_MS) return null;
 		const frames = this.frames;
-		const fps = (frames * 1000) / this.elapsed;
-		this.frames = 0;
-		this.elapsed = 0;
+		const elapsed = this.elapsed;
+		const fps = (frames * 1000) / elapsed;
+		// Refreshes the window spanned that got no frame of their own.
+		const missed = elapsed / this.shortest - frames;
+		this.clearWindow();
 		if (frames < MIN_FRAMES) return null;
-		return this.judge(fps);
+		const locked = fps >= VSYNC_FPS && missed <= frames * VSYNC_MISSES;
+		return this.judge(fps, locked);
 	}
 
 	/** Forget the measurements (new tier, menus, a held frame). Keeps `scale`. */
 	restart(): void {
-		this.frames = 0;
-		this.elapsed = 0;
+		this.clearWindow();
 		this.slow = 0;
 		this.fast = 0;
 		this.cut = null;
@@ -120,7 +134,18 @@ export class FrameGovernor {
 		this.fillBound = true;
 	}
 
-	private judge(fps: number): GovernorAction {
+	private clearWindow(): void {
+		this.frames = 0;
+		this.elapsed = 0;
+		this.shortest = Infinity;
+	}
+
+	/**
+	 * `locked`: the frames kept pace with the display's refresh (a steady
+	 * 48 / 50 Hz panel), so the rate is the display's, not the GPU's: never
+	 * slow, and as good as smooth for winning back resolution.
+	 */
+	private judge(fps: number, locked: boolean): GovernorAction {
 		const cut = this.cut;
 		this.cut = null;
 		const raised = this.raised;
@@ -131,7 +156,7 @@ export class FrameGovernor {
 			this.fillBound = false;
 			return "scale";
 		}
-		if (fps < SLOW_FPS) {
+		if (fps < SLOW_FPS && !locked) {
 			this.fast = 0;
 			if (raised) this.fastNeed = Math.min(64, this.fastNeed * 2);
 			if (this.fillBound && this.scale > MIN_SCALE + 1e-6) {
@@ -146,7 +171,7 @@ export class FrameGovernor {
 			return null;
 		}
 		this.slow = 0;
-		if (fps < FAST_FPS || this.scale >= 1) {
+		if ((fps < FAST_FPS && !locked) || this.scale >= 1) {
 			this.fast = 0;
 			return null;
 		}

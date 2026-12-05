@@ -63,6 +63,9 @@ export class TouchControls {
 		this.el.addEventListener("pointerdown", (e) => {
 			if (e.target !== this.el && !this.isZone(e.target)) return;
 			e.preventDefault();
+			// Follow mode steers with the first finger only: another one that
+			// misses Drift / Brake must not take the stick over (steer snaps).
+			if (this.mode === "follow" && this.steerPointers.size > 0) return;
 			this.el.setPointerCapture(e.pointerId);
 			this.steerPointers.set(e.pointerId, { originX: e.clientX, x: e.clientX });
 			if (this.mode === "follow") {
@@ -88,6 +91,7 @@ export class TouchControls {
 		};
 		this.el.addEventListener("pointerup", end);
 		this.el.addEventListener("pointercancel", end);
+		this.el.addEventListener("lostpointercapture", end);
 	}
 
 	private isZone(t: EventTarget | null): boolean {

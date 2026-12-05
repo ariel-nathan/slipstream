@@ -55,6 +55,21 @@ test("governor: a cut that buys nothing is undone, then a lower tier", () => {
 	expect(acts).toContain("downgrade");
 });
 
+test("governor: a 50 / 48 Hz display is not slow, judder at that rate is", () => {
+	// Vsync-locked: every refresh gets its frame (49.9 fps reads under 50).
+	for (const hz of [49.9, 48]) {
+		const g = new FrameGovernor();
+		expect(run(g, hz, 20)).toEqual([]);
+		expect(g.scale).toBe(1);
+	}
+	// ~48 fps on a 60 Hz display: a refresh missed every few frames.
+	const g = new FrameGovernor();
+	let i = 0;
+	const judder = () => (i++ % 4 === 0 ? 30 : 60);
+	expect(run(g, judder, 1.5)).toEqual(["scale"]);
+	expect(g.scale).toBeLessThan(1);
+});
+
 test("governor: ignores a throttled background tab", () => {
 	const g = new FrameGovernor();
 	expect(run(g, 2, 20)).toEqual([]);

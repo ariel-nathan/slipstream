@@ -382,11 +382,14 @@ export function botItemLat(
 ): number {
 	if (!world.items || world.phase !== "racing") return lat;
 	const seed = track.seed | 0;
-	if (k.item === Item.None && hash01(seed, k.id, 0x9d) < 0.35 + 0.65 * skill) {
+	if (k.item === Item.None) {
 		const spots = podSpots(track);
 		for (let i = 0; i < spots.length; i += POD_ROW) {
 			const ds = deltaS(track, k.s, (spots[i] as PodSpot).s);
 			if (ds < 4 || ds > 40) continue;
+			// Go for it or not: decided afresh for each row, every lap.
+			const row = i / POD_ROW + 977 * Math.max(0, k.lap);
+			if (hash01(seed * 131 + row, k.id, 0x9d) >= 0.35 + 0.65 * skill) break;
 			let best = lat;
 			let bestD = 3.6;
 			for (let j = i; j < i + POD_ROW; j++) {

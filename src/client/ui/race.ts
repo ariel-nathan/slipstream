@@ -93,13 +93,15 @@ export class RaceTracker {
 			// and re-crossing it must not count as a (very short) new lap.
 			if (k.lap > r.lap) {
 				if (k.lap >= 1 && w.phase !== "countdown") {
-					const t = (w.tick - r.lapStart) / TICK_RATE;
+					// The exact crossing tick, not the frame that first saw it.
+					const at = k.lapTick >= 0 ? k.lapTick : w.tick;
+					const t = (at - r.lapStart) / TICK_RATE;
 					const isBest = r.best === 0 || t < r.best;
 					if (r.laps.length < w.laps) {
 						r.laps.push(t);
 						if (isBest) r.best = t;
 					}
-					r.lapStart = w.tick;
+					r.lapStart = at;
 					if (i === local && emit && k.lap < w.laps)
 						L.lap?.(
 							k.lap + 1,
