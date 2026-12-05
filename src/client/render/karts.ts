@@ -228,7 +228,15 @@ interface KartFx {
 	trailAcc: number;
 	airAcc: number;
 	bumpCd: number;
+	/** Seconds of stalled-engine smoke left. */
+	stallT: number;
+	stallAcc: number;
+	/** A perfect-start burst is due next frame. */
+	launch: boolean;
 }
+
+/** One-off kart effects requested by the shell. */
+export type KartEffect = "perfectStart" | "stall";
 
 export interface KartRig {
 	group: THREE.Group;
@@ -239,7 +247,14 @@ export interface KartRig {
 		dt: number,
 		time: number,
 		fx: Particles | null,
+		/**
+		 * Visual animation time scale (hitstop slows wheels, bob, pose easing
+		 * and emitters; poses and velocity always use the real frame).
+		 */
+		anim?: number,
 	): void;
+	/** Queue a one-off effect on kart `i` (spawned on the next update). */
+	effect(i: number, kind: KartEffect): void;
 	dispose(): void;
 }
 
@@ -317,6 +332,9 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 		trailAcc: 0,
 		airAcc: 0,
 		bumpCd: 0,
+		stallT: 0,
+		stallAcc: 0,
+		launch: false,
 	}));
 	const vel = Array.from({ length: MAX_KARTS }, () => new THREE.Vector3());
 	const paintOf = (i: number) => {
@@ -327,9 +345,10 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 	const local = (m: THREE.Matrix4, x: number, y: number, z: number) =>
 		_p.set(x, y, z).applyMatrix4(m);
 
-	const update: KartRig["update"] = (karts, dt, time, fx) => {
+	const update: KartRig["update"] = (karts, rdt, time, fx, anim = 1) => {
 		const n = Math.min(karts.length, MAX_KARTS);
-		const sdt = Math.max(dt, 1e-4);
+		const sdt = Math.max(rdt, 1e-4);
+		const dt = rdt * anim;
 		for (let i = 0; i < n; i++) {
 			const k = karts[i] as KartView;
 			const s = state[i] as KartFx;
@@ -339,8 +358,8 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 				s.vx = Math.sin(k.yaw) * k.speed;
 				s.vz = Math.cos(k.yaw) * k.speed;
 				s.vy = 0;
-			} else if (dt > 0) {
-				const a = damp(12, dt);
+			} else if (rdt > 0) {
+				const a = damp(12, rdt);
 				s.vx += ((k.x - s.px) / sdt - s.vx) * a;
 				s.vy += ((k.y - s.py) / sdt - s.vy) * a;
 				s.vz += ((k.z - s.pz) / sdt - s.vz) * a;
@@ -551,6 +570,57 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 					});
 				}
 			}
+			if (s.stallT > 0) {
+				// Stalled engine: grey coughs out of the exhausts.
+				s.stallT -= rdt;
+				s.stallAcc += dt * 26 * fx.rate;
+				while (s.stallAcc >= 1) {
+					s.stallAcc -= 1;
+					const side = Math.random() < 0.5 ? 1 : -1;
+					const p = local(_body, side * 0.16 - 0.04, 0.46, -1.17);
+					const g = 0.42 + Math.random() * 0.12;
+					fx.spawnPuff({
+						x: p.x,
+						y: p.y,
+						z: p.z,
+						vx: s.vx * 0.3 - fwdX * 1.2 + (Math.random() - 0.5),
+						vy: 1.1 + Math.random() * 1.1,
+						vz: s.vz * 0.3 - fwdZ * 1.2 + (Math.random() - 0.5),
+						r: g,
+						g,
+						b: g + 0.05,
+						size: 0.17 + Math.random() * 0.12,
+						life: 0.5 + Math.random() * 0.3,
+					});
+				}
+			}
+			if (s.launch) {
+				// Perfect start: a bright fan of sparks out of the exhausts.
+				s.launch = false;
+				for (let q = 0; q < 22; q++) {
+					const side = q % 2 ? 1 : -1;
+					const p = local(_body, side * 0.16 - 0.04, 0.46, -1.17);
+					const a = Math.random() * Math.PI * 2;
+					const sp = 3 + Math.random() * 4;
+					const hot = Math.random();
+					fx.spawnGlow({
+						x: p.x,
+						y: p.y,
+						z: p.z,
+						vx: s.vx * 0.5 - fwdX * sp + _x.x * Math.cos(a) * 2.5,
+						vy: 1 + Math.abs(Math.sin(a)) * 3,
+						vz: s.vz * 0.5 - fwdZ * sp + _x.z * Math.cos(a) * 2.5,
+						r: 1.2 + hot * 2,
+						g: 1.4 + hot,
+						b: 3,
+						size: 0.06 + Math.random() * 0.04,
+						life: 0.3 + Math.random() * 0.25,
+						stretch: 0.05,
+						gravity: 10,
+						drag: 2,
+					});
+				}
+			}
 			s.bumpCd = Math.max(0, s.bumpCd - dt);
 			const landed = s.wasAir && !k.air;
 			if ((k.bump > 1.5 && s.bumpCd <= 0) || landed) {
@@ -615,6 +685,12 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 		group,
 		velocity: (i) => vel[Math.min(i, MAX_KARTS - 1)] as THREE.Vector3,
 		update,
+		effect(i, kind) {
+			const s = state[i];
+			if (!s) return;
+			if (kind === "stall") s.stallT = 0.55;
+			else s.launch = true;
+		},
 		dispose() {
 			bodyGeo.dispose();
 			wheelGeo.dispose();

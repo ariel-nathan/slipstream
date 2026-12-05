@@ -222,7 +222,14 @@ export class SettingsScreen extends Screen {
 			this.row("Mute", this.toggle("muted")),
 		);
 		section("Profile");
-		rows.append(this.row("Driver name", this.nameInput()));
+		rows.append(
+			this.row("Driver name", this.nameInput()),
+			this.row(
+				"First-race tips",
+				this.resetTips(),
+				"Show the driving tips again",
+			),
+		);
 
 		this.el.append(
 			h(
@@ -329,6 +336,37 @@ export class SettingsScreen extends Screen {
 			this.emit("volume");
 		});
 		return h("div", "slider", input, out);
+	}
+
+	private resetTips(): HTMLElement {
+		const b = h(
+			"button",
+			{ class: "chip-btn", type: "button", "aria-label": "Reset tips" },
+			"Reset tips",
+		);
+		const sync = () => {
+			b.disabled = this.s.tips.length === 0;
+		};
+		b.addEventListener("click", () => {
+			this.s.tips = [];
+			this.emit("tips");
+			b.textContent = "Tips reset";
+			sync();
+			setTimeout(() => {
+				b.textContent = "Reset tips";
+			}, 1400);
+		});
+		// Re-check whenever the screen opens (tips are learned mid-race).
+		this.syncTips = sync;
+		sync();
+		return b;
+	}
+
+	private syncTips: () => void = () => {};
+
+	override show(focus = true): void {
+		this.syncTips();
+		super.show(focus);
 	}
 
 	private nameInput(): HTMLElement {

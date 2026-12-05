@@ -23,6 +23,14 @@ export interface HudState {
 
 const GAUGE_MAX_KMH = 160;
 
+/** Result of the launch at GO (see sim startTier). */
+export type StartResult = "perfect" | "good" | "stall";
+const START_TEXT: Record<StartResult, string> = {
+	perfect: "Perfect start!",
+	good: "Good start",
+	stall: "Stalled!",
+};
+
 export class Hud {
 	readonly el: HTMLDivElement;
 	readonly minimap = new Minimap();
@@ -48,6 +56,7 @@ export class Hud {
 	private wrong: Flag;
 	private countdownEl: HTMLDivElement;
 	private bannerEl: HTMLDivElement;
+	private startEl: HTMLDivElement;
 	private fpsEl: HTMLDivElement;
 	private fpsText: Text;
 	private fpsOn: Flag;
@@ -103,6 +112,7 @@ export class Hud {
 		const wrong = h("div", "wrongway", h("span", "ww-icon", "↺"), "Wrong way");
 		this.countdownEl = h("div", "countdown");
 		this.bannerEl = h("div", "banner");
+		this.startEl = h("div", "startpop");
 		this.fpsEl = h("div", "fps");
 		const status = h("div", "status");
 
@@ -128,6 +138,7 @@ export class Hud {
 			wrong,
 			this.countdownEl,
 			this.bannerEl,
+			this.startEl,
 			status,
 		);
 		parent.append(this.el, this.fpsEl);
@@ -279,8 +290,85 @@ export class Hud {
 		});
 	}
 
+	/** Small pop under the top edge at GO: how the launch went. */
+	start(result: StartResult): void {
+		const el = this.startEl;
+		el.className = `startpop ${result}`;
+		el.textContent = START_TEXT[result];
+		el.getAnimations().forEach((a) => {
+			a.cancel();
+		});
+		const frames: Keyframe[] = this.calm
+			? [
+					{ opacity: 0 },
+					{ opacity: 1, offset: 0.12 },
+					{ opacity: 1, offset: 0.8 },
+					{ opacity: 0 },
+				]
+			: result === "stall"
+				? [
+						{ opacity: 0, transform: "translateX(-50%) skewX(-8deg)" },
+						{
+							opacity: 1,
+							transform: "translateX(calc(-50% - 6px)) skewX(-8deg)",
+							offset: 0.06,
+						},
+						{
+							opacity: 1,
+							transform: "translateX(calc(-50% + 5px)) skewX(-8deg)",
+							offset: 0.12,
+						},
+						{
+							opacity: 1,
+							transform: "translateX(calc(-50% - 3px)) skewX(-8deg)",
+							offset: 0.18,
+						},
+						{
+							opacity: 1,
+							transform: "translateX(-50%) skewX(-8deg)",
+							offset: 0.24,
+						},
+						{
+							opacity: 1,
+							transform: "translateX(-50%) skewX(-8deg)",
+							offset: 0.8,
+						},
+						{ opacity: 0, transform: "translate(-50%, 8px) skewX(-8deg)" },
+					]
+				: [
+						{
+							opacity: 0,
+							transform: "translate(-50%, 10px) scale(0.7) skewX(-8deg)",
+						},
+						{
+							opacity: 1,
+							transform: "translate(-50%, 0) scale(1.08) skewX(-8deg)",
+							offset: 0.1,
+						},
+						{
+							opacity: 1,
+							transform: "translate(-50%, 0) scale(1) skewX(-8deg)",
+							offset: 0.2,
+						},
+						{
+							opacity: 1,
+							transform: "translate(-50%, 0) scale(1) skewX(-8deg)",
+							offset: 0.8,
+						},
+						{
+							opacity: 0,
+							transform: "translate(-50%, -8px) scale(1) skewX(-8deg)",
+						},
+					];
+		el.animate(frames, {
+			duration: 1600,
+			easing: "ease-out",
+			fill: "forwards",
+		});
+	}
+
 	clearTransient(): void {
-		for (const el of [this.countdownEl, this.bannerEl])
+		for (const el of [this.countdownEl, this.bannerEl, this.startEl])
 			el.getAnimations().forEach((a) => {
 				a.cancel();
 			});

@@ -6,19 +6,22 @@ import type { Session } from "../net/session.ts";
 import {
 	Button,
 	botInput,
+	COUNTDOWN_TICKS,
 	emptyKartView,
 	type Input,
 	interpolateKart,
 	type KartState,
 	type KartView,
+	START_GOOD_BOOST_TICKS,
+	TICK_RATE,
 	type Track,
 	type World,
 } from "../sim/index.ts";
 import { GameAudio } from "./audio/index.ts";
 import { Controls, type MenuAction } from "./input/index.ts";
-import type { Renderer } from "./render/index.ts";
+import type { ImpactKind, Renderer } from "./render/index.ts";
 import { formatTime, ordinal } from "./ui/dom.ts";
-import { Hud } from "./ui/hud.ts";
+import { Hud, type StartResult } from "./ui/hud.ts";
 import { driverNames } from "./ui/names.ts";
 import { navigate } from "./ui/nav.ts";
 import { RaceTracker } from "./ui/race.ts";
@@ -32,6 +35,7 @@ import {
 	TitleScreen,
 } from "./ui/screens.ts";
 import { loadSettings, type Settings, saveSettings } from "./ui/settings.ts";
+import { TIP_IDS, type TipId, Tips } from "./ui/tips.ts";
 
 /** Optional fields a richer Session may expose (feature-detected). */
 interface SessionExtras {
@@ -46,6 +50,13 @@ interface RendererExtras {
 const KARTS = 12;
 const BOT_SKILL = 0.75;
 const RESULTS_DELAY_MS = 2600;
+/** Impact frames: hard bump threshold (m/s) and minimum gap between two. */
+const IMPACT_BUMP = 6;
+const IMPACT_GAP_MS = 600;
+/** Wall-scraping beginners bump a lot: bump impacts are rarer still. */
+const IMPACT_BUMP_GAP_MS = 1500;
+/** First-race tips: a corner this tight (1/m) is worth a drift. */
+const SHARP_CURVATURE = 1 / 40;
 const ATTRACT_MAX_S = 150;
 const ATTRACT_FOCUS_MS = 9000;
 
@@ -65,6 +76,15 @@ const audio = new GameAudio();
 audio.setVolume(settings.volume, settings.muted);
 const hud = new Hud(ui);
 hud.calm = settings.calm;
+const tips = new Tips(settings.tips);
+hud.el.append(tips.el);
+tips.onLearn = (seen) => {
+	settings.tips = seen;
+	saveSettings(settings);
+};
+/** Impact frames and hitstop honour calm mode and the OS reduced-motion setting. */
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const juicy = () => !settings.calm && !reducedMotion.matches;
 const title = new TitleScreen();
 const pause = new PauseScreen();
 const settingsScreen = new SettingsScreen(settings);
@@ -188,6 +208,7 @@ const tracker = new RaceTracker({
 		hud.banner("Finish", `${place}${ordinal(place)} place`, "finish");
 		audio.finish(place);
 		finishAt = performance.now();
+		impact("finish");
 	},
 });
 
@@ -231,6 +252,9 @@ function startRace(newSeed?: number) {
 	session.restart(seed);
 	syncTrack();
 	tracker.reset();
+	tips.reset();
+	feelTick = -1;
+	startJudged = false;
 	markRestart();
 	controls.reset();
 	hud.clearTransient();
@@ -256,6 +280,7 @@ function goTitle(newSeed?: number) {
 	session.restart(seed);
 	syncTrack();
 	tracker.reset();
+	tips.reset();
 	markRestart();
 	hud.clearTransient();
 	setPaused(false);
@@ -384,6 +409,9 @@ settingsScreen.onChange = (s, key) => {
 		case "touchSteer":
 			controls.setTouchMode(s.touchSteer);
 			break;
+		case "tips":
+			tips.resetSeen(s.tips);
+			break;
 	}
 };
 
@@ -467,6 +495,83 @@ function wrongWayScore(k: KartState, t: Track): number {
 	return Math.sin(k.yaw) * tx + Math.cos(k.yaw) * tz;
 }
 
+/** A drift-worthy corner starts 8-40 m ahead of arc length `s`. */
+function sharpAhead(t: Track, s: number): boolean {
+	const n = t.count;
+	const i0 = Math.floor(s / t.spacing);
+	const from = Math.round(8 / t.spacing);
+	const to = Math.round(40 / t.spacing);
+	for (let o = from; o <= to; o++) {
+		const c = t.curvature[(((i0 + o) % n) + n) % n] as number;
+		if (Math.abs(c) > SHARP_CURVATURE) return true;
+	}
+	return false;
+}
+
+// ---- Impact frames + hitstop (render/audio only; the sim never pauses) -----
+
+let lastImpactAt = -Infinity;
+let lastBumpImpactAt = -Infinity;
+function impact(kind: ImpactKind, force = false) {
+	if (!force && !juicy()) return;
+	const now = performance.now();
+	if (!force && kind !== "finish") {
+		if (now - lastImpactAt < IMPACT_GAP_MS) return;
+		if (kind === "bump" && now - lastBumpImpactAt < IMPACT_BUMP_GAP_MS) return;
+	}
+	lastImpactAt = now;
+	if (kind === "bump") lastBumpImpactAt = now;
+	renderer.impact?.(kind);
+	audio.impact(kind);
+}
+
+/** The launch at GO was judged for this race. */
+let startJudged = false;
+/** How the local kart left the grid, judged once on the first racing ticks. */
+function judgeStart(curr: World, local: number): StartResult | null {
+	if (startJudged || curr.phase !== "racing") return null;
+	startJudged = true;
+	const k = curr.karts[local];
+	// Joined late / missed the start: nothing to say.
+	if (!k || curr.tick - curr.phaseTick > 12) return null;
+	if (k.stall > 0) return "stall";
+	if (k.boost > START_GOOD_BOOST_TICKS) return "perfect";
+	if (k.boost > 0) return "good";
+	return null;
+}
+
+function launch(result: StartResult, local: number) {
+	hud.start(result);
+	audio.start(result);
+	if (result === "stall") renderer.effect?.("stall", local);
+	else if (result === "perfect") {
+		renderer.effect?.("perfectStart", local);
+		impact("start");
+	}
+}
+
+/** Local kart sim state at the last observed tick (edge detection). */
+let feelTick = -1;
+let feelDrift = 0;
+let feelLevel = 0;
+function detectImpacts(prev: World, curr: World, local: number) {
+	const k = curr.karts[local];
+	if (!k || curr.tick === feelTick) return;
+	const gap = curr.tick - feelTick;
+	if (feelTick >= 0 && gap > 0 && gap < 30 && curr.phase === "racing") {
+		// Drift released into a boost (a cancel sets driftLock instead).
+		const released =
+			feelDrift !== 0 && k.drift === 0 && k.driftLock === 0 && k.boost > 0;
+		const pb = prev.tick > feelTick ? (prev.karts[local]?.bump ?? 0) : 0;
+		if (released && feelLevel >= 2)
+			impact(feelLevel >= 3 ? "drift3" : "drift2");
+		else if (Math.max(k.bump, pb) >= IMPACT_BUMP) impact("bump");
+	}
+	feelTick = curr.tick;
+	feelDrift = k.drift;
+	feelLevel = k.driftLevel;
+}
+
 function leaderIndex(w: World): number {
 	for (let i = 0; i < w.karts.length; i++)
 		if (w.karts[i]?.place === 1) return i;
@@ -492,6 +597,13 @@ if (new URLSearchParams(location.search).has("debug"))
 			tracker,
 			startRace,
 			goTitle,
+			renderer,
+			/** Play an impact frame + hitstop now (ignores calm / rate limit). */
+			impact: (kind: ImpactKind = "drift3") => impact(kind, true),
+			/** Show a first-race tip now (does not mark it seen). */
+			tip: (id: TipId = "drift") => tips.force(id, controls.device),
+			tipIds: TIP_IDS,
+			tips,
 		},
 	});
 
@@ -499,6 +611,7 @@ function frame(now: number) {
 	requestAnimationFrame(frame);
 	const dt = Math.min(0.25, Math.max(0, (now - lastNow) / 1000));
 	lastNow = now;
+	controls.countdown = mode === "race" && lastWorld?.phase === "countdown";
 	const input = controls.poll(dt);
 	const local = session.localKart;
 	const spectating = extras.spectating === true;
@@ -541,6 +654,12 @@ function frame(now: number) {
 		staleUntil = 0;
 	const fresh = staleUntil === 0;
 	if (fresh) tracker.observe(curr, local, mode === "race");
+	let startResult: StartResult | null = null;
+	if (fresh && mode === "race" && !spectating && !localDone && !paused) {
+		startResult = judgeStart(curr, local);
+		if (startResult) launch(startResult, local);
+		detectImpacts(prev, curr, local);
+	}
 
 	// Camera
 	let focus = local;
@@ -592,6 +711,29 @@ function frame(now: number) {
 			wrongWay: wrongWayTime > 0.7,
 		});
 		hud.minimap.draw(views, local);
+		if (!paused)
+			tips.update({
+				racing: racing && !spectating && !AUTOPILOT,
+				countdown: curr.phase === "countdown" && !spectating && !AUTOPILOT,
+				countdownLeft:
+					(COUNTDOWN_TICKS - (curr.tick - curr.phaseTick)) / TICK_RATE,
+				start: startResult,
+				sinceGo: (curr.tick - tracker.raceStartTick) / TICK_RATE,
+				accel: (input.buttons & Button.Accel) !== 0,
+				reset: (input.buttons & Button.Reset) !== 0,
+				speed: mv.speed,
+				drift: mv.drift,
+				driftLevel: mv.driftLevel,
+				boosting: mv.boosting,
+				draft: mv.draft,
+				sharpAhead: racing && sharpAhead(track, me.s),
+				stuck: me.stuck / TICK_RATE,
+				wrongWay: wrongWayTime,
+				bump: mv.bump,
+				device: controls.device,
+				autoAccel: settings.autoAccel,
+				dt,
+			});
 		let status = spectating ? "Spectating · you join the next race" : "";
 		// Ping only means something when another human is racing.
 		const others = session.roster?.some(

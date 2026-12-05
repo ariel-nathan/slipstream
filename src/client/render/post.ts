@@ -1,5 +1,6 @@
 // Post chain: scene pass (MRT colour/normal/emissive/depth) -> ink outline ->
-// emissive bloom -> boost speed lines -> tone map + sRGB -> SMAA / FXAA.
+// emissive bloom -> boost speed lines -> tone map + sRGB -> impact frame ->
+// SMAA / FXAA.
 import { bloom } from "three/addons/tsl/display/BloomNode.js";
 import { fxaa } from "three/addons/tsl/display/FXAANode.js";
 import { smaa } from "three/addons/tsl/display/SMAANode.js";
@@ -44,6 +45,17 @@ export interface PostUniforms {
 	speedLines: { value: number };
 	/** 1 = animated line boil, 0 = steady (calm mode). */
 	boil: { value: number };
+	/**
+	 * 0..1 strength of the comic "impact frame": the image collapses to two
+	 * tones (paper + ink) with thick lines and radial speed lines.
+	 */
+	impact: { value: number };
+	/** 1 = negative impact frame (ink fill, paper lines), 0 = positive. */
+	impactInvert: { value: number };
+	/** 0..1 soft impact: ink lines flash bright and thicken, slight posterise. */
+	flash: { value: number };
+	/** Per-impact seed so every impact frame gets its own speed-line pattern. */
+	impactSeed: { value: number };
 }
 
 export interface Post {
@@ -83,10 +95,18 @@ export function createPost(
 	const uThick = uniform(uniforms.thickness.value);
 	const uSpeed = uniform(0);
 	const uBoil = uniform(1);
+	const uImpact = uniform(uniforms.impact.value);
+	const uInvert = uniform(uniforms.impactInvert.value);
+	const uFlash = uniform(uniforms.flash.value);
+	const uSeed = uniform(uniforms.impactSeed.value);
 	// Keep the shared uniform objects pointing at the node uniforms.
 	uniforms.thickness = uThick;
 	uniforms.speedLines = uSpeed;
 	uniforms.boil = uBoil;
+	uniforms.impact = uImpact;
+	uniforms.impactInvert = uInvert;
+	uniforms.flash = uFlash;
+	uniforms.impactSeed = uSeed;
 
 	type UV = Parameters<typeof depthNode.sample>[0];
 	const invZ = (uvn: UV) =>
@@ -107,7 +127,9 @@ export function createPost(
 		const px = screenUV.mul(screenSize);
 		const wob = mx_noise_float(vec3(px.mul(0.035), step.mul(7.13)));
 		const wobAmt = smoothstep(90, 25, dist).mul(0.45);
-		const thick = uThick.mul(wob.mul(wobAmt).add(1.0));
+		// Impact frames draw the ink with a fatter brush.
+		const punch = uImpact.mul(1.3).add(uFlash.mul(0.7)).add(1);
+		const thick = uThick.mul(wob.mul(wobAmt).add(1.0)).mul(punch);
 		const texel = vec2(1).div(screenSize).mul(thick);
 		const ox = vec2(texel.x, 0);
 		const oy = vec2(0, texel.y);
@@ -130,7 +152,8 @@ export function createPost(
 
 		const fade = smoothstep(high ? 260 : 140, high ? 40 : 25, dist);
 		const edge = max(depthEdge, normalEdge.mul(0.85)).mul(fade);
-		const ink = vec3(0.045, 0.035, 0.09);
+		// Soft impact: the lines flash a hot warm white for a frame.
+		const ink = mix(vec3(0.045, 0.035, 0.09), vec3(2.4, 2.1, 1.6), uFlash);
 		return mix(col, ink, edge.mul(0.92));
 	})();
 
@@ -158,7 +181,40 @@ export function createPost(
 	})();
 
 	const mapped = renderOutput(withLines);
-	const finalNode = high ? smaa(mapped) : fxaa(mapped);
+
+	// Impact frame (display-referred, after tone mapping): posterise to paper
+	// and ink, add radial ink speed lines, optionally as a negative. Uniform
+	// driven, so it is part of the one precompiled pipeline (no hitch).
+	const impacted = Fn(() => {
+		const c = mapped.toVar();
+		const rgb = c.rgb;
+		const lum = dot(rgb, vec3(0.299, 0.587, 0.114));
+		const paper = vec3(0.97, 0.95, 0.9);
+		const inkC = vec3(0.05, 0.04, 0.1);
+		const tone = smoothstep(0.27, 0.31, lum);
+		const p = vec2(
+			screenUV.x.sub(0.5).mul(screenSize.x.div(screenSize.y)),
+			screenUV.y.sub(0.52),
+		);
+		const r = length(p);
+		const a = atan(p.y, p.x);
+		const rays = a.mul(64);
+		const rh = hash(floor(rays).add(uSeed.mul(97.0)));
+		const across = abs(fract(rays).sub(0.5)).mul(2).oneMinus();
+		const reach = mix(0.62, 0.3, rh);
+		const ray = smoothstep(0.55, 0.95, rh)
+			.mul(smoothstep(0.35, 0.9, across))
+			.mul(smoothstep(reach, reach.add(0.18), r));
+		// Ink is 1 where the frame should be ink-black.
+		const ink = max(tone.oneMinus(), ray);
+		const two = mix(paper, inkC, mix(ink, ink.oneMinus(), uInvert));
+		// Soft impact: a gentle 5-level posterise.
+		const post4 = floor(rgb.mul(5).add(0.5)).div(5);
+		const soft = mix(rgb, post4, uFlash.mul(0.45));
+		c.rgb.assign(mix(soft, two, uImpact));
+		return c;
+	})();
+	const finalNode = high ? smaa(impacted) : fxaa(impacted);
 
 	const pipeline = new THREE.RenderPipeline(renderer);
 	pipeline.outputColorTransform = false;
