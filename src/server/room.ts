@@ -1,0 +1,372 @@
+/**
+ * Authoritative race room. Transport-agnostic (talks to `Connection`s) and
+ * clock-agnostic: the host calls `advance(nowMs)` and the room steps the sim
+ * at exactly TICK_RATE via an accumulator. Runs in the solo Web Worker and on
+ * the Bun server alike.
+ *
+ * - Up to `karts` (<= MAX_KARTS) seats; bots fill empty seats and take over
+ *   for players who disconnect. Finished karts are driven by botInput.
+ * - Players joining during the countdown take a free seat at once; joining
+ *   later means spectating until the next race.
+ * - After phase 'finished' the room waits INTERMISSION_TICKS, then starts a
+ *   new race (same seed unless a restart asked for another) and seats every
+ *   connected player in join order.
+ */
+
+import {
+	botName,
+	botSkill,
+	decodeClient,
+	encodeServer,
+	INTERMISSION_TICKS,
+	MAX_INPUT_LEAD,
+	Msg,
+	PROTOCOL_VERSION,
+	type RaceInfo,
+	SNAPSHOT_INTERVAL,
+} from "../net/protocol.ts";
+import type { Connection } from "../net/transport.ts";
+import {
+	botInput,
+	createWorld,
+	encodeWorld,
+	generateTrack,
+	type Input,
+	MAX_KARTS,
+	NEUTRAL_INPUT,
+	stepWorld,
+	TICK_RATE,
+	type Track,
+	type World,
+} from "../sim/index.ts";
+
+const TICK_MS = 1000 / TICK_RATE;
+/** Longest wall-clock gap one advance() will catch up on. */
+const MAX_CATCHUP_MS = 250;
+const MAX_CONNECTIONS = 32;
+
+export interface RoomOptions {
+	seed: number;
+	/** Karts per race including bots (default MAX_KARTS). */
+	karts?: number;
+	/**
+	 * Who may restart the race via a client Restart message:
+	 * "anyone" (solo worker) or "alone" (only when the requester is the
+	 * only connected player). Default "alone".
+	 */
+	restart?: "anyone" | "alone";
+	/** Called after every authoritative step (tests, replays). */
+	onStep?: (world: World) => void;
+}
+
+interface Player {
+	id: number;
+	conn: Connection;
+	name: string;
+	/** Seat in the current race, -1 = spectating. */
+	kart: number;
+	/** Buffered inputs by tick. */
+	inputs: Map<number, Input>;
+	/** Last applied input (reused when an input arrives late or never). */
+	last: Input;
+	/** Highest input tick received this race. */
+	highest: number;
+	/** Worst arrival margin since the last snapshot, null = no packet. */
+	slackMin: number | null;
+}
+
+export class Room {
+	private track: Track;
+	private seed: number;
+	private world: World;
+	private raceId = 0;
+	private readonly kartCount: number;
+	private readonly seats: (Player | null)[];
+	private readonly names: string[];
+	private readonly applied: Input[];
+	private readonly players: Player[] = [];
+	private nextPlayerId = 1;
+	private last = -1;
+	private acc = 0;
+	private closed = false;
+
+	constructor(private readonly opts: RoomOptions) {
+		this.kartCount = Math.max(1, Math.min(opts.karts ?? MAX_KARTS, MAX_KARTS));
+		this.seed = opts.seed >>> 0;
+		this.track = generateTrack(this.seed);
+		this.world = createWorld(this.track, this.kartCount);
+		this.seats = new Array(this.kartCount).fill(null);
+		this.names = Array.from({ length: this.kartCount }, (_, i) => botName(i));
+		this.applied = Array.from({ length: this.kartCount }, () => ({
+			...NEUTRAL_INPUT,
+		}));
+	}
+
+	/** Connected players (racing or spectating). */
+	get playerCount(): number {
+		return this.players.length;
+	}
+
+	get tick(): number {
+		return this.world.tick;
+	}
+
+	/** Read-only view of the authoritative world (do not mutate). */
+	get state(): Readonly<World> {
+		return this.world;
+	}
+
+	/** Hand a new connection to the room; it becomes a player on Join. */
+	join(conn: Connection): void {
+		if (this.closed || this.players.length >= MAX_CONNECTIONS) {
+			conn.close();
+			return;
+		}
+		let player: Player | null = null;
+		conn.onMessage((data) => {
+			const m = decodeClient(data);
+			if (!m) return;
+			if (m.type === Msg.Join) {
+				if (!player) player = this.addPlayer(conn, m.name, m.time);
+				return;
+			}
+			if (!player) return;
+			switch (m.type) {
+				case Msg.Input:
+					this.onInput(player, m.raceId, m.latestTick, m.inputs);
+					break;
+				case Msg.Ping:
+					conn.send(
+						encodeServer({
+							type: Msg.Pong,
+							time: m.time,
+							serverTick: this.world.tick,
+						}),
+						false,
+					);
+					break;
+				case Msg.Restart:
+					if (this.opts.restart === "anyone" || this.players.length === 1)
+						this.newRace(m.seed ?? undefined);
+					break;
+			}
+		});
+		conn.onClose(() => {
+			if (player) this.removePlayer(player);
+		});
+	}
+
+	/** Step the race up to wall-clock `nowMs`. */
+	advance(nowMs: number): void {
+		if (this.closed) return;
+		if (this.last < 0) this.last = nowMs;
+		this.acc += Math.min(MAX_CATCHUP_MS, Math.max(0, nowMs - this.last));
+		this.last = nowMs;
+		while (this.acc >= TICK_MS) {
+			this.acc -= TICK_MS;
+			this.step();
+		}
+	}
+
+	/** Milliseconds until the next tick is due (for host scheduling). */
+	msUntilNextTick(): number {
+		return Math.max(0, TICK_MS - this.acc);
+	}
+
+	/** Start a new race now (optionally on a new seed). */
+	restart(seed?: number): void {
+		this.newRace(seed);
+	}
+
+	close(): void {
+		this.closed = true;
+		for (const p of [...this.players]) p.conn.close();
+		this.players.length = 0;
+	}
+
+	// ------------------------------------------------------------ internals
+
+	private addPlayer(conn: Connection, name: string, time: number): Player {
+		const p: Player = {
+			id: this.nextPlayerId++,
+			conn,
+			name,
+			kart: -1,
+			inputs: new Map(),
+			last: { ...NEUTRAL_INPUT },
+			highest: -1,
+			slackMin: null,
+		};
+		this.players.push(p);
+		let seated = false;
+		if (this.world.phase === "countdown") {
+			const free = this.seats.indexOf(null);
+			if (free >= 0) {
+				this.seat(p, free);
+				seated = true;
+			}
+		}
+		conn.send(
+			encodeServer({
+				type: Msg.Welcome,
+				version: PROTOCOL_VERSION,
+				playerId: p.id,
+				time,
+				serverTick: this.world.tick,
+				race: this.raceInfo(p),
+			}),
+			true,
+		);
+		if (seated) this.broadcastRace(p);
+		return p;
+	}
+
+	private removePlayer(p: Player): void {
+		const i = this.players.indexOf(p);
+		if (i < 0) return;
+		this.players.splice(i, 1);
+		if (p.kart >= 0 && this.seats[p.kart] === p) {
+			// A bot takes over; it keeps the player's name for the results.
+			this.seats[p.kart] = null;
+			this.broadcastRace();
+		}
+	}
+
+	private seat(p: Player, kart: number): void {
+		p.kart = kart;
+		this.seats[kart] = p;
+		this.names[kart] = p.name;
+	}
+
+	private onInput(
+		p: Player,
+		raceId: number,
+		latest: number,
+		inputs: Input[],
+	): void {
+		if (raceId !== this.raceId || p.kart < 0) return;
+		const now = this.world.tick;
+		const first = latest - inputs.length + 1;
+		for (let i = 0; i < inputs.length; i++) {
+			const t = first + i;
+			const input = inputs[i];
+			if (input && t > now && t <= now + MAX_INPUT_LEAD) p.inputs.set(t, input);
+		}
+		if (latest > p.highest) p.highest = latest;
+		const margin = latest - now;
+		p.slackMin = p.slackMin === null ? margin : Math.min(p.slackMin, margin);
+	}
+
+	private step(): void {
+		const w = this.world;
+		const t = w.tick + 1;
+		for (let k = 0; k < this.kartCount; k++) {
+			const p = this.seats[k];
+			const kart = w.karts[k];
+			let input: Input;
+			if (p) {
+				const buffered = p.inputs.get(t);
+				if (buffered) {
+					p.inputs.delete(t);
+					p.last = buffered;
+				}
+				input = p.last;
+			} else input = NEUTRAL_INPUT;
+			if (!p || (kart && kart.finishTick >= 0))
+				input = botInput(w, this.track, k, botSkill(k));
+			this.applied[k] = input;
+		}
+		stepWorld(w, this.track, this.applied);
+		for (const p of this.players)
+			for (const tick of p.inputs.keys())
+				if (tick <= w.tick) p.inputs.delete(tick);
+		this.opts.onStep?.(w);
+		if (w.tick % SNAPSHOT_INTERVAL === 0) this.broadcastSnapshot();
+		if (w.phase === "finished" && w.tick - w.phaseTick >= INTERMISSION_TICKS)
+			this.newRace();
+	}
+
+	private botMask(): number {
+		let mask = 0;
+		for (let k = 0; k < this.kartCount; k++) if (!this.seats[k]) mask |= 1 << k;
+		return mask;
+	}
+
+	private raceInfo(p: Player): RaceInfo {
+		return {
+			raceId: this.raceId,
+			seed: this.seed,
+			kartCount: this.kartCount,
+			kartIndex: p.kart,
+			names: [...this.names],
+			bots: this.botMask(),
+		};
+	}
+
+	private broadcastRace(except?: Player): void {
+		for (const p of this.players) {
+			if (p === except) continue;
+			p.conn.send(
+				encodeServer({
+					type: Msg.Race,
+					serverTick: this.world.tick,
+					race: this.raceInfo(p),
+				}),
+				true,
+			);
+		}
+	}
+
+	private broadcastSnapshot(): void {
+		if (this.players.length === 0) return;
+		const world = encodeWorld(this.world);
+		const bots = this.botMask();
+		for (const p of this.players) {
+			const slack =
+				p.slackMin ?? (p.highest >= 0 ? p.highest - this.world.tick : 0);
+			p.slackMin = null;
+			p.conn.send(
+				encodeServer({
+					type: Msg.Snapshot,
+					raceId: this.raceId,
+					tick: this.world.tick,
+					ack: p.highest,
+					slack,
+					bots,
+					inputs: this.applied,
+					world,
+				}),
+				false,
+			);
+		}
+	}
+
+	private newRace(seed?: number): void {
+		if (seed !== undefined && seed >>> 0 !== this.seed) {
+			this.seed = seed >>> 0;
+			this.track = generateTrack(this.seed);
+		}
+		this.raceId = (this.raceId + 1) & 0xffff;
+		this.world = createWorld(this.track, this.kartCount);
+		this.seats.fill(null);
+		for (let k = 0; k < this.kartCount; k++) {
+			this.names[k] = botName(k);
+			this.applied[k] = { ...NEUTRAL_INPUT };
+		}
+		for (const p of this.players) {
+			p.kart = -1;
+			p.inputs.clear();
+			p.last = { ...NEUTRAL_INPUT };
+			p.highest = -1;
+			p.slackMin = null;
+		}
+		// Players are kept in join order, so earlier joiners get front seats.
+		for (const p of this.players) {
+			const free = this.seats.indexOf(null);
+			if (free < 0) break;
+			this.seat(p, free);
+		}
+		this.acc = Math.min(this.acc, TICK_MS);
+		this.broadcastRace();
+	}
+}

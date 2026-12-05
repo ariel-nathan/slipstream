@@ -1,19 +1,30 @@
-// STUB (owned by the net agent, to be replaced): runs the sim in the main
-// thread with no networking. The real version talks to a Room (server code)
-// running in a Web Worker, predicts every kart and rolls back on snapshots.
+/**
+ * Client-facing race session. Every mode goes through the same path: an
+ * authoritative Room (src/server/room.ts) and a predicting NetClient
+ * (src/net/client.ts) joined by a Connection.
+ *
+ * - createLocalSession: solo. The Room runs in a Web Worker over a
+ *   MessageChannel; if the worker cannot start, it runs in this thread.
+ * - createOnlineSession: the Room runs on the Bun server (scripts/server.ts),
+ *   reached over WebTransport (datagrams + one reliable stream) or WebSocket.
+ *
+ * The main thread never steps the authoritative sim, it only predicts.
+ */
+import type { Input, Track, World } from "../sim/index.ts";
+import { MAX_KARTS } from "../sim/index.ts";
+import { NetClient, type RosterEntry } from "./client.ts";
 import {
-	botInput,
-	cloneWorld,
-	createWorld,
-	DT,
-	generateTrack,
-	type Input,
-	MAX_KARTS,
-	NEUTRAL_INPUT,
-	stepWorld,
-	type Track,
-	type World,
-} from "../sim/index.ts";
+	createPipe,
+	portConnection,
+	webSocketConnection,
+} from "./connections.ts";
+import type { Connection } from "./transport.ts";
+import {
+	webTransportConnection,
+	webTransportSupported,
+} from "./webtransport.ts";
+
+export type { RosterEntry } from "./client.ts";
 
 export interface SessionOptions {
 	seed: number;
@@ -21,6 +32,8 @@ export interface SessionOptions {
 	karts?: number;
 	/** Display name for the local player. */
 	name?: string;
+	/** Solo only: run the Room in this thread instead of a Web Worker (debugging). */
+	inline?: boolean;
 }
 
 /** What the client renders each frame. */
@@ -34,54 +47,243 @@ export interface SessionFrame {
 
 export interface Session {
 	readonly track: Track;
-	/** Index of the local player's kart in World.karts. */
+	/**
+	 * Kart to focus. While racing: the local player's kart. While spectating:
+	 * the kart being followed (the first human racer, else kart 0).
+	 */
 	readonly localKart: number;
-	/** Latest local input; sampled once per sim tick. */
+	/** Latest local input; sampled once per sim tick. Ignored while spectating. */
 	setInput(input: Input): void;
-	/** Advance to wall-clock time `nowMs` (performance.now()) and return the frame to draw. */
+	/**
+	 * Advance to wall-clock time `nowMs` (performance.now()) and return the
+	 * frame to draw. prev/curr are smoothed copies, reused by the next call.
+	 */
 	update(nowMs: number): SessionFrame;
-	/** Start a new race on the same session (same or new seed). */
+	/**
+	 * Ask the server for a new race (same or new seed). Asynchronous: the new
+	 * race (raceId + 1, maybe a new `track`) shows up a few ms later. Online
+	 * rooms only honour it when you are the only player.
+	 */
 	restart(seed?: number): void;
 	close(): void;
+
+	// ---- optional additions (net agent); always present on NetSession ----
+
+	/** True while waiting for the next race (joined mid-race). localKart is then a follow target. */
+	readonly spectating?: boolean;
+	/** Increments with every new race. When it changes, re-read `track` (the seed may differ). */
+	readonly raceId?: number;
+	/** Per kart index: display name and whether a bot drives it. */
+	readonly roster?: readonly RosterEntry[];
+	/** Smoothed round-trip time to the server in ms (≈0 in solo). */
+	readonly ping?: number;
+	/** Seconds until the next race starts while showing results (phase 'finished'), else -1. */
+	readonly nextRaceIn?: number;
+	/** False once the connection to the server is gone. */
+	readonly connected?: boolean;
 }
 
-export async function createLocalSession(
-	opts: SessionOptions,
-): Promise<Session> {
-	let track = generateTrack(opts.seed);
-	const kartCount = Math.min(opts.karts ?? MAX_KARTS, MAX_KARTS);
-	let world = createWorld(track, kartCount);
-	let prev = cloneWorld(world);
-	let input: Input = { ...NEUTRAL_INPUT };
-	let last = -1;
-	let acc = 0;
-	const inputs: Input[] = [];
+/** A Session with every optional field present. */
+export interface NetSession extends Session {
+	readonly spectating: boolean;
+	readonly raceId: number;
+	readonly roster: readonly RosterEntry[];
+	readonly ping: number;
+	readonly nextRaceIn: number;
+	readonly connected: boolean;
+}
+
+function wrap(client: NetClient, dispose: () => void): NetSession {
 	return {
 		get track() {
-			return track;
+			return client.track;
 		},
-		localKart: 0,
-		setInput(i) {
-			input = i;
+		get localKart() {
+			return client.localKart;
 		},
-		update(now) {
-			if (last < 0) last = now;
-			acc += Math.min(0.25, (now - last) / 1000);
-			last = now;
-			while (acc >= DT) {
-				prev = cloneWorld(world);
-				for (let i = 0; i < kartCount; i++)
-					inputs[i] = i === 0 ? input : botInput(world, track, i, 0.7);
-				stepWorld(world, track, inputs);
-				acc -= DT;
-			}
-			return { prev, curr: world, alpha: acc / DT };
+		get spectating() {
+			return client.spectating;
 		},
-		restart(seed) {
-			if (seed !== undefined) track = generateTrack(seed);
-			world = createWorld(track, kartCount);
-			prev = cloneWorld(world);
+		get raceId() {
+			return client.raceId;
 		},
-		close() {},
+		get roster() {
+			return client.roster;
+		},
+		get ping() {
+			return client.ping;
+		},
+		get nextRaceIn() {
+			return client.nextRaceIn;
+		},
+		get connected() {
+			return client.connected;
+		},
+		setInput: (input) => client.setInput(input),
+		update: (now) => client.update(now),
+		restart: (seed) => client.restart(seed),
+		close() {
+			client.close();
+			dispose();
+		},
 	};
+}
+
+declare const __SLIPSTREAM_WORKER__: string | undefined;
+
+/**
+ * Where the bundled worker lives. Production (scripts/build.ts) emits it next
+ * to the JS chunks and defines its hashed file name, so it resolves relative
+ * to this chunk (works under any base path). The dev server (scripts/dev.ts)
+ * serves the worker at /worker.js; there import.meta.url is the source file's
+ * file:// path (or a /_bun/ URL), so resolve against the page origin instead.
+ */
+function workerUrl(): URL {
+	if (typeof __SLIPSTREAM_WORKER__ === "string")
+		return new URL(`./${__SLIPSTREAM_WORKER__}`, import.meta.url);
+	return new URL("/worker.js", location.href);
+}
+
+const WORKER_TIMEOUT_MS = 5000;
+
+async function startWorker(
+	seed: number,
+	karts: number,
+	name: string | undefined,
+): Promise<NetSession> {
+	const worker = new Worker(workerUrl(), { type: "module", name: "room" });
+	const channel = new MessageChannel();
+	const conn = portConnection(channel.port1);
+	const client = new NetClient(conn, { name });
+	worker.postMessage({ type: "init", seed, karts, port: channel.port2 }, [
+		channel.port2,
+	]);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race([
+			client.ready,
+			new Promise((_, reject) => {
+				worker.addEventListener("error", (e) => {
+					e.preventDefault();
+					reject(new Error(`worker failed: ${e.message ?? "load error"}`));
+				});
+				timer = setTimeout(
+					() => reject(new Error("worker timed out")),
+					WORKER_TIMEOUT_MS,
+				);
+			}),
+		]);
+	} catch (e) {
+		worker.terminate();
+		conn.close();
+		throw e;
+	} finally {
+		clearTimeout(timer);
+	}
+	return wrap(client, () => worker.terminate());
+}
+
+async function startInline(
+	seed: number,
+	karts: number,
+	name: string | undefined,
+): Promise<NetSession> {
+	const { Room } = await import("../server/room.ts");
+	const room = new Room({ seed, karts, restart: "anyone" });
+	const [clientEnd, roomEnd] = createPipe();
+	room.join(roomEnd);
+	const client = new NetClient(clientEnd, { name });
+	const timer = setInterval(() => room.advance(performance.now()), 4);
+	room.advance(performance.now());
+	await client.ready;
+	return wrap(client, () => {
+		clearInterval(timer);
+		room.close();
+	});
+}
+
+/** Solo race against bots; the authoritative Room runs in a Web Worker. */
+export async function createLocalSession(
+	opts: SessionOptions,
+): Promise<NetSession> {
+	const karts = Math.max(1, Math.min(opts.karts ?? MAX_KARTS, MAX_KARTS));
+	if (!opts.inline && typeof Worker !== "undefined") {
+		try {
+			return await startWorker(opts.seed, karts, opts.name);
+		} catch (e) {
+			console.warn("slipstream: solo worker unavailable, running inline", e);
+		}
+	}
+	return startInline(opts.seed, karts, opts.name);
+}
+
+/**
+ * Join (or create) online room `roomCode` on a server started with
+ * `bun scripts/server.ts`. opts.seed/karts only apply if the room is new.
+ *
+ * `url` is either the server's base URL ("http://localhost:8787"): then
+ * WebTransport is tried first (it asks GET /transport for the port and the
+ * dev certificate hash) with WebSocket as the fallback; or a WebSocket
+ * endpoint ("ws://localhost:8787/ws") to force WebSocket.
+ */
+export async function createOnlineSession(
+	url: string,
+	roomCode: string,
+	opts: SessionOptions,
+): Promise<NetSession> {
+	const base = new URL(url);
+	const hello = {
+		room: roomCode,
+		seed: opts.seed >>> 0,
+		karts: opts.karts,
+	};
+	if (base.protocol === "http:" || base.protocol === "https:") {
+		if (webTransportSupported()) {
+			try {
+				const info = (await (
+					await fetch(new URL("/transport", base))
+				).json()) as TransportInfo;
+				const wt = info.webtransport;
+				if (wt) {
+					const hash = wt.certHash
+						? new Uint8Array(
+								(wt.certHash.match(/../g) ?? []).map((h) => parseInt(h, 16)),
+							)
+						: null;
+					// The server binds IPv4; Chrome tries "localhost" as ::1 for QUIC.
+					const host =
+						base.hostname === "localhost" ? "127.0.0.1" : base.hostname;
+					const conn = await webTransportConnection(
+						`https://${host}:${wt.port}${wt.path}`,
+						hello,
+						hash,
+					);
+					return await connectSession(conn, opts.name);
+				}
+			} catch (e) {
+				console.warn("slipstream: WebTransport failed, using WebSocket", e);
+			}
+		}
+		base.protocol = base.protocol === "https:" ? "wss:" : "ws:";
+		base.pathname = "/ws";
+	}
+	base.searchParams.set("room", roomCode);
+	base.searchParams.set("seed", String(hello.seed));
+	if (opts.karts) base.searchParams.set("karts", String(opts.karts));
+	return connectSession(webSocketConnection(base.href), opts.name);
+}
+
+/** GET /transport response (mirrors src/server/main.ts TransportInfo). */
+interface TransportInfo {
+	webtransport: { port: number; path: string; certHash: string } | null;
+}
+
+/** Wrap any Connection to a Room as a Session. */
+export async function connectSession(
+	conn: Connection,
+	name?: string,
+): Promise<NetSession> {
+	const client = new NetClient(conn, { name });
+	await client.ready;
+	return wrap(client, () => {});
 }

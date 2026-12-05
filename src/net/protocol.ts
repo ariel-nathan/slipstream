@@ -1,0 +1,401 @@
+/**
+ * Wire protocol shared by the Room (server) and NetClient. Every message is a
+ * compact binary frame whose first byte is its type. Multi-byte integers are
+ * little-endian.
+ *
+ * Ticks are race-relative (World.tick, reset to 0 by every new race); `raceId`
+ * tells races apart so stale packets from a previous race are ignored.
+ */
+import { type Input, MAX_KARTS, TICK_RATE } from "../sim/index.ts";
+
+export const PROTOCOL_VERSION = 1;
+
+/** Server sends a snapshot every this many ticks (60 Hz / 2 = 30 Hz). */
+export const SNAPSHOT_INTERVAL = 2;
+/** Client repeats this many of its latest inputs in every Input packet. */
+export const INPUT_REDUNDANCY = 8;
+/** Pause between phase 'finished' and the next race. */
+export const INTERMISSION_TICKS = 6 * TICK_RATE;
+/** Input-buffer slack (ticks) the client's clock sync aims for. */
+export const TARGET_SLACK = 2;
+/** Server accepts inputs at most this far ahead of its own tick. */
+export const MAX_INPUT_LEAD = 2 * TICK_RATE;
+export const MAX_NAME_LENGTH = 16;
+
+export const Msg = {
+	// client -> server
+	Join: 1,
+	Input: 2,
+	Ping: 3,
+	Restart: 4,
+	// server -> client
+	Welcome: 10,
+	Snapshot: 11,
+	Race: 12,
+	Pong: 13,
+} as const;
+
+/** Who sits where in the current race. */
+export interface RaceInfo {
+	raceId: number;
+	seed: number;
+	kartCount: number;
+	/** The receiving client's kart, or -1 if it spectates this race. */
+	kartIndex: number;
+	/** Display name per kart index. */
+	names: string[];
+	/** Bit k set = kart k is driven by a bot (empty seat or disconnected player). */
+	bots: number;
+}
+
+export type ClientMsg =
+	| { type: typeof Msg.Join; name: string; time: number }
+	| {
+			type: typeof Msg.Input;
+			raceId: number;
+			/** Tick of the last entry in `inputs`; inputs[i] is for latestTick - n + 1 + i. */
+			latestTick: number;
+			inputs: Input[];
+	  }
+	| { type: typeof Msg.Ping; time: number }
+	| { type: typeof Msg.Restart; seed: number | null };
+
+export type ServerMsg =
+	| {
+			type: typeof Msg.Welcome;
+			version: number;
+			playerId: number;
+			/** Echo of Join.time, for a first RTT estimate. */
+			time: number;
+			serverTick: number;
+			race: RaceInfo;
+	  }
+	| {
+			/** New race (new raceId) or a roster update for the current one (same raceId). */
+			type: typeof Msg.Race;
+			serverTick: number;
+			race: RaceInfo;
+	  }
+	| {
+			type: typeof Msg.Snapshot;
+			raceId: number;
+			/** World.tick of `world`. */
+			tick: number;
+			/** Highest input tick received from this client (-1 = none). */
+			ack: number;
+			/** Worst input arrival margin (ticks ahead of the server) since the last snapshot. */
+			slack: number;
+			bots: number;
+			/** Input the server applied to each kart for `tick`. */
+			inputs: Input[];
+			/** encodeWorld() bytes. */
+			world: Uint8Array;
+	  }
+	| { type: typeof Msg.Pong; time: number; serverTick: number };
+
+/** Deterministic, varied bot skill per kart slot, in [0.55, 0.95]. */
+export function botSkill(slot: number): number {
+	return 0.55 + (0.4 * ((slot * 7) % MAX_KARTS)) / (MAX_KARTS - 1);
+}
+
+const BOT_NAMES = [
+	"Pip",
+	"Nova",
+	"Bolt",
+	"Mika",
+	"Juno",
+	"Rook",
+	"Zuzu",
+	"Kit",
+	"Orbit",
+	"Dash",
+	"Fern",
+	"Taro",
+];
+
+export function botName(slot: number): string {
+	return BOT_NAMES[slot % BOT_NAMES.length] ?? "Bot";
+}
+
+export function cleanName(name: string | undefined): string {
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: strip control chars
+	const n = (name ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim();
+	return n.slice(0, MAX_NAME_LENGTH) || "Player";
+}
+
+// ---------------------------------------------------------------- encoding
+
+class Writer {
+	private buf = new Uint8Array(64);
+	private view = new DataView(this.buf.buffer);
+	len = 0;
+	private need(n: number): void {
+		if (this.len + n <= this.buf.length) return;
+		let size = this.buf.length * 2;
+		while (size < this.len + n) size *= 2;
+		const next = new Uint8Array(size);
+		next.set(this.buf.subarray(0, this.len));
+		this.buf = next;
+		this.view = new DataView(next.buffer);
+	}
+	u8(v: number): this {
+		this.need(1);
+		this.view.setUint8(this.len, v);
+		this.len += 1;
+		return this;
+	}
+	i8(v: number): this {
+		this.need(1);
+		this.view.setInt8(this.len, v);
+		this.len += 1;
+		return this;
+	}
+	u16(v: number): this {
+		this.need(2);
+		this.view.setUint16(this.len, v, true);
+		this.len += 2;
+		return this;
+	}
+	i16(v: number): this {
+		this.need(2);
+		this.view.setInt16(this.len, Math.max(-32768, Math.min(32767, v)), true);
+		this.len += 2;
+		return this;
+	}
+	u32(v: number): this {
+		this.need(4);
+		this.view.setUint32(this.len, v >>> 0, true);
+		this.len += 4;
+		return this;
+	}
+	i32(v: number): this {
+		this.need(4);
+		this.view.setInt32(this.len, v, true);
+		this.len += 4;
+		return this;
+	}
+	f64(v: number): this {
+		this.need(8);
+		this.view.setFloat64(this.len, v, true);
+		this.len += 8;
+		return this;
+	}
+	str(s: string): this {
+		let bytes = new TextEncoder().encode(s);
+		if (bytes.length > 255) bytes = bytes.subarray(0, 255);
+		this.u8(bytes.length);
+		return this.bytes(bytes);
+	}
+	bytes(b: Uint8Array): this {
+		this.need(b.length);
+		this.buf.set(b, this.len);
+		this.len += b.length;
+		return this;
+	}
+	input(i: Input): this {
+		return this.i8(clampSteer(i.steer)).u8(i.buttons & 0xff);
+	}
+	done(): Uint8Array {
+		return this.buf.slice(0, this.len);
+	}
+}
+
+class Reader {
+	private view: DataView;
+	pos = 0;
+	constructor(private buf: Uint8Array) {
+		this.view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+	}
+	u8(): number {
+		return this.view.getUint8(this.pos++);
+	}
+	i8(): number {
+		return this.view.getInt8(this.pos++);
+	}
+	u16(): number {
+		const v = this.view.getUint16(this.pos, true);
+		this.pos += 2;
+		return v;
+	}
+	i16(): number {
+		const v = this.view.getInt16(this.pos, true);
+		this.pos += 2;
+		return v;
+	}
+	u32(): number {
+		const v = this.view.getUint32(this.pos, true);
+		this.pos += 4;
+		return v;
+	}
+	i32(): number {
+		const v = this.view.getInt32(this.pos, true);
+		this.pos += 4;
+		return v;
+	}
+	f64(): number {
+		const v = this.view.getFloat64(this.pos, true);
+		this.pos += 8;
+		return v;
+	}
+	str(): string {
+		const n = this.u8();
+		const s = new TextDecoder().decode(
+			this.buf.subarray(this.pos, this.pos + n),
+		);
+		this.pos += n;
+		return s;
+	}
+	rest(): Uint8Array {
+		const b = this.buf.slice(this.pos);
+		this.pos = this.buf.length;
+		return b;
+	}
+	input(): Input {
+		const steer = this.i8();
+		return { steer, buttons: this.u8() };
+	}
+}
+
+function clampSteer(s: number): number {
+	return Math.max(-127, Math.min(127, Math.round(s) || 0));
+}
+
+function writeRace(w: Writer, r: RaceInfo): void {
+	w.u16(r.raceId).u32(r.seed).u8(r.kartCount).i8(r.kartIndex).u16(r.bots);
+	for (let i = 0; i < r.kartCount; i++) w.str(r.names[i] ?? "");
+}
+
+function readRace(r: Reader): RaceInfo {
+	const raceId = r.u16();
+	const seed = r.u32();
+	const kartCount = r.u8();
+	const kartIndex = r.i8();
+	const bots = r.u16();
+	const names: string[] = [];
+	for (let i = 0; i < kartCount; i++) names.push(r.str());
+	return { raceId, seed, kartCount, kartIndex, names, bots };
+}
+
+export function encodeClient(m: ClientMsg): Uint8Array {
+	const w = new Writer().u8(m.type);
+	switch (m.type) {
+		case Msg.Join:
+			w.u8(PROTOCOL_VERSION).f64(m.time).str(cleanName(m.name));
+			break;
+		case Msg.Input:
+			w.u16(m.raceId).u32(m.latestTick).u8(m.inputs.length);
+			for (const i of m.inputs) w.input(i);
+			break;
+		case Msg.Ping:
+			w.f64(m.time);
+			break;
+		case Msg.Restart:
+			w.u8(m.seed === null ? 0 : 1).u32(m.seed ?? 0);
+			break;
+	}
+	return w.done();
+}
+
+/** Returns null for malformed or unknown messages (never throws). */
+export function decodeClient(data: Uint8Array): ClientMsg | null {
+	try {
+		const r = new Reader(data);
+		const type = r.u8();
+		switch (type) {
+			case Msg.Join: {
+				r.u8(); // version
+				const time = r.f64();
+				return { type, time, name: cleanName(r.str()) };
+			}
+			case Msg.Input: {
+				const raceId = r.u16();
+				const latestTick = r.u32();
+				const n = r.u8();
+				const inputs: Input[] = [];
+				for (let i = 0; i < n; i++) inputs.push(r.input());
+				return { type, raceId, latestTick, inputs };
+			}
+			case Msg.Ping:
+				return { type, time: r.f64() };
+			case Msg.Restart: {
+				const has = r.u8();
+				const seed = r.u32();
+				return { type, seed: has ? seed : null };
+			}
+		}
+	} catch {}
+	return null;
+}
+
+export function encodeServer(m: ServerMsg): Uint8Array {
+	const w = new Writer().u8(m.type);
+	switch (m.type) {
+		case Msg.Welcome:
+			w.u8(m.version).u16(m.playerId).f64(m.time).u32(m.serverTick);
+			writeRace(w, m.race);
+			break;
+		case Msg.Race:
+			w.u32(m.serverTick);
+			writeRace(w, m.race);
+			break;
+		case Msg.Snapshot:
+			w.u16(m.raceId)
+				.u32(m.tick)
+				.i32(m.ack)
+				.i16(m.slack)
+				.u16(m.bots)
+				.u8(m.inputs.length);
+			for (const i of m.inputs) w.input(i);
+			w.bytes(m.world);
+			break;
+		case Msg.Pong:
+			w.f64(m.time).u32(m.serverTick);
+			break;
+	}
+	return w.done();
+}
+
+export function decodeServer(data: Uint8Array): ServerMsg | null {
+	try {
+		const r = new Reader(data);
+		const type = r.u8();
+		switch (type) {
+			case Msg.Welcome: {
+				const version = r.u8();
+				const playerId = r.u16();
+				const time = r.f64();
+				const serverTick = r.u32();
+				return { type, version, playerId, time, serverTick, race: readRace(r) };
+			}
+			case Msg.Race: {
+				const serverTick = r.u32();
+				return { type, serverTick, race: readRace(r) };
+			}
+			case Msg.Snapshot: {
+				const raceId = r.u16();
+				const tick = r.u32();
+				const ack = r.i32();
+				const slack = r.i16();
+				const bots = r.u16();
+				const n = r.u8();
+				const inputs: Input[] = [];
+				for (let i = 0; i < n; i++) inputs.push(r.input());
+				return {
+					type,
+					raceId,
+					tick,
+					ack,
+					slack,
+					bots,
+					inputs,
+					world: r.rest(),
+				};
+			}
+			case Msg.Pong: {
+				const time = r.f64();
+				return { type, time, serverTick: r.u32() };
+			}
+		}
+	} catch {}
+	return null;
+}
