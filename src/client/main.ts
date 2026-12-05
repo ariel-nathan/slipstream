@@ -38,6 +38,7 @@ import {
 	roomErrorText,
 } from "./online.ts";
 import type { ImpactKind, Renderer } from "./render/index.ts";
+import { type ReplayFrame, ReplayViewer } from "./replay/index.ts";
 import { trackTitle } from "./theme.ts";
 import { ControlsPanel } from "./ui/controls.ts";
 import { formatTime, ordinal } from "./ui/dom.ts";
@@ -52,6 +53,7 @@ import {
 	RoomToasts,
 } from "./ui/online.ts";
 import { RaceTracker } from "./ui/race.ts";
+import { ReplayScreen } from "./ui/replay.ts";
 import {
 	errorScreen,
 	PauseScreen,
@@ -128,6 +130,7 @@ const title = new TitleScreen();
 const pause = new PauseScreen();
 const settingsScreen = new SettingsScreen(settings);
 const results = new ResultsScreen();
+const replayScreen = new ReplayScreen();
 const controlsPanel = new ControlsPanel(settings, controls);
 settingsScreen.controlsSlot.append(controlsPanel.el);
 controlsPanel.onChange = (key) => {
@@ -147,6 +150,7 @@ const toasts = new RoomToasts();
 ui.append(
 	title.el,
 	results.el,
+	replayScreen.el,
 	pause.el,
 	settingsScreen.el,
 	onlineScreen.el,
@@ -159,6 +163,7 @@ function refreshGlyphs() {
 	title.setDevice(d);
 	setMenuHint(pause.hint, d, "resume");
 	setMenuHint(settingsScreen.hint, d, "back");
+	replayScreen.setDevice(d);
 	controlsPanel.refresh();
 }
 onGlyphsChange(refreshGlyphs);
@@ -229,7 +234,7 @@ const gpuLabel = (renderer as RendererExtras).capabilities?.gpu ?? "";
 
 // ---- App state --------------------------------------------------------------
 
-type Mode = "title" | "race" | "results";
+type Mode = "title" | "race" | "results" | "replay";
 type Overlay = "pause" | "settings" | "online" | "lost" | null;
 let mode: Mode = "title";
 let overlay: Overlay = null;
@@ -250,6 +255,12 @@ let staleRace = -1;
 /** Race the results screen describes; later races must not overwrite it. */
 let resultsRace = -1;
 let resultsTick = -1;
+/** Who raced in the race the results describe, and where (for its replay). */
+let resultsNames: string[] = [];
+let resultsLocal = -1;
+let resultsTrack: Track = session.track;
+/** The last race's replay (kept in memory only while its results are up). */
+let replay: ReplayViewer | null = null;
 /** Race for which the attract loop already asked for a restart. */
 let attractRestartRace = -1;
 let attractRestartAt = 0;
@@ -322,10 +333,13 @@ function refreshNames() {
 }
 
 function syncTrack() {
-	if (session.track === track) return;
-	track = session.track;
+	// A replay keeps its own track while the room may have moved on.
+	const want = mode === "replay" && replay ? replay.track : session.track;
+	if (want === track) return;
+	track = want;
 	renderer.setTrack(track);
 	hud.minimap.setTrack(track);
+	if (want !== session.track) return;
 	seed = track.seed; // a room may change track by itself
 	title.setTrack(
 		trackTitle(track),
@@ -348,6 +362,7 @@ function activeScreen(): Screen | null {
 	if (overlay === "lost") return lostScreen;
 	if (mode === "title") return title;
 	if (mode === "results") return results;
+	if (mode === "replay") return replayScreen;
 	return null;
 }
 
@@ -367,6 +382,7 @@ function startRace(newSeed?: number) {
 
 /** Show a fresh race: HUD on, menus off, per-race state reset. */
 function enterRace() {
+	dropReplay();
 	shownRace = raceOf();
 	syncTrack();
 	tracker.reset();
@@ -400,6 +416,7 @@ function goTitle(newSeed?: number) {
 		return;
 	}
 	if (newSeed !== undefined) setSeed(newSeed);
+	dropReplay();
 	session.restart(seed, settings.items);
 	syncTrack();
 	tracker.reset();
@@ -550,6 +567,7 @@ function swapSession(next: Session) {
 	const old = session;
 	session = next;
 	old.close();
+	dropReplay();
 	lastWorld = null;
 	names = [];
 	staleUntil = 0;
@@ -588,6 +606,10 @@ async function leaveRoom() {
 
 function showLost() {
 	if (!room || overlay === "lost") return;
+	if (mode === "replay") {
+		mode = "results";
+		replayScreen.hide();
+	}
 	overlay = "lost";
 	pause.hide();
 	settingsScreen.hide();
@@ -603,7 +625,14 @@ function showLost() {
 function watchRoom(now: number) {
 	if (!room || !net) return;
 	if (!net.connected) return showLost();
-	if (mode !== "title" && !overlay && raceOf() !== shownRace) enterRace();
+	// The room moves on by itself; a replay being watched holds the view.
+	if (
+		mode !== "title" &&
+		mode !== "replay" &&
+		!overlay &&
+		raceOf() !== shownRace
+	)
+		enterRace();
 	if (net.roster !== namesRoster) refreshNames();
 	if (now < roomUiAt) return;
 	roomUiAt = now + 250;
@@ -624,6 +653,10 @@ function showResults() {
 	mode = "results";
 	resultsRace = raceOf();
 	resultsTick = -1;
+	resultsNames = names.slice();
+	resultsLocal = session.spectating ? -1 : session.localKart;
+	resultsTrack = track;
+	results.replay.hidden = !session.fetchReplay;
 	hud.show(false);
 	controls.setDriving(false);
 	audio.setEngineMix(0.5);
@@ -658,6 +691,98 @@ function updateResults() {
 	});
 	rows.sort((a, b) => a.place - b.place);
 	results.setRows(rows, track.theme.name, w.phase === "finished");
+}
+
+// ---- Replays -----------------------------------------------------------------
+
+/** Results → the broadcast replay of the race they describe. */
+function enterReplay() {
+	if (mode !== "results" || overlay) return;
+	if (replay?.raceId !== resultsRace) {
+		replay?.close();
+		replay = new ReplayViewer(
+			{
+				fetchReplay: (raceId, from) =>
+					session.fetchReplay?.(raceId, from) ?? Promise.resolve(null),
+			},
+			resultsRace,
+			resultsTrack,
+			resultsLocal,
+			(t, x, z) => renderer.clearance?.(t, x, z) ?? null,
+		);
+	} else {
+		replay.seek(0);
+		replay.playing = true;
+	}
+	mode = "replay";
+	results.hide();
+	hud.show(false);
+	controls.setDriving(false);
+	audio.setEngineMix(0.8);
+	replayScreen.show();
+}
+
+/** Esc / B / the close button: back to the results. */
+function exitReplay() {
+	if (mode !== "replay") return;
+	if (replay) replay.playing = false;
+	mode = "results";
+	replayScreen.hide();
+	audio.setEngineMix(0.5);
+	updateResults();
+	results.show(false);
+	results.replay.focus({ preventScroll: true });
+}
+
+function dropReplay() {
+	replay?.close();
+	replay = null;
+	replayScreen.hide();
+}
+
+replayScreen.onPlay = () => replay?.togglePlay();
+replayScreen.onSkip = (s) => replay?.skip(s);
+replayScreen.onSeek = (s) => replay?.seek(s);
+replayScreen.onSpeed = (s) => replay?.setSpeed(s);
+replayScreen.onFollow = (on) => replay?.setFollow(on);
+replayScreen.onExit = exitReplay;
+results.replay.addEventListener("click", enterReplay);
+
+/** Menu actions while watching (keyboard shortcuts live in ReplayScreen). */
+function replayAction(a: MenuAction, device: string) {
+	const v = replay;
+	switch (a) {
+		case "pause":
+		case "back":
+			exitReplay();
+			audio.back();
+			return;
+		case "confirm": {
+			const f = document.activeElement as HTMLElement | null;
+			const inside = !!f && f !== document.body && replayScreen.el.contains(f);
+			// Keyboard Enter on a focused control is handled natively.
+			if (device === "keyboard" && inside) return;
+			if (inside && f) f.click();
+			else v?.togglePlay();
+			return;
+		}
+		case "left":
+		case "shoulderL":
+			v?.skip(-10);
+			return;
+		case "right":
+		case "shoulderR":
+			v?.skip(10);
+			return;
+		case "faceX":
+			v?.cycleSpeed();
+			return;
+		case "faceY":
+			if (v) v.setFollow(!v.followMe);
+			return;
+		default:
+			if (navigate(replayScreen.el, a)) audio.click();
+	}
 }
 
 title.race.addEventListener("click", () => startRace());
@@ -722,6 +847,13 @@ controls.onDeviceChange = refreshGlyphs;
 
 controls.onAction = (a: MenuAction, device) => {
 	if (device !== "keyboard") audio.unlock();
+	if (mode === "replay" && !overlay) {
+		replayAction(a, device);
+		return;
+	}
+	// Screen-specific gamepad shortcuts: only the replay has any.
+	if (a === "faceX" || a === "faceY" || a === "shoulderL" || a === "shoulderR")
+		return;
 	if (a === "pause") {
 		if (overlay === "settings") closeSettings();
 		else if (overlay === "pause") resume();
@@ -754,7 +886,9 @@ controls.onAction = (a: MenuAction, device) => {
 };
 
 document.addEventListener("visibilitychange", () => {
-	if (document.hidden) openPause();
+	if (!document.hidden) return;
+	openPause();
+	if (mode === "replay" && replay) replay.playing = false;
 });
 
 // ---- Rendering --------------------------------------------------------------
@@ -907,6 +1041,10 @@ if (new URLSearchParams(location.search).has("debug"))
 			tracker,
 			startRace,
 			goTitle,
+			/** The replay being watched (or last watched), if any. */
+			replay: () => replay,
+			enterReplay,
+			exitReplay,
 			renderer,
 			/** Play an impact frame + hitstop now (ignores calm / rate limit). */
 			impact: (kind: ImpactKind = "drift3") => impact(kind, true),
@@ -977,6 +1115,11 @@ function frame(now: number) {
 		itemFx.observe(curr, track, local, dt);
 	}
 
+	// Replay: the broadcast takes over the screen; the live session keeps
+	// running underneath (the room may already be on its next race).
+	const rf: ReplayFrame | null =
+		mode === "replay" && replay ? replay.frame(dt) : null;
+
 	// Camera
 	let focus = local;
 	// Spectators ride along with the kart the HUD shows (session.localKart
@@ -988,16 +1131,21 @@ function frame(now: number) {
 		}
 		focus = orbit ? -1 : attractFocus;
 	}
+	if (mode === "replay") focus = rf?.shot?.target ?? (orbit ? -1 : local);
+	const shown = rf ? rf.views : views;
 	const ghostView =
 		fresh && mode === "race" && !spectating
 			? ghost.frame(curr, track, local, alpha, settings.ghost)
 			: null;
 	renderer.render({
-		karts: views,
+		karts: shown,
 		focus,
 		dt,
 		ghost: ghostView,
-		items: { prev, curr, alpha },
+		items: rf
+			? { prev: rf.prev, curr: rf.curr, alpha: rf.alpha }
+			: { prev, curr, alpha },
+		camera: rf?.shot?.pose ?? null,
 	});
 
 	// Attract mode loops forever.
@@ -1085,13 +1233,32 @@ function frame(now: number) {
 			(curr.phase === "finished" && finishAt === 0 && tracker.started);
 		if (resultsDue && !overlay) showResults();
 	}
+	if (mode === "replay" && replay) {
+		const shot = rf?.shot;
+		replayScreen.update({
+			status: replay.status,
+			time: replay.time,
+			duration: replay.duration,
+			complete: replay.complete,
+			buffering: replay.buffering,
+			playing: replay.playing,
+			speed: replay.speed,
+			followMe: replay.followMe,
+			canFollow: replay.local >= 0,
+			world: rf?.curr ?? null,
+			names: resultsNames,
+			focus: shot?.target ?? -1,
+			rival: shot?.rival ?? -1,
+			local: replay.local,
+		});
+	}
 	if (mode === "results" && now > resultsRefreshAt) {
 		resultsRefreshAt = now + 250;
 		updateResults();
 	}
 
 	// Audio
-	const fv = focus >= 0 ? (views[focus] ?? null) : null;
+	const fv = focus >= 0 ? (shown[focus] ?? null) : null;
 	audio.update({
 		listener: fv,
 		player: fv,
@@ -1101,7 +1268,7 @@ function frame(now: number) {
 					? 1
 					: 0.15
 				: 1,
-		karts: views,
+		karts: shown,
 		self: focus,
 	});
 

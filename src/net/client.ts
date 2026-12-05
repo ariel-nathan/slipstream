@@ -25,6 +25,7 @@ import {
 	generateTrack,
 	type Input,
 	NEUTRAL_INPUT,
+	type ReplayChunk,
 	stepWorld,
 	TICK_RATE,
 	type Track,
@@ -69,6 +70,8 @@ const DRAIN_FRACTION = 0.25;
 /** Leads bigger than this (ticks) are cut at once instead of drained. */
 const MAX_DRAIN_TICKS = 30;
 const PING_INTERVAL_MS = 1000;
+/** A replay request with no answer by then resolves null (old server, dropped). */
+const REPLAY_TIMEOUT_MS = 5000;
 
 type Snapshot = Extract<ServerMsg, { type: typeof Msg.Snapshot }>;
 
@@ -181,6 +184,8 @@ export class NetClient {
 	private offsets: Offset[] = [];
 	private outPrev: World | null = null;
 	private outCurr: World | null = null;
+	/** Replay requests waiting for an answer, by "raceId:from". */
+	private replayWaits = new Map<string, (c: ReplayChunk | null) => void>();
 
 	constructor(
 		private readonly conn: Connection,
@@ -195,6 +200,7 @@ export class NetClient {
 		conn.onClose(() => {
 			this.connected = false;
 			this.rejectReady(new Error("connection closed"));
+			this.dropReplayWaits();
 		});
 		conn.send(
 			encodeClient({
@@ -251,9 +257,37 @@ export class NetClient {
 		this.conn.send(encodeClient({ type: Msg.Pause, paused }), true);
 	}
 
+	/**
+	 * Ask the room for race `raceId`'s replay after tick `from`. Resolves
+	 * null if the room no longer has it, or no answer comes.
+	 */
+	fetchReplay(raceId: number, from: number): Promise<ReplayChunk | null> {
+		if (!this.connected) return Promise.resolve(null);
+		const key = `${raceId}:${from}`;
+		this.replayWaits.get(key)?.(null);
+		return new Promise((resolve) => {
+			const timer = setTimeout(() => done(null), REPLAY_TIMEOUT_MS);
+			const done = (c: ReplayChunk | null) => {
+				clearTimeout(timer);
+				if (this.replayWaits.get(key) === done) this.replayWaits.delete(key);
+				resolve(c);
+			};
+			this.replayWaits.set(key, done);
+			this.conn.send(
+				encodeClient({ type: Msg.ReplayRequest, raceId, from }),
+				true,
+			);
+		});
+	}
+
 	close(): void {
 		this.connected = false;
 		this.conn.close();
+		this.dropReplayWaits();
+	}
+
+	private dropReplayWaits(): void {
+		for (const done of [...this.replayWaits.values()]) done(null);
 	}
 
 	/** Tick of the newest snapshot applied this race (-1 = none). */
@@ -366,6 +400,9 @@ export class NetClient {
 					this.pending = m;
 					this.pendingAt = this.now();
 				}
+				break;
+			case Msg.Replay:
+				this.replayWaits.get(`${m.raceId}:${m.from}`)?.(m.chunk);
 				break;
 			case Msg.Pong: {
 				const rtt = Math.max(0, this.now() - m.time);

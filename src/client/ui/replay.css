@@ -1,0 +1,358 @@
+/* Replay: broadcast HUD (tag, tower, focused kart) and the transport bar. */
+
+.replay {
+	font-variant-numeric: tabular-nums;
+}
+
+.rp-tl {
+	position: absolute;
+	top: calc(var(--st) + 16px);
+	left: calc(var(--sl) + 20px);
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 10px;
+}
+.rp-tag {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	padding: 7px 14px 7px 11px;
+	border-radius: 8px;
+	background: rgba(10, 14, 28, 0.62);
+	border: 1px solid var(--line);
+	font-size: 13px;
+	font-weight: 850;
+	letter-spacing: 0.26em;
+	text-transform: uppercase;
+	transform: skewX(-8deg);
+	backdrop-filter: blur(10px);
+	-webkit-backdrop-filter: blur(10px);
+}
+.rp-dot {
+	width: 9px;
+	height: 9px;
+	border-radius: 50%;
+	background: var(--red);
+	box-shadow: 0 0 10px var(--red);
+	animation: rp-blink 1.6s ease-in-out infinite;
+}
+@keyframes rp-blink {
+	50% {
+		opacity: 0.35;
+	}
+}
+
+.rp-tower {
+	width: 200px;
+	max-height: calc(100dvh - var(--st) - var(--sb) - 230px);
+	overflow: hidden;
+	padding: 8px 6px 6px;
+	border-radius: 14px;
+	font-size: 13px;
+}
+.rp-tower-head {
+	padding: 0 8px 6px;
+	font-size: 11px;
+	font-weight: 750;
+	letter-spacing: 0.2em;
+	text-transform: uppercase;
+	color: var(--dim);
+}
+.rp-rows {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.rp-row {
+	display: grid;
+	grid-template-columns: 22px 4px 1fr;
+	align-items: center;
+	gap: 8px;
+	height: 23px;
+	padding: 0 8px 0 4px;
+	border-radius: 7px;
+	color: var(--dim);
+	font-weight: 600;
+	transition: background 0.25s ease;
+}
+.rp-pos {
+	text-align: right;
+	font-weight: 800;
+	color: var(--text);
+}
+.rp-col {
+	display: block;
+	width: 4px;
+	height: 14px;
+	border-radius: 2px;
+}
+.rp-name {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.rp-row.me .rp-name {
+	color: var(--cyan);
+}
+.rp-row.rival {
+	background: rgba(255, 255, 255, 0.06);
+}
+.rp-row.focus {
+	background: rgba(255, 255, 255, 0.16);
+	color: var(--text);
+}
+
+/* Lower third: the kart the shot is about. */
+.rp-focus {
+	position: absolute;
+	left: calc(var(--sl) + 24px);
+	bottom: calc(var(--sb) + 112px);
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 6px;
+	pointer-events: none;
+}
+.rp-focus-card {
+	display: inline-flex;
+	align-items: center;
+	gap: 12px;
+	padding: 9px 20px 9px 12px;
+	border-radius: 12px;
+	transform: skewX(-8deg);
+	animation: rp-in 0.4s var(--ease) both;
+}
+.rp-focus-card .rp-col {
+	width: 6px;
+	height: 30px;
+	border-radius: 3px;
+}
+.rp-focus-pos {
+	font-size: 28px;
+	font-weight: 900;
+	line-height: 1;
+}
+.rp-focus-pos small {
+	font-size: 13px;
+	font-weight: 800;
+	vertical-align: top;
+	margin-left: 1px;
+}
+.rp-focus-name {
+	font-size: 24px;
+	font-weight: 800;
+	letter-spacing: -0.01em;
+}
+.rp-you {
+	padding: 3px 8px;
+	border-radius: 99px;
+	background: var(--cyan);
+	color: var(--ink);
+	font-size: 11px;
+	font-style: normal;
+	font-weight: 800;
+	letter-spacing: 0.12em;
+	text-transform: uppercase;
+}
+.rp-focus-vs {
+	margin-left: 14px;
+	font-size: 13px;
+	font-weight: 650;
+	color: var(--dim);
+	text-shadow: 0 2px 10px rgba(0, 0, 0, 0.6);
+	animation: rp-in 0.4s var(--ease) 0.08s both;
+}
+@keyframes rp-in {
+	from {
+		opacity: 0;
+		translate: -16px 0;
+	}
+}
+
+.rp-status {
+	position: absolute;
+	top: 50%;
+	left: 50%;
+	translate: -50% -50%;
+	padding: 12px 20px;
+	border-radius: 14px;
+	font-size: 14px;
+	font-weight: 650;
+	color: var(--dim);
+	opacity: 0;
+	transition: opacity 0.25s ease;
+	pointer-events: none;
+}
+.rp-status.on {
+	opacity: 1;
+}
+
+/* Transport bar. */
+.rp-foot {
+	position: absolute;
+	left: 50%;
+	bottom: calc(var(--sb) + 18px);
+	translate: -50% 0;
+	width: min(940px, calc(100vw - var(--sl) - var(--sr) - 32px));
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 8px;
+}
+.rp-bar {
+	width: 100%;
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	padding: 8px 10px;
+	border-radius: 999px;
+}
+.rp-transport,
+.rp-opts {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: none;
+}
+.rp-opts {
+	gap: 8px;
+}
+.rp-track {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.rp-time {
+	min-width: 34px;
+	font-size: 13px;
+	font-weight: 650;
+}
+.rp-dur {
+	color: var(--dim);
+}
+.rp-scrub {
+	flex: 1;
+	min-width: 60px;
+	width: auto;
+	margin: 0;
+}
+.rp-btn {
+	display: inline-grid;
+	place-items: center;
+	width: 40px;
+	height: 40px;
+	padding: 0;
+	border-radius: 50%;
+	border: 1px solid var(--line);
+	background: var(--glass-2);
+	font-size: 13px;
+	font-weight: 750;
+	cursor: pointer;
+	transition:
+		transform 0.18s var(--ease),
+		background 0.18s ease,
+		border-color 0.18s ease;
+}
+.rp-btn:hover {
+	background: rgba(255, 255, 255, 0.12);
+	border-color: var(--line-2);
+}
+.rp-btn:active {
+	transform: scale(0.94);
+}
+.rp-btn svg {
+	width: 18px;
+	height: 18px;
+	fill: currentColor;
+}
+.rp-btn svg.stroke {
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 2.2;
+	stroke-linecap: round;
+}
+.rp-play {
+	width: 46px;
+	height: 46px;
+	border: 0;
+	background: #fff;
+	color: var(--ink);
+}
+.rp-play:hover {
+	background: #fff;
+	filter: brightness(0.92);
+}
+.rp-seg button {
+	height: 30px;
+	padding: 0 12px;
+	font-size: 13px;
+}
+.rp-seg button:disabled {
+	opacity: 0.4;
+	cursor: default;
+}
+.rp-hint {
+	justify-content: center;
+	text-shadow: 0 1px 8px rgba(0, 0, 0, 0.6);
+	color: var(--dim);
+}
+
+html.calm .rp-dot,
+html.calm .rp-focus-card,
+html.calm .rp-focus-vs {
+	animation: none;
+}
+
+@media (max-width: 860px) {
+	.rp-bar {
+		flex-wrap: wrap;
+		justify-content: center;
+		row-gap: 6px;
+		border-radius: 24px;
+	}
+	.rp-track {
+		order: -1;
+		flex-basis: 100%;
+		padding: 0 6px;
+	}
+	.rp-focus {
+		bottom: calc(var(--sb) + 150px);
+	}
+}
+@media (max-width: 520px), (max-height: 520px) {
+	.rp-tower {
+		width: 150px;
+		font-size: 11px;
+	}
+	.rp-row {
+		height: 18px;
+		grid-template-columns: 18px 3px 1fr;
+		gap: 6px;
+	}
+	.rp-focus-name {
+		font-size: 18px;
+	}
+	.rp-focus-pos {
+		font-size: 22px;
+	}
+	.rp-seg button {
+		padding: 0 9px;
+	}
+	.rp-hint {
+		display: none;
+	}
+}
+@media (max-height: 520px) {
+	.rp-tower {
+		max-height: calc(100dvh - var(--st) - var(--sb) - 150px);
+	}
+	.rp-focus {
+		bottom: calc(var(--sb) + 120px);
+		left: auto;
+		right: calc(var(--sr) + 24px);
+		align-items: flex-end;
+	}
+}

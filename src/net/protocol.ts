@@ -6,9 +6,14 @@
  * Ticks are race-relative (World.tick, reset to 0 by every new race); `raceId`
  * tells races apart so stale packets from a previous race are ignored.
  */
-import { type Input, MAX_KARTS, TICK_RATE } from "../sim/index.ts";
+import {
+	type Input,
+	MAX_KARTS,
+	type ReplayChunk,
+	TICK_RATE,
+} from "../sim/index.ts";
 
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 /** Server sends a snapshot every this many ticks (60 Hz / 2 = 30 Hz). */
 export const SNAPSHOT_INTERVAL = 2;
@@ -21,6 +26,8 @@ export const TARGET_SLACK = 2;
 /** Server accepts inputs at most this far ahead of its own tick. */
 export const MAX_INPUT_LEAD = 2 * TICK_RATE;
 export const MAX_NAME_LENGTH = 16;
+/** Most ticks one Replay message carries (60 s: ~130 KB with 12 karts). */
+export const REPLAY_CHUNK_TICKS = 60 * TICK_RATE;
 
 export const Msg = {
 	// client -> server
@@ -30,11 +37,14 @@ export const Msg = {
 	Restart: 4,
 	/** Solo only: freeze/unfreeze the authoritative clock (pause menu). */
 	Pause: 5,
+	/** Ask for a race's replay from a tick on (answered with Replay). */
+	ReplayRequest: 6,
 	// server -> client
 	Welcome: 10,
 	Snapshot: 11,
 	Race: 12,
 	Pong: 13,
+	Replay: 14,
 } as const;
 
 /** Who sits where in the current race. */
@@ -70,7 +80,13 @@ export type ClientMsg =
 			/** Turn items on/off from this race on (null = keep). */
 			items?: boolean | null;
 	  }
-	| { type: typeof Msg.Pause; paused: boolean };
+	| { type: typeof Msg.Pause; paused: boolean }
+	| {
+			type: typeof Msg.ReplayRequest;
+			raceId: number;
+			/** Ticks the client already has (0 = from the start). */
+			from: number;
+	  };
 
 export type ServerMsg =
 	| {
@@ -103,7 +119,14 @@ export type ServerMsg =
 			/** encodeWorld() bytes. */
 			world: Uint8Array;
 	  }
-	| { type: typeof Msg.Pong; time: number; serverTick: number };
+	| { type: typeof Msg.Pong; time: number; serverTick: number }
+	| {
+			/** Answer to ReplayRequest; chunk null = the room no longer has that race. */
+			type: typeof Msg.Replay;
+			raceId: number;
+			from: number;
+			chunk: ReplayChunk | null;
+	  };
 
 /** Deterministic, varied bot skill per kart slot, in [0.55, 0.95]. */
 export function botSkill(slot: number): number {
@@ -260,6 +283,13 @@ class Reader {
 	more(): boolean {
 		return this.pos < this.buf.length;
 	}
+	/** The next `n` bytes (a view; throws if the message is too short). */
+	take(n: number): Uint8Array {
+		if (this.pos + n > this.buf.length) throw new Error("short message");
+		const b = this.buf.subarray(this.pos, this.pos + n);
+		this.pos += n;
+		return b;
+	}
 	rest(): Uint8Array {
 		const b = this.buf.slice(this.pos);
 		this.pos = this.buf.length;
@@ -298,6 +328,52 @@ function readRace(r: Reader): RaceInfo {
 	return { raceId, seed, kartCount, kartIndex, names, bots, items, spectators };
 }
 
+/** u8 status (0 none, 1 more to come, 2 complete), then the chunk. */
+function writeReplay(w: Writer, c: ReplayChunk | null): void {
+	if (!c) {
+		w.u8(0);
+		return;
+	}
+	w.u8(c.complete ? 2 : 1)
+		.u32(c.seed)
+		.u8(c.kartCount);
+	w.u32(c.from).u32(c.to).u32(c.end);
+	const n = (c.to - c.from) * c.kartCount;
+	w.bytes(new Uint8Array(c.steer.buffer, c.steer.byteOffset, n));
+	w.bytes(c.buttons.subarray(0, n));
+	w.u8(c.keyframes.length);
+	for (const k of c.keyframes) w.u32(k.tick).u32(k.world.length).bytes(k.world);
+}
+
+function readReplay(r: Reader): ReplayChunk | null {
+	const status = r.u8();
+	if (status === 0) return null;
+	const seed = r.u32();
+	const kartCount = r.u8();
+	const from = r.u32();
+	const to = r.u32();
+	const end = r.u32();
+	const n = Math.max(0, to - from) * kartCount;
+	const steer = new Int8Array(r.take(n).slice().buffer);
+	const buttons = r.take(n).slice();
+	const keyframes: ReplayChunk["keyframes"] = [];
+	for (let i = r.u8(); i > 0; i--) {
+		const tick = r.u32();
+		keyframes.push({ tick, world: r.take(r.u32()).slice() });
+	}
+	return {
+		seed,
+		kartCount,
+		from,
+		to,
+		end,
+		complete: status === 2,
+		steer,
+		buttons,
+		keyframes,
+	};
+}
+
 export function encodeClient(m: ClientMsg): Uint8Array {
 	const w = new Writer().u8(m.type);
 	switch (m.type) {
@@ -318,6 +394,9 @@ export function encodeClient(m: ClientMsg): Uint8Array {
 			break;
 		case Msg.Pause:
 			w.u8(m.paused ? 1 : 0);
+			break;
+		case Msg.ReplayRequest:
+			w.u16(m.raceId).u32(m.from);
 			break;
 	}
 	return w.done();
@@ -356,6 +435,10 @@ export function decodeClient(data: Uint8Array): ClientMsg | null {
 			}
 			case Msg.Pause:
 				return { type, paused: r.u8() !== 0 };
+			case Msg.ReplayRequest: {
+				const raceId = r.u16();
+				return { type, raceId, from: r.u32() };
+			}
 		}
 	} catch {}
 	return null;
@@ -384,6 +467,10 @@ export function encodeServer(m: ServerMsg): Uint8Array {
 			break;
 		case Msg.Pong:
 			w.f64(m.time).u32(m.serverTick);
+			break;
+		case Msg.Replay:
+			w.u16(m.raceId).u32(m.from);
+			writeReplay(w, m.chunk);
 			break;
 	}
 	return w.done();
@@ -428,6 +515,11 @@ export function decodeServer(data: Uint8Array): ServerMsg | null {
 			case Msg.Pong: {
 				const time = r.f64();
 				return { type, time, serverTick: r.u32() };
+			}
+			case Msg.Replay: {
+				const raceId = r.u16();
+				const from = r.u32();
+				return { type, raceId, from, chunk: readReplay(r) };
 			}
 		}
 	} catch {}

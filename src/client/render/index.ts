@@ -76,6 +76,22 @@ export interface RenderFrame {
 	items?: ItemsFrame;
 	/** Optional: the best-lap ghost to draw this frame (null/absent = none). */
 	ghost?: GhostView | null;
+	/**
+	 * Optional: place the camera here instead of the chase / orbit camera
+	 * (replay broadcast shots). `focus` still names the kart for effects.
+	 */
+	camera?: CameraShot | null;
+}
+
+/** A fixed camera pose for one frame: position, look-at point, FOV (degrees). */
+export interface CameraShot {
+	x: number;
+	y: number;
+	z: number;
+	lx: number;
+	ly: number;
+	lz: number;
+	fov: number;
 }
 
 export type { GhostView } from "./ghost.ts";
@@ -97,6 +113,11 @@ export interface Renderer {
 	effect?(kind: KartEffect, kart: number): void;
 	/** Replace the track (new race). */
 	setTrack(track: Track): void;
+	/**
+	 * Optional: world Y a camera must stay above at (x, z) to clear the
+	 * terrain and scenery of `track`; null while another track is shown.
+	 */
+	clearance?(track: Track, x: number, z: number): number | null;
 	setOptions(opts: Partial<RenderOptions>): void;
 	resize(width: number, height: number, pixelRatio: number): void;
 	dispose(): void;
@@ -525,17 +546,29 @@ export async function createRenderer(
 				else if (!packCentre(frame.karts, orbitAt))
 					ChaseCamera.startOf(currentTrack, orbitAt);
 			}
-			chase.update({
-				kart: k,
-				velocity: k ? karts.velocity(frame.focus) : undefined,
-				orbitAt,
-				dt,
-				calm: options.calm,
-				heightAt: w.terrain.heightAt,
-				keepInside,
-				skyline: w.scenery.skyline,
-			});
-			if (k) impacts.applyCamera(camera, k);
+			const shot = frame.camera;
+			if (shot) {
+				chase.cut();
+				const ground = w.terrain.heightAt(shot.x, shot.z) + 0.5;
+				camera.position.set(shot.x, Math.max(shot.y, ground), shot.z);
+				camera.up.set(0, 1, 0);
+				camera.lookAt(shot.lx, shot.ly, shot.lz);
+				if (Math.abs(camera.fov - shot.fov) > 0.01) {
+					camera.fov = shot.fov;
+					camera.updateProjectionMatrix();
+				}
+			} else
+				chase.update({
+					kart: k,
+					velocity: k ? karts.velocity(frame.focus) : undefined,
+					orbitAt,
+					dt,
+					calm: options.calm,
+					heightAt: w.terrain.heightAt,
+					keepInside,
+					skyline: w.scenery.skyline,
+				});
+			if (k && !shot) impacts.applyCamera(camera, k);
 			if (debug?.cam) {
 				const [px = 0, py = 0, pz = 0] = debug.cam.pos;
 				const [lx = 0, ly = 0, lz = 0] = debug.cam.look;
@@ -564,6 +597,11 @@ export async function createRenderer(
 		},
 		effect(kind, kart) {
 			karts.effect(kart, kind);
+		},
+		clearance(t, x, z) {
+			const w = world;
+			if (!w || w.track !== t) return null;
+			return Math.max(w.terrain.heightAt(x, z), w.scenery.skyline(x, z));
 		},
 		setTrack(t) {
 			currentTrack = t;

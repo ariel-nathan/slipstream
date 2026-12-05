@@ -27,7 +27,12 @@ export type MenuAction =
 	| "right"
 	| "confirm"
 	| "back"
-	| "pause";
+	| "pause"
+	/** Gamepad X / Y / LB / RB in menus (screen-specific shortcuts). */
+	| "faceX"
+	| "faceY"
+	| "shoulderL"
+	| "shoulderR";
 
 /** Keyboard digital steer ramps: seconds to full lock, return and reversal. */
 const KB_RAMP = 1 / 0.16;
@@ -409,6 +414,12 @@ export class Controls {
 		const bound = this.bound;
 		if (edge(GP.A)) this.onAction("confirm", "gamepad");
 		if (edge(GP.B)) this.onAction("back", "gamepad");
+		if (!this.driving) {
+			if (edge(GP.X)) this.onAction("faceX", "gamepad");
+			if (edge(GP.Y)) this.onAction("faceY", "gamepad");
+			if (edge(GP.LB)) this.onAction("shoulderL", "gamepad");
+			if (edge(GP.RB)) this.onAction("shoulderR", "gamepad");
+		}
 		// Start always pauses; a bound Pause button too (in menus, A / B win).
 		const pauseEdge = bound.pad.pause.some(
 			(i) => edge(i) && (this.driving || (i !== GP.A && i !== GP.B)),

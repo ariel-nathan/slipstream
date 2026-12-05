@@ -12,6 +12,10 @@
  * - After phase 'finished' the room waits INTERMISSION_TICKS, then starts a
  *   new race (same seed unless a restart asked for another) and seats every
  *   connected player in join order.
+ * - Every race is recorded as a Replay (all applied inputs, bots included,
+ *   plus keyframes) until REPLAY_TAIL_TICKS after it finishes. The room keeps
+ *   the current race's and the previous one's and sends them in chunks on
+ *   request (Msg.ReplayRequest), so a client can watch while the room moves on.
  */
 
 import {
@@ -24,6 +28,7 @@ import {
 	Msg,
 	PROTOCOL_VERSION,
 	type RaceInfo,
+	REPLAY_CHUNK_TICKS,
 	SNAPSHOT_INTERVAL,
 } from "../net/protocol.ts";
 import type { Connection } from "../net/transport.ts";
@@ -35,6 +40,7 @@ import {
 	type Input,
 	MAX_KARTS,
 	NEUTRAL_INPUT,
+	Replay,
 	stepWorld,
 	TICK_RATE,
 	type Track,
@@ -44,6 +50,8 @@ import {
 const TICK_MS = 1000 / TICK_RATE;
 /** Longest wall-clock gap one advance() will catch up on. */
 const MAX_CATCHUP_MS = 250;
+/** The replay keeps recording this long after the race finishes. */
+const REPLAY_TAIL_TICKS = 3 * TICK_RATE;
 /** Connected players per room, racing or spectating (one per kart). */
 export const MAX_PLAYERS = MAX_KARTS;
 
@@ -102,6 +110,8 @@ export class Room {
 	private closed = false;
 	private paused = false;
 	private items: boolean;
+	private replay: Replay;
+	private lastReplay: { raceId: number; replay: Replay } | null = null;
 
 	constructor(private readonly opts: RoomOptions) {
 		this.items = opts.items ?? true;
@@ -111,6 +121,7 @@ export class Room {
 		this.world = createWorld(this.track, this.kartCount, {
 			items: this.items,
 		});
+		this.replay = Replay.start(this.world, this.seed);
 		this.seats = new Array(this.kartCount).fill(null);
 		this.names = Array.from({ length: this.kartCount }, (_, i) => botName(i));
 		this.applied = Array.from({ length: this.kartCount }, () => ({
@@ -175,6 +186,9 @@ export class Room {
 				}
 				case Msg.Pause:
 					if (this.opts.pausable) this.paused = m.paused;
+					break;
+				case Msg.ReplayRequest:
+					this.sendReplay(conn, m.raceId, m.from);
 					break;
 			}
 		});
@@ -300,6 +314,9 @@ export class Room {
 			this.applied[k] = input;
 		}
 		stepWorld(w, this.track, this.applied);
+		this.replay.record(w, this.applied);
+		if (w.phase === "finished" && w.tick - w.phaseTick >= REPLAY_TAIL_TICKS)
+			this.replay.complete = true;
 		for (const p of this.players)
 			for (const tick of p.inputs.keys())
 				if (tick <= w.tick) p.inputs.delete(tick);
@@ -307,6 +324,24 @@ export class Room {
 		if (w.tick % SNAPSHOT_INTERVAL === 0) this.broadcastSnapshot();
 		if (w.phase === "finished" && w.tick - w.phaseTick >= INTERMISSION_TICKS)
 			this.newRace();
+	}
+
+	private sendReplay(conn: Connection, raceId: number, from: number): void {
+		const r =
+			raceId === this.raceId
+				? this.replay
+				: raceId === this.lastReplay?.raceId
+					? this.lastReplay.replay
+					: null;
+		conn.send(
+			encodeServer({
+				type: Msg.Replay,
+				raceId,
+				from,
+				chunk: r ? r.chunk(from, REPLAY_CHUNK_TICKS) : null,
+			}),
+			true,
+		);
 	}
 
 	private botMask(): number {
@@ -372,11 +407,14 @@ export class Room {
 			this.seed = seed >>> 0;
 			this.track = generateTrack(this.seed);
 		}
+		this.replay.complete = true;
+		this.lastReplay = { raceId: this.raceId, replay: this.replay };
 		this.raceId = (this.raceId + 1) & 0xffff;
 		this.paused = false;
 		this.world = createWorld(this.track, this.kartCount, {
 			items: this.items,
 		});
+		this.replay = Replay.start(this.world, this.seed);
 		this.seats.fill(null);
 		for (let k = 0; k < this.kartCount; k++) {
 			this.names[k] = botName(k);
