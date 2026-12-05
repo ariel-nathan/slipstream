@@ -376,9 +376,11 @@ export class Hud {
 		this.lastPlace = 0;
 	}
 
-	fps(on: boolean, value: number): void {
+	/** `gpu`: backend and adapter, shown after the rate (helps explain low fps). */
+	fps(on: boolean, value: number, gpu = ""): void {
 		this.fpsOn.set(on);
-		if (on) this.fpsText.set(`${Math.round(value)} fps`);
+		if (on)
+			this.fpsText.set(`${Math.round(value)} fps${gpu ? ` · ${gpu}` : ""}`);
 	}
 
 	status(text: string): void {

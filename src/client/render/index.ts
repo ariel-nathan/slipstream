@@ -89,8 +89,12 @@ export interface Renderer {
 	setOptions(opts: Partial<RenderOptions>): void;
 	resize(width: number, height: number, pixelRatio: number): void;
 	dispose(): void;
-	/** Optional feature flags for the shell. orbit: focus < 0 gives a cinematic orbit. */
-	capabilities?: { orbit: boolean };
+	/**
+	 * Optional feature flags for the shell. orbit: focus < 0 gives a cinematic
+	 * orbit. gpu: backend and adapter ("WebGPU · nvidia ampere"). software: the
+	 * browser is rendering on the CPU (hardware acceleration off or blocked).
+	 */
+	capabilities?: { orbit: boolean; gpu?: string; software?: boolean };
 }
 
 /** CSS colour of kart `id`'s paint (matches the 3D karts; for HUD/minimap). */
@@ -441,7 +445,7 @@ export async function createRenderer(
 	/** Visual animation clock (slows during hitstop; never drives poses). */
 	let animTime = 0;
 	return {
-		capabilities: { orbit: true },
+		capabilities: { orbit: true, ...describeGpu(renderer) },
 		render(frame) {
 			const dt = Math.max(0, Math.min(frame.dt, 0.1));
 			time += dt;
@@ -632,4 +636,47 @@ function yieldTask(): Promise<void> {
 		};
 		ch.port2.postMessage(null);
 	});
+}
+
+/**
+ * Which backend and GPU we ended up on, for the FPS overlay. Slow frame rates
+ * are usually the browser, not the game: WebGPU off (WebGL2 fallback) or no
+ * hardware acceleration at all (a CPU renderer such as SwiftShader).
+ */
+function describeGpu(renderer: THREE.WebGPURenderer): {
+	gpu: string;
+	software: boolean;
+} {
+	const backend = renderer.backend as unknown as {
+		isWebGPUBackend?: boolean;
+		device?: GPUDevice & { adapterInfo?: GPUAdapterInfo };
+		gl?: WebGL2RenderingContext;
+	};
+	let name = "";
+	let software = false;
+	if (backend.isWebGPUBackend) {
+		const info = backend.device?.adapterInfo;
+		name =
+			[info?.vendor, info?.architecture].filter(Boolean).join(" ") ||
+			info?.description ||
+			"";
+		software =
+			(info as { isFallbackAdapter?: boolean } | undefined)
+				?.isFallbackAdapter === true;
+	} else if (backend.gl) {
+		const gl = backend.gl;
+		const ext = gl.getExtension("WEBGL_debug_renderer_info");
+		name = String(
+			gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) ?? "",
+		);
+	}
+	if (/swiftshader|llvmpipe|basic render driver|software/i.test(name))
+		software = true;
+	const api = backend.isWebGPUBackend ? "WebGPU" : "WebGL2";
+	const gpu = `${api}${name ? ` · ${name}` : ""}${software ? " (software)" : ""}`;
+	if (software)
+		console.warn(
+			`slipstream: rendering in software (${gpu}). Turn on hardware acceleration in your browser settings.`,
+		);
+	return { gpu, software };
 }

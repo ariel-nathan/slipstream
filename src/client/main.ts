@@ -44,7 +44,7 @@ interface SessionExtras {
 }
 /** Optional renderer capability flag for the cinematic title camera. */
 interface RendererExtras {
-	capabilities?: { orbit?: boolean };
+	capabilities?: { orbit?: boolean; gpu?: string };
 }
 
 const KARTS = 12;
@@ -141,6 +141,7 @@ try {
 }
 
 const orbit = (renderer as RendererExtras).capabilities?.orbit === true;
+const gpuLabel = (renderer as RendererExtras).capabilities?.gpu ?? "";
 const extras = session as unknown as SessionExtras;
 
 // ---- App state --------------------------------------------------------------
@@ -778,7 +779,7 @@ function frame(now: number) {
 		fpsFrames = 0;
 		fpsAt = now;
 	}
-	hud.fps(settings.showFps, fps);
+	hud.fps(settings.showFps, fps, gpuLabel);
 }
 requestAnimationFrame(frame);
 audio.setEngineMix(0.35);
