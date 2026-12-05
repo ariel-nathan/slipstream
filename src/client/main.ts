@@ -142,10 +142,28 @@ let resultsRefreshAt = 0;
 /** After restart(), frames from the previous race may still arrive (async sessions). */
 let staleUntil = 0;
 let staleTick = -1;
+let staleRace = -1;
+/** Race the results screen describes; later races must not overwrite it. */
+let resultsRace = -1;
+let resultsTick = -1;
+/** Race for which the attract loop already asked for a restart. */
+let attractRestartRace = -1;
+let attractRestartAt = 0;
+
+/** Current race id (-1 if the session does not report one). */
+const raceOf = () => session.raceId ?? -1;
 
 function markRestart() {
 	staleTick = lastWorld?.tick ?? -1;
+	staleRace = raceOf();
 	staleUntil = performance.now() + 2000;
+}
+
+/** Pause/resume the local view and (solo) the authoritative race clock. */
+function setPaused(on: boolean) {
+	if (paused === on) return;
+	paused = on;
+	session.setPaused?.(on);
 }
 
 const tracker = new RaceTracker({
@@ -217,7 +235,7 @@ function startRace(newSeed?: number) {
 	results.resetRows();
 	finishAt = 0;
 	wrongWayTime = 0;
-	paused = false;
+	setPaused(false);
 	overlay = null;
 	mode = "race";
 	refreshNames();
@@ -238,7 +256,7 @@ function goTitle(newSeed?: number) {
 	tracker.reset();
 	markRestart();
 	hud.clearTransient();
-	paused = false;
+	setPaused(false);
 	overlay = null;
 	mode = "title";
 	attractFocusAt = 0;
@@ -255,7 +273,7 @@ function goTitle(newSeed?: number) {
 function openPause() {
 	if (mode !== "race" || overlay) return;
 	overlay = "pause";
-	paused = true;
+	setPaused(true);
 	root.classList.add("paused");
 	controls.setDriving(false);
 	audio.setEngineMix(0);
@@ -265,7 +283,7 @@ function openPause() {
 function resume() {
 	if (overlay !== "pause") return;
 	overlay = null;
-	paused = false;
+	setPaused(false);
 	root.classList.remove("paused");
 	pause.hide();
 	controls.reset();
@@ -296,6 +314,8 @@ function closeSettings() {
 
 function showResults() {
 	mode = "results";
+	resultsRace = raceOf();
+	resultsTick = -1;
 	hud.show(false);
 	controls.setDriving(false);
 	audio.setEngineMix(0.5);
@@ -306,6 +326,10 @@ function showResults() {
 function updateResults() {
 	const w = lastWorld;
 	if (!w) return;
+	// Once the room moves on to its next race (intermission over), keep the
+	// finished race's table instead of showing the new grid.
+	if (raceOf() !== resultsRace || w.tick < resultsTick) return;
+	resultsTick = w.tick;
 	const rows: ResultRow[] = w.karts.map((k, i) => {
 		const r = tracker.records[i];
 		return {
@@ -318,7 +342,7 @@ function updateResults() {
 		};
 	});
 	rows.sort((a, b) => a.place - b.place);
-	results.setRows(rows, track.theme.name);
+	results.setRows(rows, track.theme.name, w.phase === "finished");
 }
 
 title.race.addEventListener("click", () => startRace());
@@ -507,7 +531,10 @@ function frame(now: number) {
 
 	if (
 		staleUntil > 0 &&
-		(curr.phase === "countdown" || curr.tick < staleTick || now > staleUntil)
+		(now > staleUntil ||
+			(session.raceId !== undefined
+				? raceOf() !== staleRace
+				: curr.phase === "countdown" || curr.tick < staleTick))
 	)
 		staleUntil = 0;
 	const fresh = staleUntil === 0;
@@ -527,7 +554,12 @@ function frame(now: number) {
 	// Attract mode loops forever.
 	if (mode === "title") {
 		const t = tracker.time(curr, 0, alpha);
-		if (curr.phase === "finished" || t > ATTRACT_MAX_S) {
+		// restart() is async: ask once per race (retry if it seems lost).
+		const again =
+			raceOf() !== attractRestartRace || now - attractRestartAt > 2000;
+		if ((curr.phase === "finished" || t > ATTRACT_MAX_S) && again) {
+			attractRestartRace = raceOf();
+			attractRestartAt = now;
 			session.restart(seed);
 			tracker.reset();
 		}
@@ -563,9 +595,11 @@ function frame(now: number) {
 			status += `${status ? " · " : ""}${Math.round(extras.ping)} ms`;
 		hud.status(status);
 
-		if (finishAt > 0 && now - finishAt > RESULTS_DELAY_MS) showResults();
-		else if (curr.phase === "finished" && finishAt === 0 && tracker.started)
-			showResults();
+		// Never swap to results underneath the pause/settings overlay.
+		const resultsDue =
+			(finishAt > 0 && now - finishAt > RESULTS_DELAY_MS) ||
+			(curr.phase === "finished" && finishAt === 0 && tracker.started);
+		if (resultsDue && !overlay) showResults();
 	}
 	if (mode === "results" && now > resultsRefreshAt) {
 		resultsRefreshAt = now + 250;

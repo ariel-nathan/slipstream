@@ -220,6 +220,11 @@ export class NetClient {
 		);
 	}
 
+	/** Ask the room to freeze/resume its clock (honoured by solo rooms only). */
+	setPaused(paused: boolean): void {
+		this.conn.send(encodeClient({ type: Msg.Pause, paused }), true);
+	}
+
 	close(): void {
 		this.connected = false;
 		this.conn.close();

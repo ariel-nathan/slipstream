@@ -81,6 +81,11 @@ export interface Session {
 	readonly nextRaceIn?: number;
 	/** False once the connection to the server is gone. */
 	readonly connected?: boolean;
+	/**
+	 * Freeze or resume the race (pause menu). Solo rooms stop their
+	 * authoritative clock; online rooms ignore it and keep racing.
+	 */
+	setPaused?(paused: boolean): void;
 }
 
 /** A Session with every optional field present. */
@@ -91,6 +96,7 @@ export interface NetSession extends Session {
 	readonly ping: number;
 	readonly nextRaceIn: number;
 	readonly connected: boolean;
+	setPaused(paused: boolean): void;
 }
 
 function wrap(client: NetClient, dispose: () => void): NetSession {
@@ -122,6 +128,7 @@ function wrap(client: NetClient, dispose: () => void): NetSession {
 		setInput: (input) => client.setInput(input),
 		update: (now) => client.update(now),
 		restart: (seed) => client.restart(seed),
+		setPaused: (paused) => client.setPaused(paused),
 		close() {
 			client.close();
 			dispose();
@@ -189,7 +196,12 @@ async function startInline(
 	name: string | undefined,
 ): Promise<NetSession> {
 	const { Room } = await import("../server/room.ts");
-	const room = new Room({ seed, karts, restart: "anyone" });
+	const room = new Room({
+		seed,
+		karts,
+		restart: "anyone",
+		pausable: true,
+	});
 	const [clientEnd, roomEnd] = createPipe();
 	room.join(roomEnd);
 	const client = new NetClient(clientEnd, { name });

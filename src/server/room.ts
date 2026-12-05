@@ -55,6 +55,12 @@ export interface RoomOptions {
 	 * only connected player). Default "alone".
 	 */
 	restart?: "anyone" | "alone";
+	/**
+	 * Honour client Pause messages by freezing the race clock (solo: the pause
+	 * menu must stop the authoritative race, not just the local prediction).
+	 * Default false; a new race always starts unpaused.
+	 */
+	pausable?: boolean;
 	/** Called after every authoritative step (tests, replays). */
 	onStep?: (world: World) => void;
 }
@@ -89,6 +95,7 @@ export class Room {
 	private last = -1;
 	private acc = 0;
 	private closed = false;
+	private paused = false;
 
 	constructor(private readonly opts: RoomOptions) {
 		this.kartCount = Math.max(1, Math.min(opts.karts ?? MAX_KARTS, MAX_KARTS));
@@ -149,6 +156,9 @@ export class Room {
 					if (this.opts.restart === "anyone" || this.players.length === 1)
 						this.newRace(m.seed ?? undefined);
 					break;
+				case Msg.Pause:
+					if (this.opts.pausable) this.paused = m.paused;
+					break;
 			}
 		});
 		conn.onClose(() => {
@@ -160,7 +170,8 @@ export class Room {
 	advance(nowMs: number): void {
 		if (this.closed) return;
 		if (this.last < 0) this.last = nowMs;
-		this.acc += Math.min(MAX_CATCHUP_MS, Math.max(0, nowMs - this.last));
+		const elapsed = this.paused ? 0 : Math.max(0, nowMs - this.last);
+		this.acc += Math.min(MAX_CATCHUP_MS, elapsed);
 		this.last = nowMs;
 		while (this.acc >= TICK_MS) {
 			this.acc -= TICK_MS;
@@ -347,6 +358,7 @@ export class Room {
 			this.track = generateTrack(this.seed);
 		}
 		this.raceId = (this.raceId + 1) & 0xffff;
+		this.paused = false;
 		this.world = createWorld(this.track, this.kartCount);
 		this.seats.fill(null);
 		for (let k = 0; k < this.kartCount; k++) {

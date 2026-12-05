@@ -28,6 +28,8 @@ export const Msg = {
 	Input: 2,
 	Ping: 3,
 	Restart: 4,
+	/** Solo only: freeze/unfreeze the authoritative clock (pause menu). */
+	Pause: 5,
 	// server -> client
 	Welcome: 10,
 	Snapshot: 11,
@@ -58,7 +60,8 @@ export type ClientMsg =
 			inputs: Input[];
 	  }
 	| { type: typeof Msg.Ping; time: number }
-	| { type: typeof Msg.Restart; seed: number | null };
+	| { type: typeof Msg.Restart; seed: number | null }
+	| { type: typeof Msg.Pause; paused: boolean };
 
 export type ServerMsg =
 	| {
@@ -292,6 +295,9 @@ export function encodeClient(m: ClientMsg): Uint8Array {
 		case Msg.Restart:
 			w.u8(m.seed === null ? 0 : 1).u32(m.seed ?? 0);
 			break;
+		case Msg.Pause:
+			w.u8(m.paused ? 1 : 0);
+			break;
 	}
 	return w.done();
 }
@@ -322,6 +328,8 @@ export function decodeClient(data: Uint8Array): ClientMsg | null {
 				const seed = r.u32();
 				return { type, seed: has ? seed : null };
 			}
+			case Msg.Pause:
+				return { type, paused: r.u8() !== 0 };
 		}
 	} catch {}
 	return null;
