@@ -1052,6 +1052,7 @@ if (new URLSearchParams(location.search).has("debug"))
 			tip: (id: TipId = "drift") => tips.force(id, controls.device),
 			tipIds: TIP_IDS,
 			hud,
+			results,
 			tips,
 			controls,
 			rumble,

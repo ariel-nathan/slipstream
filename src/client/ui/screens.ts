@@ -2,7 +2,7 @@
 import type { Action } from "../input/bindings.ts";
 import { actionGlyph, keyGlyph, menuGlyph } from "../input/glyphs.ts";
 import type { Device } from "../input/index.ts";
-import { formatGap, formatTime, h, ordinal } from "./dom.ts";
+import { formatGap, formatTime, h, ordinal, Text } from "./dom.ts";
 import { kartColor } from "./minimap.ts";
 import { cleanName, type Settings } from "./settings.ts";
 
@@ -455,6 +455,41 @@ export interface ResultRow {
 	player: boolean;
 }
 
+interface ResultRowEl {
+	el: HTMLElement;
+	pos: Text;
+	name: Text;
+	time: Text;
+	best: Text;
+}
+
+function resultRow(id: number): ResultRowEl {
+	const pos = h("span", "res-pos");
+	const name = h("span");
+	const time = h("span", "num");
+	const best = h("span", "num dim");
+	const el = h(
+		"div",
+		"res-row",
+		pos,
+		h(
+			"span",
+			"res-name",
+			h("i", { class: "dot", style: `background:${kartColor(id)}` }),
+			name,
+		),
+		time,
+		best,
+	);
+	return {
+		el,
+		pos: new Text(pos),
+		name: new Text(name),
+		time: new Text(time),
+		best: new Text(best),
+	};
+}
+
 export class ResultsScreen extends Screen {
 	readonly again = button("Race again", "btn btn-primary", true);
 	readonly replay = button("Watch replay");
@@ -465,6 +500,7 @@ export class ResultsScreen extends Screen {
 	private note = h("div", "res-note");
 	private table = h("div", "res-table");
 	private sig = "";
+	private rows = new Map<number, ResultRowEl>();
 
 	constructor() {
 		super("results modal", "results");
@@ -516,36 +552,51 @@ export class ResultsScreen extends Screen {
 			this.sub.textContent = trackName;
 		}
 		const lead = rows.find((r) => r.time >= 0)?.time ?? 0;
-		this.table.replaceChildren(
-			...rows.map((r, i) =>
-				h(
-					"div",
-					{
-						class: `res-row${r.player ? " me" : ""}`,
-						style: `--d:${i * 28}ms`,
-					},
-					h("span", "res-pos", String(r.place)),
-					h(
-						"span",
-						"res-name",
-						h("i", { class: "dot", style: `background:${kartColor(r.id)}` }),
-						r.name,
-					),
-					h(
-						"span",
-						"num",
-						r.time < 0
-							? final
-								? "—"
-								: "racing…"
-							: i === 0 || r.time === lead
-								? formatTime(r.time)
-								: formatGap(r.time - lead),
-					),
-					h("span", "num dim", r.best > 0 ? formatTime(r.best) : "—"),
-				),
-			),
-		);
+		// One element per driver, kept across updates: as others finish, rows
+		// change text and slide to their new place instead of re-entering.
+		const before = new Map<number, number>();
+		for (const [id, row] of this.rows) before.set(id, row.el.offsetTop);
+		const fresh = this.rows.size === 0;
+		const order: HTMLElement[] = [];
+		rows.forEach((r, i) => {
+			let row = this.rows.get(r.id);
+			if (!row) {
+				row = resultRow(r.id);
+				if (fresh) row.el.style.setProperty("--d", `${i * 28}ms`);
+				else row.el.style.animation = "none";
+				this.rows.set(r.id, row);
+			}
+			row.el.classList.toggle("me", r.player);
+			row.pos.set(String(r.place));
+			row.name.set(r.name);
+			row.time.set(
+				r.time < 0
+					? final
+						? "—"
+						: "racing…"
+					: i === 0 || r.time === lead
+						? formatTime(r.time)
+						: formatGap(r.time - lead),
+			);
+			row.best.set(r.best > 0 ? formatTime(r.best) : "—");
+			order.push(row.el);
+		});
+		const keep = new Set(rows.map((r) => r.id));
+		for (const id of [...this.rows.keys()])
+			if (!keep.has(id)) this.rows.delete(id);
+		// replaceChildren with the same nodes only moves them (no re-entry).
+		this.table.replaceChildren(...order);
+		if (fresh || document.documentElement.classList.contains("calm")) return;
+		for (const [id, row] of this.rows) {
+			const was = before.get(id);
+			if (was === undefined) continue;
+			const dy = was - row.el.offsetTop;
+			if (dy === 0) continue;
+			row.el.animate(
+				[{ transform: `translateY(${dy}px)` }, { transform: "none" }],
+				{ duration: 420, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
+			);
+		}
 	}
 
 	/** Best-lap ghost line (empty hides it); `fresh`: beaten this race. */
@@ -557,6 +608,8 @@ export class ResultsScreen extends Screen {
 
 	resetRows(): void {
 		this.sig = "";
+		this.rows.clear();
+		this.table.replaceChildren();
 	}
 }
 

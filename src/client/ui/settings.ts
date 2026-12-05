@@ -52,7 +52,7 @@ function defaults(): Settings {
 		tips: [],
 		vibration: true,
 		bindings: defaultBindings(),
-		ghost: true,
+		ghost: false,
 	};
 }
 

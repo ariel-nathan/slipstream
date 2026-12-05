@@ -1894,3 +1894,8 @@ html.calm .bind.flash {
 		display: none;
 	}
 }
+.res-name > span {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
