@@ -41,9 +41,11 @@ import {
 	instanceIndex,
 	max,
 	mix,
+	mrt,
 	normalLocal,
 	normalView,
 	normalWorld,
+	packNormalToRGB,
 	positionGeometry,
 	positionLocal,
 	positionView,
@@ -273,6 +275,8 @@ export function createMaterials(palette: THREE.DataTexture): Materials {
 		const shift = h.mul(4).floor().mul(TEXEL).mul(isLeaf);
 		return texture(palette, u.add(vec2(shift, 0)));
 	})();
+	// Normal alpha 0 tells the ink pass this is foliage: lighter interior lines.
+	foliage.mrtNode = mrt({ normal: vec4(packNormalToRGB(normalView), 0) });
 
 	const crowd = toon(palette);
 	crowd.name = "crowd";
