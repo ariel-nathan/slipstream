@@ -19,6 +19,7 @@ import {
 } from "../sim/index.ts";
 import { GameAudio } from "./audio/index.ts";
 import { Controls, type MenuAction } from "./input/index.ts";
+import { ItemFx } from "./itemfx.ts";
 import type { ImpactKind, Renderer } from "./render/index.ts";
 import { formatTime, ordinal } from "./ui/dom.ts";
 import { Hud, type StartResult } from "./ui/hud.ts";
@@ -83,6 +84,11 @@ tips.onLearn = (seen) => {
 	settings.tips = seen;
 	saveSettings(settings);
 };
+hud.item.onPress = () => controls.pressItem();
+const itemFx = new ItemFx({
+	sound: (kind, gain) => audio.item(kind, gain),
+	hit: () => impact("bump"),
+});
 /** Impact frames and hitstop honour calm mode and the OS reduced-motion setting. */
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const juicy = () => !settings.calm && !reducedMotion.matches;
@@ -123,6 +129,7 @@ try {
 		seed,
 		karts: KARTS,
 		name: settings.name,
+		items: settings.items,
 	});
 	renderer = await createRenderer(canvas, session.track, {
 		quality: settings.quality,
@@ -251,10 +258,11 @@ function activeScreen(): Screen | null {
 
 function startRace(newSeed?: number) {
 	if (newSeed !== undefined) setSeed(newSeed);
-	session.restart(seed);
+	session.restart(seed, settings.items);
 	syncTrack();
 	tracker.reset();
 	tips.reset();
+	itemFx.reset();
 	feelTick = -1;
 	startJudged = false;
 	markRestart();
@@ -279,10 +287,11 @@ function startRace(newSeed?: number) {
 
 function goTitle(newSeed?: number) {
 	if (newSeed !== undefined) setSeed(newSeed);
-	session.restart(seed);
+	session.restart(seed, settings.items);
 	syncTrack();
 	tracker.reset();
 	tips.reset();
+	itemFx.reset();
 	markRestart();
 	hud.clearTransient();
 	setPaused(false);
@@ -663,6 +672,7 @@ function frame(now: number) {
 		startResult = judgeStart(curr, local);
 		if (startResult) launch(startResult, local);
 		detectImpacts(prev, curr, local);
+		itemFx.observe(curr, track, local, dt);
 	}
 
 	// Camera
@@ -674,7 +684,7 @@ function frame(now: number) {
 		}
 		focus = mode === "title" && orbit ? -1 : attractFocus;
 	}
-	renderer.render({ karts: views, focus, dt });
+	renderer.render({ karts: views, focus, dt, items: { prev, curr, alpha } });
 
 	// Attract mode loops forever.
 	if (mode === "title") {
@@ -685,7 +695,7 @@ function frame(now: number) {
 		if ((curr.phase === "finished" || t > ATTRACT_MAX_S) && again) {
 			attractRestartRace = raceOf();
 			attractRestartAt = now;
-			session.restart(seed);
+			session.restart(seed, settings.items);
 			tracker.reset();
 		}
 	}
@@ -713,6 +723,12 @@ function frame(now: number) {
 			boosting: mv.boosting,
 			wrongWay: wrongWayTime > 0.7,
 		});
+		hud.item.update({
+			enabled: curr.items && !spectating,
+			item: me.item,
+			roll: me.itemRoll,
+			device: controls.device,
+		});
 		hud.minimap.draw(views, local);
 		if (!paused)
 			tips.update({
@@ -732,6 +748,8 @@ function frame(now: number) {
 				stuck: me.stuck / TICK_RATE,
 				wrongWay: wrongWayTime,
 				bump: mv.bump,
+				itemHeld: itemFx.heldFor,
+				itemUsed: itemFx.used,
 				device: controls.device,
 				autoAccel: settings.autoAccel,
 				dt,

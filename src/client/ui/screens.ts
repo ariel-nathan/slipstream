@@ -151,6 +151,8 @@ export class TitleScreen extends Screen {
 				sep(),
 				h("span", "", kbd("RB"), " drift"),
 				sep(),
+				h("span", "", kbd("X"), " item"),
+				sep(),
 				h("span", "", kbd("Y"), " reset"),
 			);
 		else
@@ -162,6 +164,8 @@ export class TitleScreen extends Screen {
 				h("span", "", kbd("↑"), kbd("↓"), " go / brake"),
 				sep(),
 				h("span", "", kbd("Space"), " drift"),
+				sep(),
+				h("span", "", kbd("E"), " item"),
 				sep(),
 				h("span", "", kbd("R"), " reset"),
 				sep(),
@@ -215,6 +219,11 @@ export class SettingsScreen extends Screen {
 				"Auto-accelerate",
 				this.toggle("autoAccel"),
 				"Keyboard and gamepad. Touch always accelerates.",
+			),
+			this.row(
+				"Items",
+				this.toggle("items"),
+				"Pick-ups on the track. Off for pure racing. From the next race.",
 			),
 			this.row(
 				"Touch steering",
@@ -278,7 +287,9 @@ export class SettingsScreen extends Screen {
 		);
 	}
 
-	private toggle(key: "calm" | "showFps" | "autoAccel" | "muted"): HTMLElement {
+	private toggle(
+		key: "calm" | "showFps" | "autoAccel" | "muted" | "items",
+	): HTMLElement {
 		const b = h("button", {
 			class: "switch",
 			type: "button",

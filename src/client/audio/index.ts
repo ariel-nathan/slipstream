@@ -7,8 +7,10 @@
  */
 import { FaustAudio, faustSupported, loadFaustModule } from "./faust.ts";
 import { GraphAudio } from "./graph.ts";
+import type { ItemSound } from "./items.ts";
 import type { AudioFrame, Backend, ImpactKind, StartResult } from "./shared.ts";
 
+export type { ItemSound } from "./items.ts";
 export type { AudioFrame } from "./shared.ts";
 export { MIX } from "./shared.ts";
 
@@ -153,5 +155,9 @@ export class GameAudio {
 
 	back(): void {
 		this.backend?.back();
+	}
+
+	item(kind: ItemSound, gain = 1): void {
+		this.backend?.item(kind, gain);
 	}
 }

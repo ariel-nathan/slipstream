@@ -6,6 +6,7 @@
  * are exact). See game.dsp for what each sound is made of.
  */
 
+import { type ItemSound, itemSound } from "./items.ts";
 import type { NoiseFilter, Synth, Wave } from "./score.ts";
 import * as score from "./score.ts";
 import {
@@ -419,5 +420,9 @@ export class FaustAudio implements Backend, Synth {
 
 	back(): void {
 		if (this.ready) score.back(this);
+	}
+
+	item(kind: ItemSound, gain = 1): void {
+		if (this.ready) itemSound(this, kind, gain, this.calm);
 	}
 }

@@ -25,12 +25,15 @@ const PAD_CURVE = 1.6;
 const PAD_SMOOTH = 0.035;
 const TRIGGER_ON = 0.15;
 const RESET_HOLD_MS = 120;
+/** A tap on the touch item slot holds Item this long (one sim edge). */
+const ITEM_HOLD_MS = 120;
 
 const STEER_LEFT = ["ArrowLeft", "KeyA"];
 const STEER_RIGHT = ["ArrowRight", "KeyD"];
 const ACCEL = ["ArrowUp", "KeyW"];
 const BRAKE = ["ArrowDown", "KeyS"];
 const DRIFT = ["Space", "ShiftLeft", "ShiftRight"];
+const ITEM = ["KeyE", "KeyX"];
 
 const KEY_ACTIONS: Record<string, MenuAction> = {
 	ArrowUp: "up",
@@ -98,6 +101,7 @@ export class Controls {
 	private padSteer = 0;
 	private touchSteer = 0;
 	private resetUntil = 0;
+	private itemUntil = 0;
 	private prevPad: boolean[] = [];
 	private navRepeat = { dir: "", next: 0 };
 	private padIndex = -1;
@@ -173,6 +177,12 @@ export class Controls {
 		this.padSteer = 0;
 		this.touchSteer = 0;
 		this.resetUntil = 0;
+		this.itemUntil = 0;
+	}
+
+	/** Use the held item (touch: a tap on the HUD item slot). */
+	pressItem() {
+		this.itemUntil = performance.now() + ITEM_HOLD_MS;
 	}
 
 	private setDevice(d: Device) {
@@ -213,6 +223,7 @@ export class Controls {
 		if (this.down(ACCEL)) accelHeld = true;
 		if (this.down(BRAKE)) brakeHeld = true;
 		if (this.down(DRIFT)) buttons |= Button.Drift;
+		if (this.down(ITEM)) buttons |= Button.Item;
 
 		// Gamepad
 		const pad = this.gamepad();
@@ -236,7 +247,8 @@ export class Controls {
 			const brake = v(GP.LT) > TRIGGER_ON || b(GP.B);
 			if (accel) accelHeld = true;
 			if (brake) brakeHeld = true;
-			if (b(GP.RB) || b(GP.X) || b(GP.LB)) buttons |= Button.Drift;
+			if (b(GP.RB)) buttons |= Button.Drift;
+			if (b(GP.X) || b(GP.LB)) buttons |= Button.Item;
 			if (b(GP.Y)) buttons |= Button.Reset;
 
 			const anyActive =
@@ -273,6 +285,7 @@ export class Controls {
 		}
 		if (accelHeld) buttons |= Button.Accel;
 		if (this.keys.has("KeyR") || now < this.resetUntil) buttons |= Button.Reset;
+		if (now < this.itemUntil) buttons |= Button.Item;
 
 		const s = Math.max(-1, Math.min(1, steer));
 		this.out.steer = Math.round(s * 127);

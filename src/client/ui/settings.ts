@@ -15,6 +15,8 @@ export interface Settings {
 	name: string;
 	showFps: boolean;
 	touchSteer: TouchSteer;
+	/** Item pods and items in races (off = pure racing). */
+	items: boolean;
 	/** First-race tips already shown (each is shown once ever). */
 	tips: string[];
 }
@@ -35,6 +37,7 @@ function defaults(): Settings {
 		name: "You",
 		showFps: false,
 		touchSteer: "follow",
+		items: true,
 		tips: [],
 	};
 }
@@ -55,6 +58,7 @@ export function loadSettings(): Settings {
 		if (typeof p.showFps === "boolean") s.showFps = p.showFps;
 		if (p.touchSteer === "follow" || p.touchSteer === "halves")
 			s.touchSteer = p.touchSteer;
+		if (typeof p.items === "boolean") s.items = p.items;
 		if (Array.isArray(p.tips))
 			s.tips = p.tips.filter((t): t is string => typeof t === "string");
 	} catch {
