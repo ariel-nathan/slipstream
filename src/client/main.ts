@@ -483,6 +483,7 @@ resize();
 hud.minimap.setTrack(track);
 title.setTrack(track.theme.name, seed);
 title.setReady(true);
+const readyAt = performance.now();
 if (document.activeElement === document.body || !document.activeElement)
 	title.focusPrimary();
 root.classList.add("ready");
@@ -778,8 +779,37 @@ function frame(now: number) {
 		fps = (fpsFrames * 1000) / (now - fpsAt);
 		fpsFrames = 0;
 		fpsAt = now;
+		checkSlow(now);
 	}
 	hud.fps(settings.showFps, fps, gpuLabel);
+}
+/**
+ * If the title runs below SLOW_FPS for a few seconds, the browser is almost
+ * always drawing without the GPU (hardware acceleration off or blocked).
+ * Some browsers hide the GPU's name, so measure instead and say so, once.
+ */
+const SLOW_FPS = 20;
+let slowWindows = 0;
+let slowNoticed = false;
+function checkSlow(now: number) {
+	if (
+		slowNoticed ||
+		mode !== "title" ||
+		document.visibilityState !== "visible"
+	) {
+		slowWindows = 0;
+		return;
+	}
+	if (now - readyAt < 3000) return;
+	slowWindows = fps < SLOW_FPS ? slowWindows + 1 : 0;
+	if (slowWindows < 4) return;
+	slowNoticed = true;
+	title.showNotice(
+		`Running at ${Math.round(fps)} fps. Your browser may be drawing without the GPU: turn on hardware acceleration (Settings → System), then restart the browser.`,
+	);
+	console.warn(
+		`slipstream: slow rendering (${Math.round(fps)} fps), likely no hardware acceleration`,
+	);
 }
 requestAnimationFrame(frame);
 audio.setEngineMix(0.35);

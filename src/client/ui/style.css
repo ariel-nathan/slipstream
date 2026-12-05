@@ -1564,3 +1564,19 @@ html.calm .tip {
 		transition: opacity 0.3s ease;
 	}
 }
+
+/* Title: quiet note under the buttons (e.g. slow rendering). */
+.title-notice {
+	display: none;
+	max-width: 46ch;
+	margin-top: 14px;
+	padding: 10px 14px;
+	border-radius: 14px;
+	font-size: 13px;
+	line-height: 1.45;
+	color: var(--dim);
+}
+.title-notice.on {
+	display: block;
+	animation: rise 0.6s var(--ease) both;
+}

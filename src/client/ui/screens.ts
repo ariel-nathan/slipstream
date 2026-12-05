@@ -62,6 +62,7 @@ export class TitleScreen extends Screen {
 	private trackName = h("div", "track-name", "…");
 	private seed = h("span", "track-seed", "");
 	private hint = h("div", "hint");
+	private notice = h("div", { class: "title-notice glass", role: "status" });
 
 	constructor() {
 		super("title", "title");
@@ -88,6 +89,7 @@ export class TitleScreen extends Screen {
 					this.newTrack,
 					this.settings,
 				),
+				this.notice,
 			),
 			this.hint,
 		);
@@ -117,6 +119,12 @@ export class TitleScreen extends Screen {
 			],
 			{ duration: 380, easing: "cubic-bezier(.2,.8,.2,1)" },
 		);
+	}
+
+	/** A quiet one-line note under the buttons (e.g. why the game is slow). */
+	showNotice(text: string): void {
+		this.notice.textContent = text;
+		this.notice.classList.add("on");
 	}
 
 	setReady(ready: boolean): void {
