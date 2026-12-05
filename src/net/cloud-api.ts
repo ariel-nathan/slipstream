@@ -1,10 +1,16 @@
 /**
  * JSON shapes of the cloud API (cloud/, a Cloudflare Worker): accounts,
  * profiles, quick play, the public room browser and the ranked queue.
- * Types only, shared by the worker and the page.
+ * Shared by the worker and the page (types, and a constant or two).
  */
 
 export type RoomKind = "private" | "casual" | "ranked";
+
+/**
+ * Ranked rooms get codes of this length (private and casual ones are
+ * shorter), so a ranked code is recognisable after its room has closed.
+ */
+export const RANKED_CODE_LENGTH = 8;
 
 export interface MatchSummary {
 	id: string;
@@ -83,7 +89,12 @@ export type QueueMessage =
 			min: number;
 	  }
 	| { type: "matched"; code: string; ticket: string }
-	| { type: "error"; message: string };
+	| {
+			type: "error";
+			message: string;
+			/** The ranked room the account is still in (it may rejoin it). */
+			room?: string;
+	  };
 
 /** Options for navigator.credentials, plus a signed challenge to send back. */
 export interface PasskeyOptions<T> {

@@ -17,7 +17,11 @@
  *   write one rating.
  */
 import { DurableObject } from "cloudflare:workers";
-import type { PublicRoom, QueueMessage } from "../../src/net/cloud-api.ts";
+import {
+	type PublicRoom,
+	type QueueMessage,
+	RANKED_CODE_LENGTH,
+} from "../../src/net/cloud-api.ts";
 import { MAX_KARTS } from "../../src/sim/index.ts";
 import { accountRating } from "./db.ts";
 import {
@@ -58,6 +62,19 @@ interface Queued extends Searcher {
 interface QueueEntry {
 	ws: WebSocket;
 	q: Queued;
+}
+
+/** End a search: the account is still in a ranked match. */
+function refuseInMatch(ws: WebSocket, room: string | null): void {
+	const msg: QueueMessage = {
+		type: "error",
+		message: "You're still in a ranked race. Finish it first.",
+		...(room ? { room } : {}),
+	};
+	try {
+		ws.send(JSON.stringify(msg));
+		ws.close(4001, "in a match");
+	} catch {}
 }
 
 export class MatchmakerDO extends DurableObject<Env> {
@@ -263,18 +280,19 @@ export class MatchmakerDO extends DurableObject<Env> {
 		if (t?.r !== "ranked") return error(401, "bad ticket");
 		const pair = new WebSocketPair();
 		const [client, server] = [pair[0], pair[1]];
-		if (this.activeMatch(t.a)) {
-			// Told over the socket, so the page can show why.
+		const inMatch = (room: string) => {
+			// Told over the socket, so the page can show why (and offer to rejoin).
 			server.accept();
-			const msg: QueueMessage = {
-				type: "error",
-				message: "You're still in a ranked race. Finish it first.",
-			};
-			server.send(JSON.stringify(msg));
-			server.close(4001, "in a match");
+			refuseInMatch(server, room);
 			return new Response(null, { status: 101, webSocket: client });
-		}
+		};
+		const active = this.activeMatch(t.a);
+		if (active) return inMatch(active);
 		const rating = (await accountRating(this.env, t.a)) ?? defaultRating();
+		// Again after the await: another tab's search may have been matched
+		// meanwhile (from here to acceptWebSocket nothing awaits).
+		const matched = this.activeMatch(t.a);
+		if (matched) return inMatch(matched);
 		// One search per account: a second tab replaces the first.
 		for (const ws of this.ctx.getWebSockets(t.a)) ws.close(4000, "replaced");
 		this.ctx.acceptWebSocket(server, [t.a]);
@@ -339,7 +357,14 @@ export class MatchmakerDO extends DurableObject<Env> {
 			distinctIp: envFlag(this.env.RANKED_STRICT),
 		};
 		for (;;) {
-			const queue = this.queue();
+			// A search whose account got into a match meanwhile (from another
+			// tab, while an earlier match was being made) is over.
+			const queue = this.queue().filter((e) => {
+				const room = this.activeMatch(e.q.id);
+				if (!room) return true;
+				refuseInMatch(e.ws, room);
+				return false;
+			});
 			const picked = pickGroup(
 				queue.map((e) => e.q),
 				Date.now(),
@@ -355,7 +380,7 @@ export class MatchmakerDO extends DurableObject<Env> {
 	}
 
 	private async startMatch(group: QueueEntry[]): Promise<void> {
-		const code = randomCode(8);
+		const code = randomCode(RANKED_CODE_LENGTH);
 		const players = group.map((e) => ({ id: e.q.id, name: e.q.name }));
 		const init: RoomInit = {
 			kind: "ranked",

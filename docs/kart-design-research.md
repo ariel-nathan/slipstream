@@ -157,3 +157,11 @@ What we built from them (our own designs, all in the same single draw call):
 - J. Mitchell, M. Francke, D. Eng, "Illustrative Rendering in Team Fortress
   2", NPAR 2007:
   https://www.cs.princeton.edu/courses/archive/fall10/cos426/papers/mitchell07.pdf
+- **Night lamps.** Each body has its own head and tail lamp anchors next to
+  its exhaust and flame anchors (`BODY_FX`), so the night lights from
+  `kartlights.ts` sit on the shapes: classic on the side-pod fronts and
+  bumper ends, bubble on the front bumper and over its modelled tail
+  lights, wedge in the nose slits and on the diffuser ends, buggy on the
+  roll-hoop light bar and bumper ends. The lamps follow the drawn body
+  (drift, spin, knock, lean, bob). The tail streaks keep to the travel
+  heading. See `after-race-night.jpg` and `after-night-front.jpg`.

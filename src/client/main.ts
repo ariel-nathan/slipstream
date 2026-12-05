@@ -8,10 +8,13 @@ import {
 	Button,
 	botInput,
 	COUNTDOWN_TICKS,
+	classTuning,
+	duskLevel,
 	emptyKartView,
 	generateTrack,
 	type Input,
 	interpolateKart,
+	isNight,
 	type KartState,
 	type KartView,
 	START_GOOD_BOOST_TICKS,
@@ -20,8 +23,8 @@ import {
 	VMAX,
 	type World,
 } from "../sim/index.ts";
-import { GameAudio } from "./audio/index.ts";
-import { cloud } from "./cloud/api.ts";
+import { GameAudio, type MusicCue, type MusicState } from "./audio/index.ts";
+import { CloudError, cloud } from "./cloud/api.ts";
 import type { CloudUi } from "./cloud/ui.ts";
 import { dailyLabel, dailySeed } from "./daily.ts";
 import { GhostRacer } from "./ghost/index.ts";
@@ -175,9 +178,12 @@ const rumble = new Rumble(
 rumble.enabled = settings.vibration;
 const audio = new GameAudio();
 audio.setVolume(settings.volume, settings.muted);
+audio.setMusicVolume(settings.musicVolume);
 audio.calm = settings.calm;
 const hud = new Hud(ui);
 hud.calm = settings.calm;
+hud.rules.calm = settings.calm;
+hud.rules.onSurge = (held) => controls.setSurge(held);
 const tips = new Tips(settings.tips);
 hud.el.append(tips.el);
 const ghost = new GhostRacer();
@@ -305,6 +311,7 @@ try {
 		karts: KARTS,
 		name: settings.name,
 		items: settings.items,
+		rules: settings.rules,
 		looks: playerLooks,
 	});
 	renderer = await createRenderer(canvas, session.track, {
@@ -485,7 +492,7 @@ function startRace(newSeed?: number) {
 		return;
 	}
 	if (newSeed !== undefined) setSeed(newSeed);
-	session.restart(seed, settings.items);
+	session.restart(seed, settings.items, settings.rules);
 	markRestart();
 	enterRace();
 }
@@ -504,6 +511,7 @@ function enterRace() {
 	startJudged = false;
 	controls.reset();
 	hud.clearTransient();
+	hud.rules.reset();
 	results.resetRows();
 	finishAt = 0;
 	wrongWayTime = 0;
@@ -529,7 +537,7 @@ function goTitle(newSeed?: number) {
 	}
 	if (newSeed !== undefined) setSeed(newSeed);
 	dropReplay();
-	session.restart(seed, settings.items);
+	session.restart(seed, settings.items, settings.rules);
 	syncTrack();
 	tracker.reset();
 	tips.reset();
@@ -537,6 +545,7 @@ function goTitle(newSeed?: number) {
 	itemFx.reset();
 	markRestart();
 	hud.clearTransient();
+	hud.rules.reset();
 	setPaused(false);
 	overlay = null;
 	mode = "title";
@@ -682,10 +691,14 @@ function closeOnline() {
 	title.online.focus();
 }
 
-/** The name to race under online; a blank or default name gets a real one. */
+/**
+ * The name to race under online; a blank or default name gets the account's
+ * (cloud mode), else a generated one.
+ */
 function onlineName(): string {
 	let name = onlineScreen.driverName;
-	if (!name || name === "You") name = driverName(randomSeed(), 0).slice(0, 16);
+	if (!name || name === "You")
+		name = cloudApi?.profile?.name || driverName(randomSeed(), 0).slice(0, 16);
 	if (name !== settings.name) {
 		settings.name = name;
 		saveSettings(settings);
@@ -712,11 +725,18 @@ async function goOnline(
 	} catch (e) {
 		console.warn(`slipstream: ${roomErrorText(e)}`);
 		if (attempt !== joinAttempt) return; // backed out meanwhile
-		// A wrong code needs editing, not retrying.
+		// A wrong code needs editing, not retrying; a closed ranked race is
+		// gone for good (and its link with it); a rate limit needs a pause.
 		const typo = e instanceof RoomError && e.kind === "missing";
+		const ended = e instanceof RoomError && e.kind === "ended";
+		const limited = e instanceof CloudError && e.status === 429;
+		if (ended) {
+			onlineScreen.setCode("");
+			writeSeed(seed);
+		}
 		onlineScreen.setError(
 			roomErrorText(e),
-			typo ? null : () => void goOnline(busy, join),
+			typo || ended || limited ? null : () => void goOnline(busy, join),
 		);
 		if (typo) onlineScreen.code.select();
 	} finally {
@@ -744,7 +764,11 @@ if (cloudApi) {
 		join: goOnline,
 		opts,
 		openOnline,
-		driverName: onlineName,
+		// The saved name (the panel's field is still empty at this point).
+		driverName() {
+			onlineScreen.setName(settings.name);
+			return onlineName();
+		},
 		adoptName(name) {
 			if (name === settings.name) return;
 			settings.name = name;
@@ -776,6 +800,8 @@ function swapSession(next: Session) {
 }
 
 function enterRoom({ code, session: s }: Joined) {
+	// A ranked search still running would find a match nobody takes.
+	cloudUi?.reset();
 	swapSession(s);
 	room = code;
 	net = s;
@@ -797,6 +823,7 @@ function enterLobby() {
 	tracker.reset();
 	itemFx.reset();
 	hud.clearTransient();
+	hud.rules.reset();
 	setPaused(false);
 	overlay = null;
 	mode = "lobby";
@@ -842,22 +869,40 @@ lobbyScreen.onStart = () => net?.startNow();
 lobbyScreen.leave.addEventListener("click", () => void leaveRoom());
 lobbyScreen.replay.addEventListener("click", () => enterReplay());
 
+/** A leaveRoom() in progress (callers share it). */
+let leaving: Promise<void> | null = null;
+
 /** Back to solo: a fresh local session, then the title's attract race. */
-async function leaveRoom() {
-	if (!room) return;
-	room = null;
-	net = null;
-	roomMenus.set(null);
-	toasts.reset();
-	const { createLocalSession } = await import("../net/session.ts");
-	swapSession(
-		await createLocalSession({
+function leaveRoom(): Promise<void> {
+	if (!room) return Promise.resolve();
+	leaving ??= swapToSolo().finally(() => {
+		leaving = null;
+	});
+	return leaving;
+}
+
+async function swapToSolo() {
+	let solo: Session | null = null;
+	try {
+		const { createLocalSession } = await import("../net/session.ts");
+		solo = await createLocalSession({
 			seed,
 			karts: KARTS,
 			name: settings.name,
 			looks: playerLooks,
-		}),
-	);
+		});
+	} catch (e) {
+		console.warn("slipstream: couldn't start the solo race", e);
+	}
+	// Out of the room either way: without a solo race the title shows over
+	// the (closed) room session until the next one replaces it.
+	const old = net;
+	room = null;
+	net = null;
+	roomMenus.set(null);
+	toasts.reset();
+	if (solo) swapSession(solo);
+	else old?.close();
 	writeSeed(seed);
 	lostScreen.hide();
 	goTitle();
@@ -883,10 +928,10 @@ function showLost() {
 
 /** Per frame while in a room: dropped connection, the room's next race, UI. */
 function watchRoom(now: number) {
-	if (!room || !net) return;
+	if (!room || !net || leaving) return;
 	if (!net.connected) {
 		// A ranked room closes itself after its race: show the new rating.
-		if (cloudUi?.rankedOver(room, net)) {
+		if (cloudUi?.rankedOver(net)) {
 			void leaveRoom().then(() => cloudUi?.afterRanked());
 			return;
 		}
@@ -1130,6 +1175,7 @@ settingsScreen.onChange = (s, key) => {
 		case "calm":
 			renderer.setOptions({ calm: s.calm });
 			hud.calm = s.calm;
+			hud.rules.calm = s.calm;
 			audio.calm = s.calm;
 			root.classList.toggle("calm", s.calm);
 			break;
@@ -1139,6 +1185,9 @@ settingsScreen.onChange = (s, key) => {
 		case "volume":
 		case "muted":
 			audio.setVolume(s.volume, s.muted);
+			break;
+		case "musicVolume":
+			audio.setMusicVolume(s.musicVolume);
 			break;
 		case "name":
 			refreshNames();
@@ -1173,15 +1222,17 @@ controls.onDeviceChange = () => {
 
 /**
  * Esc / B / Start outside a race: close the open menu, take back a Ready in
- * the lobby, or leave the results / a lost room for the title (in a room
- * that means leaving it, like the "Leave room" button). False: nothing to do.
+ * the lobby, or leave the results (not on Start) / a lost room for the title
+ * (in a room that means leaving it, like the "Leave room" button). False:
+ * nothing to do.
  */
 function menuBack(): boolean {
 	if (overlay === "settings") closeSettings();
 	else if (overlay === "garage") closeGarage();
 	else if (overlay === "pause") resume();
-	else if (overlay === "online") closeOnline();
-	else if (overlay === "lost") void leaveRoom();
+	else if (overlay === "online") {
+		if (!cloudUi?.back()) closeOnline();
+	} else if (overlay === "lost") void leaveRoom();
 	else if (overlay) return false;
 	else if (mode === "lobby") return lobbyScreen.unready();
 	else if (mode === "results") goTitle();
@@ -1189,7 +1240,7 @@ function menuBack(): boolean {
 	return true;
 }
 
-controls.onAction = (a: MenuAction, device) => {
+controls.onAction = (a: MenuAction, device, key) => {
 	if (device !== "keyboard") audio.unlock();
 	if (mode === "replay" && !overlay) {
 		replayAction(a, device);
@@ -1205,7 +1256,9 @@ controls.onAction = (a: MenuAction, device) => {
 		return;
 	if (a === "pause") {
 		if (mode === "race" && !overlay) openPause();
-		else menuBack();
+		// Start / P mashed at the finish (the results replace the pause menu)
+		// must not leave the results: only Esc / B / Backspace do.
+		else if (mode !== "results" || overlay || key === "Escape") menuBack();
 		return;
 	}
 	const screen = activeScreen();
@@ -1302,6 +1355,38 @@ function sharpAhead(t: Track, s: number): boolean {
 		if (Math.abs(c) > SHARP_CURVATURE) return true;
 	}
 	return false;
+}
+
+// ---- Music: what the soundtrack should play for the screen and race state --
+
+function musicFor(
+	w: World,
+	local: number,
+	view: KartView | undefined,
+): MusicState {
+	const me = w.karts[local];
+	const racing = mode === "race" && w.phase === "racing";
+	// Finished: the finish sting (audio.finish) hands over to the results loop.
+	const done = (me?.finishTick ?? -1) >= 0;
+	let cue: MusicCue = "none";
+	if (mode === "title") cue = "title";
+	else if (mode === "lobby") cue = "lobby";
+	else if (mode === "results") cue = "results";
+	else if (mode === "replay") cue = "race";
+	else if (mode === "race")
+		cue = done || w.phase === "finished" ? "results" : racing ? "race" : "none";
+	const inRace = racing && !done && !!me;
+	const env = (mode === "replay" && replay ? replay.track : track).theme.env;
+	const menu = overlay === "pause" || overlay === "lost";
+	return {
+		cue,
+		env,
+		final: inRace && (me?.lap ?? 0) >= w.laps - 1,
+		boost: inRace && view?.boosting === true,
+		front: inRace && me?.place === 1 && w.karts.length > 1,
+		level: menu ? 0.6 : mode === "replay" ? 0.75 : 1,
+		muffle: menu || (overlay === "settings" && mode === "race"),
+	};
 }
 
 // ---- Impact frames + hitstop (render/audio only; the sim never pauses) -----
@@ -1505,6 +1590,10 @@ function frame(now: number) {
 	)
 		staleUntil = 0;
 	const fresh = staleUntil === 0;
+	// Solo: the worker's restart reports the new race id only after
+	// enterRace() ran, so the race on screen is known once frames are fresh
+	// (its results and Watch replay ask for it). Online, watchRoom decides.
+	if (fresh && !room && mode === "race") shownRace = raceOf();
 	// Spectators get no lap/finish callouts for the kart they watch.
 	if (fresh) tracker.observe(curr, local, mode === "race" && !spectating);
 	let startResult: StartResult | null = null;
@@ -1571,12 +1660,24 @@ function frame(now: number) {
 				innerHeight,
 			),
 		});
-	} else
+	} else {
+		// Rules visuals and the night look follow the world on screen; the
+		// headlights rule hides items outside the watched kart's beam.
+		const rw = rf ? rf.curr : curr;
+		const rt = rf && replay ? replay.track : track;
 		renderer.render({
 			karts: shown,
 			focus,
 			dt,
 			ghost: ghostView,
+			rules: {
+				world: rw,
+				night: duskLevel(rw, rt),
+				focus:
+					(mode === "race" || mode === "replay") && focus >= 0
+						? (rw.karts[focus] ?? null)
+						: null,
+			},
 			items: rf
 				? { prev: rf.prev, curr: rf.curr, alpha: rf.alpha }
 				: { prev, curr, alpha },
@@ -1584,6 +1685,7 @@ function frame(now: number) {
 			looks: shownLooks,
 			cheer: cheers,
 		});
+	}
 
 	// Attract mode loops forever.
 	if (mode === "title") {
@@ -1594,7 +1696,7 @@ function frame(now: number) {
 		if ((curr.phase === "finished" || t > ATTRACT_MAX_S) && again) {
 			attractRestartRace = raceOf();
 			attractRestartAt = now;
-			session.restart(seed, settings.items);
+			session.restart(seed, settings.items, settings.rules);
 			tracker.reset();
 		}
 	}
@@ -1622,9 +1724,25 @@ function frame(now: number) {
 			boosting: mv.boosting,
 			wrongWay: wrongWayTime > 0.7,
 		});
+		hud.rules.update({
+			rules: curr.rules,
+			night: isNight(curr, track),
+			sparks: me.sparks,
+			draft: me.draft,
+			glow: me.glow,
+			bumpCool: me.bumpCool,
+			boost: me.boost,
+			surge: me.surge,
+			surgeHold: me.surgeHold,
+			device: controls.device,
+		});
 		// Input feel: smooth keys' speed limit, mouse recentre on respawn.
 		const vf = me.vx * Math.sin(me.yaw) + me.vz * Math.cos(me.yaw);
-		controls.setKartState(vf / VMAX, me.drift !== 0, me.grace > lastGrace);
+		controls.setKartState(
+			vf / (VMAX * classTuning(curr.rules.speedClass).speed),
+			me.drift !== 0,
+			me.grace > lastGrace,
+		);
 		lastGrace = me.grace;
 		steerBar.update(
 			settings.mouseSteer &&
@@ -1639,6 +1757,7 @@ function frame(now: number) {
 			enabled: curr.items && !spectating,
 			item: me.item,
 			roll: me.itemRoll,
+			level: curr.rules.power ? me.itemLevel : 0,
 			device: controls.device,
 		});
 		hud.minimap.draw(views, local);
@@ -1716,6 +1835,7 @@ function frame(now: number) {
 	}
 
 	// Audio
+	audio.setMusic(musicFor(curr, local, mv));
 	const fv = focus >= 0 ? (shown[focus] ?? null) : null;
 	audio.update({
 		listener: fv,

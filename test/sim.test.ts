@@ -241,4 +241,7 @@ test("laps settings clamp to 1..MAX_LAPS and a truncated snapshot is rejected", 
 	expect(createWorld(track, 2, { laps: 99 }).laps).toBe(9);
 	const bytes = encodeWorld(createWorld(track, 4));
 	expect(() => decodeWorld(bytes.subarray(0, bytes.length - 3))).toThrow();
+	const noLaps = bytes.slice();
+	noLaps[2] = 0;
+	expect(() => decodeWorld(noLaps)).toThrow();
 });

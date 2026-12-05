@@ -22,7 +22,7 @@ import {
 	type RaceResult,
 	Room,
 } from "../src/server/room.ts";
-import { LAPS, TICK_RATE } from "../src/sim/index.ts";
+import { cleanRules, LAPS, TICK_RATE } from "../src/sim/index.ts";
 
 const TICK_MS = 1000 / TICK_RATE;
 
@@ -141,7 +141,7 @@ test("everyone ready counts down, races, and the room returns to the lobby with 
 		settings: { seed: 7, laps: 1, items: true, bots: 2 },
 	});
 	run(1);
-	expect(b.lobby().settings).toEqual({
+	expect(b.lobby().settings).toMatchObject({
 		seed: 7,
 		laps: 1,
 		items: true,
@@ -255,8 +255,17 @@ test("ranked: nobody starts a match alone, and a race everyone leaves is still r
 	expect([a.kart(), b.kart()]).toEqual([0, 1]);
 
 	run(5 * TICK_RATE);
-	a.leave();
 	b.leave();
+	// The last racer's blip isn't the end: the bots drive a while, so A can
+	// take their kart back.
+	a.leave();
+	run(TICK_RATE);
+	const back = connect(room, "A", { identity: { id: "a" } });
+	expect(back.kart()).toBe(0);
+	expect(results.length).toBe(0);
+	// Gone for good: the race is called after the grace.
+	back.leave();
+	run(15 * TICK_RATE);
 	expect(results.length).toBe(1);
 	expect(results[0]?.karts.map((k) => [k.id, k.left])).toEqual([
 		["a", true],
@@ -305,6 +314,7 @@ test("a closed room turns away connections that hadn't joined, and other protoco
 		spectators: [],
 		laps: 1,
 		looks: [],
+		rules: cleanRules(null),
 	};
 	const welcome = { type: Msg.Welcome, playerId: 1, time: 0, serverTick: 0 };
 	toClient(
@@ -313,6 +323,24 @@ test("a closed room turns away connections that hadn't joined, and other protoco
 	);
 	await expect(client.ready).rejects.toThrow("version");
 	expect(client.connected).toBe(false);
+});
+
+test("a connection handed over before the host's first advance isn't timed out on a late clock", () => {
+	// startInline: join, then advance(performance.now()) on a page open a while.
+	const room = new Room({ seed: 1, restart: "anyone" });
+	const a = connect(room, "Ada", { early: [] });
+	const late = 600_000;
+	room.advance(late);
+	expect(a.closed).toBe(false);
+	a.send({ type: Msg.Join, name: "Ada", time: 0 });
+	expect(a.got.some((m) => m.type === Msg.Welcome)).toBe(true);
+	// One that never sends Join still goes, counted from when it was seen.
+	const idle = connect(room, "Idle", { early: [] });
+	room.advance(late + 1000);
+	room.advance(late + 9000);
+	expect(idle.closed).toBe(false);
+	room.advance(late + 11_001);
+	expect(idle.closed).toBe(true);
 });
 
 test("floods of settings, ready toggles and replay requests cost the room a bounded amount", () => {
@@ -356,9 +384,19 @@ test("names and settings from the wire are made safe", () => {
 	expect(cleanName(`a${"😀".repeat(20)}`)).toBe(`a${"😀".repeat(15)}`);
 	expect(cleanName("‮Ada​")).toBe("Ada");
 	expect(cleanName("​⁦ ‍")).toBe("Player");
+	expect(cleanName("   ")).toBe("Player");
+	// Emoji ZWJ sequences stay whole and count as one character each.
+	const cp = String.fromCodePoint;
+	const coder = cp(0x1f469, 0x200d, 0x1f4bb); // woman technologist
+	const rainbow = cp(0x1f3f3, 0xfe0f, 0x200d, 0x1f308); // rainbow flag
+	expect(cleanName(`Ada ${coder}${rainbow}`)).toBe(`Ada ${coder}${rainbow}`);
+	expect(cleanName(coder.repeat(20))).toBe(coder.repeat(16));
+	// A joiner anywhere else is still dropped.
+	expect(cleanName(`A${cp(0x200d)}da`)).toBe("Ada");
+	expect(cleanName(cp(0x1f469, 0x202e, 0x200d, 0x1f4bb))).toBe(coder);
 	expect(
 		cleanSettings({ seed: 1, laps: 0.5, items: true, bots: NaN }, "private"),
-	).toEqual({ seed: 1, laps: 1, items: true, bots: 0 });
+	).toMatchObject({ seed: 1, laps: 1, items: true, bots: 0 });
 	expect(
 		cleanSettings({ seed: 1, laps: NaN, items: true, bots: 99 }, "private"),
 	).toMatchObject({ laps: LAPS, bots: 11 });
@@ -440,4 +478,70 @@ test("a racer who drops out mid-race gets their kart back on rejoining", () => {
 		["a", false],
 		["b", true],
 	]);
+});
+
+test("a newcomer in the race countdown doesn't take a leaver's seat, and End race reports the result", () => {
+	const results: RaceResult[] = [];
+	// karts 1: no bots, so the grid is exactly A and B.
+	const room = new Room({
+		seed: 6,
+		karts: 1,
+		lobby: true,
+		onResult: (r) => results.push(r),
+	});
+	const run = clock(room);
+	const a = connect(room, "A", { identity: { id: "a" } });
+	const b = connect(room, "B", { identity: { id: "b" } });
+	a.send({ type: Msg.Ready, ready: true, watch: false });
+	b.send({ type: Msg.Ready, ready: true, watch: false });
+	run(LOBBY_COUNTDOWN_TICKS + 2);
+	expect(room.state.phase).toBe("countdown");
+	b.leave();
+	const c = connect(room, "C", { identity: { id: "c" } });
+	expect(c.kart()).toBe(-1);
+	// A, the only one racing, ends it: the race still counts.
+	a.send({ type: Msg.Restart, seed: null });
+	expect(room.lobby.phase).toBe("lobby");
+	expect(results.map((r) => r.karts.map((k) => [k.id, k.left]))).toEqual([
+		[
+			["a", false],
+			["b", true],
+		],
+	]);
+});
+
+test("casual: an idle member can't hold the race; the ready ones start and the idle one watches", () => {
+	const room = new Room({ seed: 4, karts: 3, lobby: true, kind: "casual" });
+	const run = clock(room);
+	const a = connect(room, "A");
+	const b = connect(room, "B");
+	const idle = connect(room, "Idle");
+	a.send({ type: Msg.Ready, ready: true, watch: false });
+	b.send({ type: Msg.Ready, ready: true, watch: false });
+	const deadline = room.lobby.countdown;
+	expect(deadline).toBeGreaterThan(LOBBY_COUNTDOWN_TICKS);
+	// Newcomers coming and going don't push the deadline back.
+	run(deadline - 10);
+	connect(room, "X").leave();
+	expect(room.lobby.phase).toBe("lobby");
+	run(20);
+	expect(a.lobby().phase).toBe("race");
+	expect([a.kart(), b.kart(), idle.kart()]).toEqual([0, 1, -1]);
+});
+
+test("a join/leave loop doesn't freeze the lobby countdown", () => {
+	const room = new Room({ seed: 4, karts: 2, lobby: true });
+	const run = clock(room);
+	const a = connect(room, "A");
+	const b = connect(room, "B");
+	a.send({ type: Msg.Ready, ready: true, watch: false });
+	b.send({ type: Msg.Ready, ready: true, watch: false });
+	// Each newcomer holds the count for a tick; it still runs out.
+	for (let i = 0; i < 600 && room.lobby.phase === "lobby"; i++) {
+		const x = connect(room, "X");
+		run(1);
+		x.leave();
+		run(1);
+	}
+	expect(room.lobby.phase).toBe("race");
 });

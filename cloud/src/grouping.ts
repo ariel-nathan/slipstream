@@ -1,7 +1,31 @@
 /**
  * Pure matchmaking rules (no Workers APIs, so tests can import them): who
- * forms a ranked match, and which addresses count as "the same place".
+ * forms a ranked match, which addresses count as "the same place", and
+ * which casual races count for wins.
  */
+import type { RaceResult } from "../../src/server/room.ts";
+
+/** Laps a human must cover (or finish) to count as having raced. */
+const RACED_LAPS = 0.5;
+
+/**
+ * Casual / private: a race counts for wins and podiums only when at least
+ * two distinct signed-in accounts actually raced it (stayed, and finished or
+ * covered RACED_LAPS). An anonymous socket, a second connection of the same
+ * account, or an idle tab on the grid makes nobody a winner.
+ */
+export function isContested(result: RaceResult): boolean {
+	const raced = new Set<string>();
+	for (const k of result.karts)
+		if (
+			k.human &&
+			k.id !== null &&
+			!k.left &&
+			(k.finishTick >= 0 || k.laps >= RACED_LAPS)
+		)
+			raced.add(k.id);
+	return raced.size >= 2;
+}
 
 export interface Searcher {
 	id: string;

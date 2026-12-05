@@ -15,7 +15,9 @@
  * are never sent to another. The secret signs this device in again and is
  * single-use: each sign-in with it returns its replacement (and signs out
  * every other session). `?account=2` uses a second slot, so two tabs can be
- * two players while testing.
+ * two players while testing. A device signed in with a passkey only has no
+ * secret: when its session ends it is signed out (Cloud.signedOut) until the
+ * passkey signs it in again, rather than silently becoming a new guest.
  */
 import type {
 	GuestResponse,
@@ -77,11 +79,18 @@ const REFRESH_MS = 7 * 24 * 3600 * 1000;
 
 /** CloudError.status of a search the player cancelled. */
 export const CANCELLED = -1;
+/**
+ * CloudError.status when this device's account can't sign in by itself any
+ * more (passkey-only, its session ended): see Cloud.signedOut.
+ */
+export const SIGNED_OUT = -2;
 
 export class CloudError extends Error {
 	constructor(
 		readonly status: number,
 		message: string,
+		/** Ranked search: the ranked room the account is still in. */
+		readonly room?: string,
 	) {
 		super(message);
 	}
@@ -99,6 +108,13 @@ function tokenExpiry(token: string | undefined): number {
 
 export class Cloud {
 	profile: Profile | null = null;
+	/**
+	 * The device's account is kept but signed out: it has no device secret
+	 * (signed in with a passkey only) and its session expired or was revoked.
+	 * Only a passkey sign-in (or newGuest()) gets it going again; ensure()
+	 * fails with SIGNED_OUT meanwhile instead of making a new guest.
+	 */
+	signedOut = false;
 	private stored: Stored | null;
 	private readonly key: string;
 	private ensuring: Promise<Profile> | null = null;
@@ -132,6 +148,19 @@ export class Cloud {
 		return () => this.listeners.delete(fn);
 	}
 
+	/**
+	 * Give up on a signed-out account (see signedOut) and play as a new guest.
+	 * The old account stays reachable with its passkey.
+	 */
+	newGuest(name = ""): Promise<Profile> {
+		this.stored = null;
+		try {
+			localStorage.removeItem(this.key);
+		} catch {}
+		this.signedOut = false;
+		return this.ensure(name);
+	}
+
 	/** Signed in (creating a guest account the first time). */
 	ensure(name = ""): Promise<Profile> {
 		this.ensuring ??= this.exclusive(() => this.signIn(name)).finally(() => {
@@ -149,9 +178,12 @@ export class Cloud {
 		return locks ? locks.request(this.key, fn) : fn();
 	}
 
-	async refreshProfile(): Promise<Profile> {
-		await this.ensure();
-		return this.setProfile(await this.call<Profile>("GET", "/api/me"));
+	/**
+	 * The profile, fresh from the cloud. Signing in always fetches it (every
+	 * path answers with it), so that is all this takes: no second GET.
+	 */
+	refreshProfile(): Promise<Profile> {
+		return this.ensure();
 	}
 
 	async rename(name: string): Promise<Profile> {
@@ -220,7 +252,8 @@ export class Cloud {
 			if (m.type === "queue") onUpdate(m.size, m.min);
 			else if (m.type === "matched")
 				settle?.(null, { code: m.code, ticket: m.ticket });
-			else if (m.type === "error") settle?.(new CloudError(500, m.message));
+			else if (m.type === "error")
+				settle?.(new CloudError(500, m.message, m.room));
 		});
 		// Keep-alive: the queue drops searches that stop pinging.
 		const ping = setInterval(() => {
@@ -332,17 +365,52 @@ export class Cloud {
 				secret = now.secret;
 			}
 		}
+		// A tab without Web Locks may have signed in (or made the guest) since.
+		const adopted = await this.adoptStored(st);
+		if (adopted) return adopted;
+		// Passkey-only: no secret to sign in with, but the account is still
+		// this device's. Keep it and ask for the passkey; a new guest here
+		// would silently replace it.
+		if (st && !st.secret) {
+			this.signedOut = true;
+			throw new CloudError(
+				SIGNED_OUT,
+				"Signed out. Sign in with your passkey (Profile).",
+			);
+		}
 		const g = await this.call<GuestResponse>(
 			"POST",
 			"/api/guest",
 			{ name },
 			false,
 		);
+		// Another tab made one meanwhile: stay on that one (ours goes unused).
+		const raced = await this.adoptStored(st);
+		if (raced) return raced;
 		this.save({ id: g.id, secret: g.secret, token: g.token });
 		return this.setProfile(g.profile);
 	}
 
+	/**
+	 * Use what storage holds now if another tab put a live session there
+	 * since `was` was read; null if not (or it doesn't work).
+	 */
+	private async adoptStored(was: Stored | null): Promise<Profile | null> {
+		const now = this.load();
+		if (!now?.token || now.token === was?.token) return null;
+		if (tokenExpiry(now.token) <= Date.now()) return null;
+		this.stored = now;
+		try {
+			return this.setProfile(await this.call<Profile>("GET", "/api/me"));
+		} catch (e) {
+			if (!(e instanceof CloudError) || e.status !== 401) throw e;
+			this.stored = was;
+			return null;
+		}
+	}
+
 	private setProfile(p: Profile): Profile {
+		this.signedOut = false;
 		this.profile = p;
 		for (const fn of this.listeners) fn(p);
 		return p;

@@ -1,10 +1,16 @@
 /** Title, pause, settings, results and error screens. */
+import {
+	type RuleToggle,
+	SPEED_CLASS_NAMES,
+	TIME_NAMES,
+} from "../../sim/index.ts";
 import type { Action } from "../input/bindings.ts";
 import { actionGlyph, menuGlyph, steerGlyphs } from "../input/glyphs.ts";
 import type { Device } from "../input/index.ts";
 import { formatGap, formatTime, h, ordinal, Text } from "./dom.ts";
 import { kartColor } from "./minimap.ts";
 import { defaultFocus, usable } from "./nav.ts";
+import { RULE_INFO, SPEED_CLASS_NOTE, TIME_NOTE } from "./rulehud.ts";
 import { cleanName, type Settings } from "./settings.ts";
 
 export class Screen {
@@ -168,6 +174,7 @@ export class TitleScreen extends Screen {
 
 	setDevice(d: Device): void {
 		const sep = () => h("i", "sep", "·");
+		this.hint.classList.toggle("hint-touch", d === "touch");
 		if (d === "touch")
 			this.hint.replaceChildren(
 				"Drag to steer",
@@ -286,6 +293,35 @@ export class SettingsScreen extends Screen {
 				"Race your best lap on this track",
 			),
 		);
+		section("Race rules");
+		rows.append(
+			this.row(
+				"Speed class",
+				this.ruleSeg(
+					SPEED_CLASS_NAMES.map((n, i) => [i, n]),
+					() => this.s.rules.speedClass,
+					(v) => {
+						this.s.rules.speedClass = v;
+					},
+				),
+				SPEED_CLASS_NOTE,
+			),
+			this.row(
+				"Time of day",
+				this.ruleSeg(
+					TIME_NAMES.map((n, i) => [i, n]),
+					() => this.s.rules.time,
+					(v) => {
+						this.s.rules.time = v;
+					},
+				),
+				TIME_NOTE,
+			),
+			...RULE_INFO.map(([key, label, note]) =>
+				this.row(label, this.ruleToggle(key), note),
+			),
+			h("div", "row-note rules-foot", "Solo races. From the next race."),
+		);
 		section("Touch");
 		rows.append(
 			this.row(
@@ -322,7 +358,8 @@ export class SettingsScreen extends Screen {
 		rows.append(this.controlsSlot);
 		section("Sound");
 		rows.append(
-			this.row("Volume", this.slider()),
+			this.row("Volume", this.slider("volume", "Volume")),
+			this.row("Music", this.slider("musicVolume", "Music volume")),
 			this.row("Mute", this.toggle("muted")),
 		);
 		section("Profile");
@@ -406,6 +443,54 @@ export class SettingsScreen extends Screen {
 		return b;
 	}
 
+	/** A switch for one race-rule toggle (settings.rules). */
+	private ruleToggle(key: RuleToggle): HTMLElement {
+		const b = h("button", {
+			class: "switch",
+			type: "button",
+			role: "switch",
+			"aria-checked": String(this.s.rules[key]),
+		});
+		b.append(h("span", "knob"));
+		b.addEventListener("click", () => {
+			this.s.rules[key] = !this.s.rules[key];
+			b.setAttribute("aria-checked", String(this.s.rules[key]));
+			this.emit("rules");
+		});
+		this.syncs.push(() =>
+			b.setAttribute("aria-checked", String(this.s.rules[key])),
+		);
+		return b;
+	}
+
+	/** A choice group for a numeric race rule (speed class, time of day). */
+	private ruleSeg(
+		options: [number, string][],
+		get: () => number,
+		set: (v: number) => void,
+	): HTMLElement {
+		const g = h("div", { class: "seg", role: "radiogroup" });
+		const btns: HTMLButtonElement[] = [];
+		const sync = () => {
+			for (const [i, [value]] of options.entries())
+				btns[i]?.setAttribute("aria-checked", String(get() === value));
+		};
+		for (const [value, label] of options) {
+			const b = h("button", { type: "button", role: "radio" }, label);
+			b.addEventListener("click", () => {
+				if (get() === value) return;
+				set(value);
+				sync();
+				this.emit("rules");
+			});
+			btns.push(b);
+			g.append(b);
+		}
+		sync();
+		this.syncs.push(sync);
+		return g;
+	}
+
 	private segmented<
 		K extends "graphics" | "touchSteer" | "touchSize" | "touchOpacity",
 	>(key: K, options: [Settings[K], string][]): HTMLElement {
@@ -444,15 +529,15 @@ export class SettingsScreen extends Screen {
 
 	private syncs: (() => void)[] = [];
 
-	private slider(): HTMLElement {
-		const out = h("span", "slider-v", `${Math.round(this.s.volume * 100)}`);
+	private slider(key: "volume" | "musicVolume", label: string): HTMLElement {
+		const out = h("span", "slider-v", `${Math.round(this.s[key] * 100)}`);
 		const input = h("input", {
 			type: "range",
 			min: 0,
 			max: 100,
 			step: 1,
-			value: Math.round(this.s.volume * 100),
-			"aria-label": "Volume",
+			value: Math.round(this.s[key] * 100),
+			"aria-label": label,
 		});
 		const sync = () => {
 			input.style.setProperty("--v", `${input.value}%`);
@@ -460,9 +545,9 @@ export class SettingsScreen extends Screen {
 		};
 		sync();
 		input.addEventListener("input", () => {
-			this.s.volume = Number(input.value) / 100;
+			this.s[key] = Number(input.value) / 100;
 			sync();
-			this.emit("volume");
+			this.emit(key);
 		});
 		return h("div", "slider", input, out);
 	}

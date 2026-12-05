@@ -1,10 +1,12 @@
 /** Player settings, persisted in localStorage. */
+
+import { cleanName as cleanWireName } from "../../net/protocol.ts";
+import { cleanRules, type RaceRules } from "../../sim/index.ts";
 import {
 	type Bindings,
 	defaultBindings,
 	sanitizeBindings,
 } from "../input/bindings.ts";
-
 import type { QualitySetting } from "../quality.ts";
 
 export type TouchSteer = "follow" | "halves";
@@ -28,6 +30,8 @@ export interface Settings {
 	autoAccel: boolean;
 	/** 0..1 */
 	volume: number;
+	/** Music level 0..1, under the master volume (0 = no music at all). */
+	musicVolume: number;
 	muted: boolean;
 	name: string;
 	showFps: boolean;
@@ -40,6 +44,8 @@ export interface Settings {
 	touchLeft: boolean;
 	/** Item pods and items in races (off = pure racing). */
 	items: boolean;
+	/** Solo race rules: speed class, time of day, optional mechanics. */
+	rules: RaceRules;
 	/** First-race tips already shown (each is shown once ever). */
 	tips: string[];
 	/** Gamepad rumble (independent of calm mode: it isn't visual). */
@@ -68,6 +74,7 @@ function defaults(): Settings {
 		calm: matchMedia("(prefers-reduced-motion: reduce)").matches,
 		autoAccel: false,
 		volume: 0.7,
+		musicVolume: 0.6,
 		muted: false,
 		name: "You",
 		showFps: false,
@@ -76,6 +83,7 @@ function defaults(): Settings {
 		touchOpacity: 0.8,
 		touchLeft: false,
 		items: true,
+		rules: cleanRules(null),
 		tips: [],
 		vibration: true,
 		bindings: defaultBindings(),
@@ -103,6 +111,12 @@ export function loadSettings(): Settings {
 		if (typeof p.autoAccel === "boolean") s.autoAccel = p.autoAccel;
 		if (typeof p.volume === "number" && p.volume >= 0 && p.volume <= 1)
 			s.volume = p.volume;
+		if (
+			typeof p.musicVolume === "number" &&
+			p.musicVolume >= 0 &&
+			p.musicVolume <= 1
+		)
+			s.musicVolume = p.musicVolume;
 		if (typeof p.muted === "boolean") s.muted = p.muted;
 		if (typeof p.name === "string") s.name = cleanName(p.name);
 		if (typeof p.showFps === "boolean") s.showFps = p.showFps;
@@ -118,6 +132,7 @@ export function loadSettings(): Settings {
 			s.touchOpacity = p.touchOpacity;
 		if (typeof p.touchLeft === "boolean") s.touchLeft = p.touchLeft;
 		if (typeof p.items === "boolean") s.items = p.items;
+		if (p.rules && typeof p.rules === "object") s.rules = cleanRules(p.rules);
 		if (typeof p.ghost === "boolean") s.ghost = p.ghost;
 		if (Array.isArray(p.tips))
 			s.tips = p.tips.filter((t): t is string => typeof t === "string");
@@ -146,7 +161,7 @@ export function saveSettings(s: Settings): void {
 	}
 }
 
+/** The local driver name: the rooms' rules (net/protocol cleanName), "You" if blank. */
 export function cleanName(name: string): string {
-	const n = name.replace(/\s+/g, " ").trim().slice(0, 16);
-	return n || "You";
+	return name.trim() ? cleanWireName(name) : "You";
 }

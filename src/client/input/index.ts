@@ -112,8 +112,11 @@ export class Controls {
 	 * it doesn't jump the start and stall; an explicit Accel still counts.
 	 */
 	countdown = false;
-	/** Called for edge-triggered menu/UI actions. */
-	onAction: (a: MenuAction, device: Device) => void = () => {};
+	/**
+	 * Called for edge-triggered menu/UI actions (`key`: the keyboard key's
+	 * code, for keyboard actions).
+	 */
+	onAction: (a: MenuAction, device: Device, key?: string) => void = () => {};
 	onDeviceChange: (d: Device) => void = () => {};
 	readonly touch: TouchControls;
 	readonly mouse: MouseSteer;
@@ -129,6 +132,7 @@ export class Controls {
 	private touchSteer = 0;
 	private resetUntil = 0;
 	private itemUntil = 0;
+	private surgeHeld = false;
 	/** Pad buttons held this frame and the last (reused: no per-frame garbage). */
 	private held: boolean[] = [];
 	private prevPad: boolean[] = [];
@@ -181,7 +185,7 @@ export class Controls {
 					a === "left" ||
 					a === "right"
 				)
-					this.onAction(a, "keyboard");
+					this.onAction(a, "keyboard", e.code);
 			}
 			if (e.code === "Tab") this.setDevice("keyboard");
 		});
@@ -292,6 +296,7 @@ export class Controls {
 		this.touchSteer = 0;
 		this.resetUntil = 0;
 		this.itemUntil = 0;
+		this.surgeHeld = false;
 		this.speedFrac = 0;
 		this.drifting = false;
 		this.mouse.recentre();
@@ -300,6 +305,11 @@ export class Controls {
 	/** Use the held item (touch: a tap on the HUD item slot). */
 	pressItem() {
 		this.itemUntil = performance.now() + ITEM_HOLD_MS;
+	}
+
+	/** Surge held down (touch: the HUD surge meter is the button). */
+	setSurge(held: boolean) {
+		this.surgeHeld = held;
 	}
 
 	private setDevice(d: Device) {
@@ -373,6 +383,7 @@ export class Controls {
 		if (this.down(bound.key.drift)) buttons |= Button.Drift;
 		if (this.down(bound.key.item) || now < this.itemUntil)
 			buttons |= Button.Item;
+		if (this.down(bound.key.surge) || this.surgeHeld) buttons |= Button.Surge;
 		if (this.down(bound.key.reset) || now < this.resetUntil)
 			buttons |= Button.Reset;
 
@@ -405,6 +416,7 @@ export class Controls {
 			if (this.anyHeld(bound.pad.brake)) brakeHeld = true;
 			if (this.anyHeld(bound.pad.drift)) buttons |= Button.Drift;
 			if (this.anyHeld(bound.pad.item)) buttons |= Button.Item;
+			if (this.anyHeld(bound.pad.surge)) buttons |= Button.Surge;
 			if (this.anyHeld(bound.pad.reset)) buttons |= Button.Reset;
 
 			let anyActive = Math.abs(x) > 0.4 || Math.abs(y) > 0.5;

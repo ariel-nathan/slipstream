@@ -136,6 +136,12 @@ export interface KartRig {
 	): void;
 	/** Queue a one-off effect on kart `i` (spawned on the next update). */
 	effect(i: number, kind: KartEffect): void;
+	/**
+	 * Kart `i`'s body as drawn this frame (drift, knock and trick spins,
+	 * lean, pitch and bob included) into `out`, and its body's anchors: for
+	 * things that sit on the kart, like the night lamps.
+	 */
+	frame(i: number, out: THREE.Matrix4): BodyFx;
 	dispose(): void;
 }
 
@@ -156,12 +162,6 @@ const SPARK: [number, number, number][] = [
 	[3.2, 1.6, 0.25], // amber
 	[3.0, 0.35, 2.6], // magenta
 ];
-
-/**
- * Air-trick spin of a kart view (radians). Read defensively: older views
- * (and the sim on main) have no such field.
- */
-const spinOf = (k: KartView) => (k as { spin?: number }).spin ?? 0;
 
 /** One interleaved instance buffer holding every per-kart look attribute. */
 function lookBuffer(geo: THREE.BufferGeometry, count: number) {
@@ -332,7 +332,7 @@ export function createKarts(kartMat: THREE.Material): KartRig {
 		s.hitT = Math.max(0, s.hitT - dt);
 		// Air trick: the head lags the spin (spotting, like a dancer) and the
 		// landing kicks the whip and wobbles the driver.
-		const spin = spinOf(k);
+		const spin = k.spin;
 		const spinRate =
 			spin && dt > 0
 				? Math.max(-30, Math.min(30, (spin - s.prevSpin) / dt))
@@ -470,7 +470,7 @@ export function createKarts(kartMat: THREE.Material): KartRig {
 				_base.multiply(_r.makeRotationY(Math.PI * 2 * (1 - (1 - u) ** 3)));
 			}
 			// Air trick: a flat spin off a jump (render-only yaw offset).
-			const spin = spinOf(k);
+			const spin = k.spin;
 			if (spin) _base.multiply(_r.makeRotationY(spin));
 
 			_body.copy(_base);
@@ -785,6 +785,11 @@ export function createKarts(kartMat: THREE.Material): KartRig {
 			if (!s) return;
 			if (kind === "stall") s.stallT = 0.55;
 			else s.launch = true;
+		},
+		frame(i, out) {
+			const k = Math.min(i, MAX_KARTS - 1);
+			bodies.getMatrixAt(k, out);
+			return bodyFx[k] as BodyFx;
 		},
 		dispose() {
 			bodyGeo.dispose();

@@ -36,7 +36,7 @@
  * clients, and go to D1, also when every human has already left.
  */
 import { DurableObject } from "cloudflare:workers";
-import type { RoomKind } from "../../src/net/cloud-api.ts";
+import { RANKED_CODE_LENGTH, type RoomKind } from "../../src/net/cloud-api.ts";
 import {
 	decodeClient,
 	INTERMISSION_TICKS,
@@ -195,6 +195,9 @@ export class RoomDO extends DurableObject<Env> {
 				: undefined;
 
 		if (!this.init) {
+			// A ranked code whose room has closed is never re-opened as private.
+			if (code.length === RANKED_CODE_LENGTH)
+				return error(410, "That ranked race has ended.");
 			// First connection to a free code: a private room.
 			const karts = Number(url.searchParams.get("karts"));
 			this.init = {

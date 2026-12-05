@@ -7,11 +7,16 @@
  * tells races apart so stale packets from a previous race are ignored.
  */
 import {
+	cleanRules,
+	DEFAULT_RULES,
 	type Input,
 	LAPS,
 	MAX_KARTS,
 	MAX_LAPS,
+	type RaceRules,
 	type ReplayChunk,
+	ruleFlags,
+	rulesFromBytes,
 	TICK_RATE,
 } from "../sim/index.ts";
 import { decodeLooks, encodeLooks, LOOKS_BYTES, type Looks } from "./looks.ts";
@@ -20,9 +25,14 @@ import { decodeLooks, encodeLooks, LOOKS_BYTES, type Looks } from "./looks.ts";
  * v5: pre-race lobby (Lobby, Ready, Settings, Start), laps in RaceInfo, RTT in Ping.
  * v6: Join carries the player's Looks; RaceInfo and Lobby carry looks.
  * v7: world encoding v6 (per-kart lapTick and gateTick).
- * v8: Looks gain finish, accentFinish, pattern and paint2 (LOOKS_BYTES 11 -> 15).
+ * v8: world encoding v7 (per-kart slip and trick) and track features (pads, mud,
+ *     oil, sweepers, ramps) that change the race, so older peers must not mix in.
+ * v8: race rules (speed class, time of day, mechanic toggles) in RoomSettings,
+ *     RaceInfo and Restart; world encoding v7.
+ * v9: both of the above together (world encoding v8).
+ * v10: Looks gain finish, accentFinish, pattern and paint2 (LOOKS_BYTES 11 -> 15).
  */
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 10;
 
 /** Server sends a snapshot every this many ticks (60 Hz / 2 = 30 Hz). */
 export const SNAPSHOT_INTERVAL = 2;
@@ -34,7 +44,13 @@ export const INTERMISSION_TICKS = 6 * TICK_RATE;
 export const TARGET_SLACK = 2;
 /** Server accepts inputs at most this far ahead of its own tick. */
 export const MAX_INPUT_LEAD = 2 * TICK_RATE;
+/** Longest display name, in user-perceived characters (grapheme clusters). */
 export const MAX_NAME_LENGTH = 16;
+/**
+ * ...and in UTF-8 bytes (one cluster can hold any number of code points:
+ * emoji sequences, stacked combining marks). Well under the wire's 255.
+ */
+export const MAX_NAME_BYTES = 192;
 /** Most ticks one Replay message carries (60 s: ~130 KB with 12 karts). */
 export const REPLAY_CHUNK_TICKS = 60 * TICK_RATE;
 
@@ -105,19 +121,28 @@ export interface RoomSettings {
 	items: boolean;
 	/** Bots to add to the grid (MAX_BOTS = fill every empty seat). */
 	bots: number;
+	/**
+	 * Optional mechanics (v8; absent = defaults). cleanSettings always fills
+	 * it in; ranked rooms always race the defaults.
+	 */
+	rules?: RaceRules;
 }
 
 export const MAX_BOTS = MAX_KARTS - 1;
 /** The lobby counts down this long once everyone is ready. */
 export const LOBBY_COUNTDOWN_TICKS = 3 * TICK_RATE;
 
-/** Settings made safe for a room of `kind` (clamped; ranked has no bots). */
+/**
+ * Settings made safe for a room of `kind` (clamped; ranked has no bots and
+ * races the default rules, so ratings stay comparable).
+ */
 export function cleanSettings(s: RoomSettings, kind: RoomKind): RoomSettings {
 	return {
 		seed: s.seed >>> 0,
 		laps: clampInt(s.laps, 1, MAX_LAPS, LAPS),
 		items: s.items,
 		bots: roomRules(kind).bots ? clampInt(s.bots, 0, MAX_BOTS, 0) : 0,
+		rules: kind === "ranked" ? cleanRules(DEFAULT_RULES) : cleanRules(s.rules),
 	};
 }
 
@@ -176,6 +201,8 @@ export interface RaceInfo {
 	spectators: string[];
 	/** Laps this race (World.laps). */
 	laps: number;
+	/** Race rules this race (World.rules; v8). */
+	rules: RaceRules;
 	/**
 	 * Per kart index: the looks of the player who has (or had) the seat this
 	 * race, null for a bot seat (clients derive bot looks from the seed).
@@ -211,6 +238,8 @@ export type ClientMsg =
 			seed: number | null;
 			/** Turn items on/off from this race on (null = keep). */
 			items?: boolean | null;
+			/** Race rules from this race on (null = keep; v8). */
+			rules?: RaceRules | null;
 	  }
 	| { type: typeof Msg.Pause; paused: boolean }
 	| {
@@ -288,21 +317,44 @@ export function botName(slot: number): string {
 	return BOT_NAMES[slot % BOT_NAMES.length] ?? "Bot";
 }
 
+const graphemes =
+	typeof Intl !== "undefined" && "Segmenter" in Intl
+		? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+		: null;
+
+/** User-perceived characters of `s` (code points where Intl.Segmenter is missing). */
+function clusters(s: string): string[] {
+	return graphemes
+		? Array.from(graphemes.segment(s), (g) => g.segment)
+		: Array.from(s);
+}
+
 /**
  * A display name: control and format characters (zero-width, bidi
- * overrides) stripped, whitespace collapsed, at most MAX_NAME_LENGTH code
- * points (never half an emoji), "Player" if nothing visible is left.
+ * overrides) stripped, except a zero-width joiner inside an emoji sequence
+ * (woman + ZWJ + laptop, rainbow flag); whitespace collapsed; at most
+ * MAX_NAME_LENGTH grapheme clusters and MAX_NAME_BYTES (never half an
+ * emoji); "Player" if nothing visible is left.
  */
 export function cleanName(name: string | undefined): string {
-	const n = Array.from(
-		(name ?? "")
-			.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Co}]/gu, "")
-			.replace(/\s+/gu, " ")
-			.trim(),
-	)
-		.slice(0, MAX_NAME_LENGTH)
-		.join("")
+	const flat = (name ?? "")
+		.replace(/[\p{Cc}\p{Cs}\p{Co}]|(?!\u200D)\p{Cf}/gu, "")
+		// ZWJ only between two emoji (the first may carry a skin tone / VS16).
+		.replace(
+			/(?<!\p{Extended_Pictographic}[\p{Emoji_Modifier}\p{M}]*)\u200D|\u200D(?!\p{Extended_Pictographic})/gu,
+			"",
+		)
+		.replace(/\s+/gu, " ")
 		.trim();
+	const enc = new TextEncoder();
+	let n = "";
+	let bytes = 0;
+	for (const c of clusters(flat).slice(0, MAX_NAME_LENGTH)) {
+		bytes += enc.encode(c).length;
+		if (bytes > MAX_NAME_BYTES) break;
+		n += c;
+	}
+	n = n.trim();
 	return /[^\p{Z}\p{C}\p{M}]/u.test(n) ? n : "Player";
 }
 
@@ -462,6 +514,20 @@ function writeRace(w: Writer, r: RaceInfo): void {
 	for (const name of spectators) w.str(name);
 	w.u8(r.laps);
 	writeLooksList(w, r.looks.slice(0, r.kartCount));
+	writeRules(w, r.rules);
+}
+
+/** v8: u8 speed class, u8 time of day, u8 toggle flags. */
+function writeRules(w: Writer, r: RaceRules): void {
+	w.u8(r.speedClass).u8(r.time).u8(ruleFlags(r));
+}
+
+/** Missing (older peer) = the defaults. */
+function readRules(r: Reader): RaceRules {
+	if (!r.more()) return cleanRules(DEFAULT_RULES);
+	const speedClass = r.u8();
+	const time = r.u8();
+	return rulesFromBytes(speedClass, time, r.u8());
 }
 
 /** v6: a looks list: u8 count, then per entry 0 (none) or 1 + LOOKS_BYTES. */
@@ -497,6 +563,7 @@ function readRace(r: Reader): RaceInfo {
 	for (let n = r.u8(); n > 0; n--) spectators.push(r.str());
 	const laps = r.more() ? r.u8() : LAPS;
 	const looks = readLooksList(r, kartCount);
+	const rules = readRules(r);
 	return {
 		raceId,
 		seed,
@@ -508,6 +575,7 @@ function readRace(r: Reader): RaceInfo {
 		spectators,
 		laps,
 		looks,
+		rules,
 	};
 }
 
@@ -516,13 +584,15 @@ function writeSettings(w: Writer, s: RoomSettings): void {
 		.u8(s.laps)
 		.u8(s.items ? 1 : 0)
 		.u8(s.bots);
+	writeRules(w, s.rules ?? DEFAULT_RULES);
 }
 
 function readSettings(r: Reader): RoomSettings {
 	const seed = r.u32();
 	const laps = r.u8();
 	const items = r.u8() !== 0;
-	return { seed, laps, items, bots: r.u8() };
+	const bots = r.u8();
+	return { seed, laps, items, bots, rules: readRules(r) };
 }
 
 function writeLobby(w: Writer, l: LobbyState): void {
@@ -649,6 +719,8 @@ export function encodeClient(m: ClientMsg): Uint8Array {
 			w.u8(m.seed === null ? 0 : 1)
 				.u32(m.seed ?? 0)
 				.u8(m.items == null ? 0 : m.items ? 2 : 1);
+			w.u8(m.rules ? 1 : 0);
+			if (m.rules) writeRules(w, m.rules);
 			break;
 		case Msg.Pause:
 			w.u8(m.paused ? 1 : 0);
@@ -698,10 +770,12 @@ export function decodeClient(data: Uint8Array): ClientMsg | null {
 				const has = r.u8();
 				const seed = r.u32();
 				const items = r.more() ? r.u8() : 0;
+				const rules = r.more() && r.u8() ? readRules(r) : null;
 				return {
 					type,
 					seed: has ? seed : null,
 					items: items === 0 ? null : items === 2,
+					rules,
 				};
 			}
 			case Msg.Pause:

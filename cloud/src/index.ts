@@ -138,13 +138,22 @@ async function body<T>(req: Request): Promise<Partial<T> | null> {
 	}
 }
 
-/** False when `key` is over the room limiter's allowance (no limiter: true). */
-async function allowRoomTraffic(env: Env, key: string): Promise<boolean> {
+/**
+ * False when `key` is over the room limiter's allowance. No limiter bound
+ * (some local setups): true. A limiter that throws: `failClosed` (room
+ * sockets, which can create rooms) refuses, lookups go through.
+ */
+async function allowRoomTraffic(
+	env: Env,
+	key: string,
+	failClosed = false,
+): Promise<boolean> {
 	if (!env.ROOM_LIMITER) return true;
 	try {
 		return (await env.ROOM_LIMITER.limit({ key })).success;
-	} catch {
-		return true;
+	} catch (e) {
+		console.error("room limiter failed", e);
+		return !failClosed;
 	}
 }
 
@@ -190,7 +199,7 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
 	if (path === "/ws") {
 		const code = roomCode(url.searchParams.get("room"));
 		if (!code) return error(400, "bad room code");
-		if (!(await allowRoomTraffic(env, `ws:${ip}`)))
+		if (!(await allowRoomTraffic(env, `ws:${ip}`, true)))
 			return error(429, "too many room connections, try again in a minute");
 		const u = new URL(url);
 		u.searchParams.set("room", code);

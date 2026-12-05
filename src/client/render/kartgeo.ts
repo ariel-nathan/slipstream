@@ -98,6 +98,13 @@ export interface BodyFx {
 	/** Flames leave the exhausts along this direction (kart space). */
 	flameDir: [number, number, number];
 	trail: [number, number, number][];
+	/**
+	 * Night lamps (kart space, mirrored in x): head and tail lamp centres,
+	 * and the lamp size (1 = the default lamp box).
+	 */
+	head: [number, number, number];
+	tail: [number, number, number];
+	lamp: number;
 }
 
 export const BODY_FX: BodyFx[] = [
@@ -111,6 +118,10 @@ export const BODY_FX: BodyFx[] = [
 			[0.56, 1.02, -1.22],
 			[-0.56, 1.02, -1.22],
 		],
+		// Side pod fronts; the rear bumper's ends.
+		head: [0.5, 0.32, 0.335],
+		tail: [0.5, 0.22, -1.12],
+		lamp: 0.65,
 	},
 	{
 		exhaust: [[0, 0.43, -1.17]],
@@ -119,6 +130,10 @@ export const BODY_FX: BodyFx[] = [
 			[0.56, 0.55, -0.95],
 			[-0.56, 0.55, -0.95],
 		],
+		// On the front bumper; over the modelled tail lights.
+		head: [0.28, 0.2, 1.07],
+		tail: [0.11, 0.5, -0.97],
+		lamp: 0.5,
 	},
 	{
 		exhaust: [
@@ -130,6 +145,10 @@ export const BODY_FX: BodyFx[] = [
 			[0.62, 1.16, -1.24],
 			[-0.62, 1.16, -1.24],
 		],
+		// The nose's light slits; the diffuser's ends.
+		head: [0.15, 0.2, 1.06],
+		tail: [0.5, 0.2, -1.105],
+		lamp: 0.55,
 	},
 	{
 		exhaust: [
@@ -141,6 +160,10 @@ export const BODY_FX: BodyFx[] = [
 			[0.4, 1.46, -0.6],
 			[-0.4, 1.46, -0.6],
 		],
+		// The light bar's round lamps; the rear bumper's ends.
+		head: [0.16, 1.58, -0.52],
+		tail: [0.45, 0.2, -1.105],
+		lamp: 0.65,
 	},
 ];
 

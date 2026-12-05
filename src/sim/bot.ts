@@ -4,18 +4,32 @@
  * (world, track, kart, skill). Noise is a hash of (tick, kart, seed).
  */
 import { COUNTDOWN_TICKS } from "./constants.ts";
+import {
+	botFeatureButtons,
+	botFeatureLat,
+	botTrick,
+	Feature,
+	type TrackFeature,
+	trackFeatures,
+} from "./features.ts";
 import { botItemButtons, botItemLat } from "./items.ts";
 import { atan2, clamp, cos, hash01, mod, sin, valueNoise } from "./math.ts";
+import {
+	botRulesLat,
+	botSurgeButtons,
+	classDriftRamp,
+	classPlanSpeed,
+	classTuning,
+	classYawRate,
+} from "./mechanics/index.ts";
 import { deltaS, emptyTrackSample, sampleTrack } from "./track.ts";
 import {
 	DRIFT_BRAKE_TAP_TICKS,
-	DRIFT_FULL_SPEED,
 	DRIFT_MIN_SPEED,
 	driftTurnFor,
 	driftYawRate,
 	GRIP_DROP,
 	GRIP_LAT,
-	maxYawRate,
 	START_PERFECT_MAX,
 	START_PERFECT_MIN,
 	VMAX,
@@ -70,6 +84,11 @@ const PLAN_DRIFT_TURN = 0.8;
 const DRIFT_EXIT_TURN = -2;
 /** Bots drift a corner only if its drift speed is at least this fraction of its grip speed. */
 const DRIFT_WORTH = 0.75;
+/** The racing line keeps this clear of mud and oil (m), from this far before to this far past. */
+const LINE_FEATURE_MARGIN = 1.3;
+const LINE_MUD_MARGIN = 2.6;
+const LINE_FEATURE_LEAD = 12;
+const LINE_FEATURE_TRAIL = 6;
 
 function getBotTrack(track: Track): BotTrack {
 	let bt = cache.get(track);
@@ -89,7 +108,8 @@ function buildBotTrack(track: Track): BotTrack {
 	const cz = new Float64Array(n);
 	const rx = new Float64Array(n);
 	const rz = new Float64Array(n);
-	const lim = new Float64Array(n);
+	const lo = new Float64Array(n);
+	const hi = new Float64Array(n);
 	for (let i = 0; i < n; i++) {
 		cx[i] = P[i * 3] as number;
 		cz[i] = P[i * 3 + 2] as number;
@@ -98,7 +118,26 @@ function buildBotTrack(track: Track): BotTrack {
 		const l = Math.sqrt(x * x + z * z) || 1;
 		rx[i] = x / l;
 		rz[i] = z / l;
-		lim[i] = (track.width[i] as number) / 2 - LINE_MARGIN;
+		hi[i] = (track.width[i] as number) / 2 - LINE_MARGIN;
+		lo[i] = -(hi[i] as number);
+	}
+	// Keep the line off mud and oil: shrink the lane on the feature's side.
+	for (const f of trackFeatures(track) as TrackFeature[]) {
+		if (f.kind !== Feature.Mud && f.kind !== Feature.Oil) continue;
+		const margin =
+			f.kind === Feature.Mud ? LINE_MUD_MARGIN : LINE_FEATURE_MARGIN;
+		const a = Math.floor((f.s - LINE_FEATURE_LEAD) / sp);
+		const b = Math.ceil((f.s + f.len + LINE_FEATURE_TRAIL) / sp);
+		for (let q = a; q <= b; q++) {
+			const i = mod(q, n);
+			if (f.lat > 0) {
+				const h = f.lat - f.half - margin;
+				if (h - (lo[i] as number) > 2) hi[i] = Math.min(hi[i] as number, h);
+			} else {
+				const l = f.lat + f.half + margin;
+				if ((hi[i] as number) - l > 2) lo[i] = Math.max(lo[i] as number, l);
+			}
+		}
 	}
 	// Racing line: relax each point toward the midpoint of its neighbours
 	// (coarse to fine), clamped to the road -> a minimum-curvature line.
@@ -123,9 +162,8 @@ function buildBotTrack(track: Track): BotTrack {
 				const want =
 					(mx - (cx[i] as number)) * (rx[i] as number) +
 					(mz - (cz[i] as number)) * (rz[i] as number);
-				const L = lim[i] as number;
 				const o = (off[i] as number) + 0.6 * (want - (off[i] as number));
-				off[i] = o > L ? L : Math.max(o, -L);
+				off[i] = clamp(o, lo[i] as number, hi[i] as number);
 			}
 		}
 	}
@@ -287,6 +325,8 @@ export function botInput(
 	if (!k) return { steer: 0, buttons: 0 };
 	const sk = clamp(skill, 0, 1);
 	const bt = getBotTrack(track);
+	// Speed class: plans are made for the default class and scaled (mechanics/speedclass.ts).
+	const cls = classTuning(world.rules.speedClass);
 	const seed = track.seed | 0;
 	const id = k.id;
 
@@ -323,7 +363,9 @@ export function botInput(
 	const half = tmp.width / 2 - 1.4;
 	let lat = (bt.offset[iT] as number) * (0.7 + 0.3 * sk);
 	lat += (valueNoise(world.tick / 80, id, seed) - 0.5) * 2 * (1 - sk) * 2.2;
+	lat = botRulesLat(world, track, k, sk, lat, half);
 	lat = botItemLat(world, track, k, sk, lat, half);
+	lat = botFeatureLat(world, track, k, sk, lat, half, fwd);
 	const curZone = bt.zone[at(k.s)] as number;
 	// The inside of the bend coming up, if it bends enough to pass on.
 	const bend = track.curvature[at(k.s + 15 + spd)] as number;
@@ -394,7 +436,7 @@ export function botInput(
 	} else if (
 		zAhead >= 0 &&
 		useZone(zAhead) &&
-		fwd > DRIFT_MIN_SPEED + 2 &&
+		fwd / cls.speed > DRIFT_MIN_SPEED + 2 &&
 		deltaS(track, k.s, bt.zoneEnd[zAhead] as number) > 18 &&
 		omegaD * (bt.zoneDir[zAhead] as number) > 0.25
 	) {
@@ -404,12 +446,12 @@ export function botInput(
 
 	let steer: number;
 	if (k.drift !== 0) {
-		const ramp = Math.min(1, Math.max(fwd, 1) / DRIFT_FULL_SPEED);
+		const ramp = classDriftRamp(cls, Math.max(fwd, 1)) * cls.handling;
 		const m = driftTurnFor((omegaD * k.drift) / ramp);
 		if (m < DRIFT_EXIT_TURN && k.driftCharge > 0.5) wantDrift = false;
 		steer = k.drift * clamp(m, -1, 1);
 	} else {
-		const mr = maxYawRate(fwd);
+		const mr = classYawRate(cls, fwd);
 		steer = mr > 0.05 ? omegaD / mr : alpha > 0 ? 1 : -1;
 		if (startDir !== 0) steer = startDir * Math.max(0.6, steer * startDir);
 	}
@@ -418,7 +460,13 @@ export function botInput(
 	// Speed plan.
 	const up = bt.nextZone[at(k.s)] as number;
 	const plan = useZone(up) ? bt.vDrift : bt.vGrip;
-	const vt = (plan[at(k.s + 2 + spd * 0.2)] as number) * (0.9 + 0.1 * sk);
+	const vt =
+		classPlanSpeed(
+			cls,
+			plan[at(k.s + 2 + spd * 0.2)] as number,
+			plan === bt.vDrift,
+		) *
+		(0.9 + 0.1 * sk);
 	// With a kart close behind, a bot may fumble the next corner: it lifts
 	// early (coasting, never braking harder), which is where passes happen.
 	const rattled =
@@ -444,6 +492,13 @@ export function botInput(
 	}
 
 	buttons |= botItemButtons(world, track, k, sk);
+	buttons |= botFeatureButtons(world, track, k, sk);
+	// Air tricks: start a spin with full lock, hold Drift to chain, else let go.
+	const trick = botTrick(world, track, k, sk);
+	if (trick !== 0) buttons |= Button.Drift;
+	else if (k.trick !== 0) buttons &= ~Button.Drift;
+	if (Math.abs(trick) === 2) steer = Math.sign(trick);
+	buttons |= botSurgeButtons(world, track, k, sk, Math.abs(bend) < 1 / 90);
 
 	// Unstick: nose far off target at walking pace -> reverse out.
 	if (fwd < 2 && Math.abs(alpha) > 1.3) {

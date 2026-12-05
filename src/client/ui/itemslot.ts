@@ -26,6 +26,8 @@ export interface ItemSlotState {
 	item: number;
 	/** Roll ticks left (> 0: still rolling). */
 	roll: number;
+	/** Item power level 1..3 (race rule; 0 hides the pips). */
+	level?: number;
 	device: Device;
 }
 
@@ -37,6 +39,8 @@ export class ItemSlot {
 	private icons: SVGSVGElement[] = [];
 	private cap: Text;
 	private key: Text;
+	private pips: HTMLElement;
+	private level = 0;
 	private shown = -1;
 	private rolling = false;
 	private enabled: boolean | null = null;
@@ -55,12 +59,14 @@ export class ItemSlot {
 		}
 		const key = h("kbd", "islot-key", "E");
 		const cap = h("div", "islot-cap");
+		this.pips = h("div", "islot-lv", h("i"), h("i"), h("i"));
 		this.el = h(
 			"div",
 			{ class: "islot", "aria-label": "Item", role: "button" },
 			box,
 			key,
 			cap,
+			this.pips,
 		);
 		this.key = new Text(key);
 		this.cap = new Text(cap);
@@ -99,6 +105,12 @@ export class ItemSlot {
 			this.rolling = rolling;
 		}
 		this.el.classList.toggle("ready", s.item !== 0 && !rolling);
+		const level = s.item !== 0 && !rolling ? (s.level ?? 0) : 0;
+		if (level !== this.level) {
+			if (level > this.level && this.level > 0) this.land();
+			this.level = level;
+			this.pips.dataset.lv = String(level);
+		}
 		this.cap.set(s.item !== 0 && !rolling ? (NAMES[s.item] ?? "") : "");
 	}
 
