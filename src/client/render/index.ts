@@ -137,8 +137,14 @@ export interface Renderer {
 	 * Optional feature flags for the shell. orbit: focus < 0 gives a cinematic
 	 * orbit. gpu: backend and adapter ("WebGPU · nvidia ampere"). software: the
 	 * browser is rendering on the CPU (hardware acceleration off or blocked).
+	 * webgpu: the backend in use is WebGPU (false: the WebGL 2 fallback).
 	 */
-	capabilities?: { orbit: boolean; gpu?: string; software?: boolean };
+	capabilities?: {
+		orbit: boolean;
+		gpu?: string;
+		software?: boolean;
+		webgpu?: boolean;
+	};
 }
 
 /** CSS colour of kart `id`'s paint (matches the 3D karts; for HUD/minimap). */
@@ -150,6 +156,9 @@ const PARTICLES: Record<Quality, [number, number, number]> = {
 	medium: [1200, 300, 0.75],
 	high: [1800, 420, 1],
 };
+
+/** Boot stops waiting for its pipeline warm-up after this long (ms). */
+const BOOT_WARM_MS = 4000;
 
 interface World {
 	track: Track;
@@ -321,6 +330,15 @@ export async function createRenderer(
 		w.trackMeshes.dispose();
 		w.terrain.dispose();
 		w.scenery.dispose();
+		// geometry.dispose() frees only the vertex buffers: a mesh's render
+		// objects (bind groups, uniform buffers, node state, and a strong ref
+		// to the geometry's arrays) go only when the mesh or its material is
+		// disposed, and the materials are shared. Object3D.dispose() fires the
+		// object's "dispose" event that frees them (InstancedMesh also frees its
+		// instance attributes; a second dispose finds no listeners left).
+		w.group.traverse((o) => {
+			o.dispose();
+		});
 	};
 	/**
 	 * The world is built in small steps (~100 ms of work in all): the frame
@@ -470,7 +488,22 @@ export async function createRenderer(
 	karts.update([], 0, 0, null);
 	camera.position.set(orbitAt.x + 30, orbitAt.y + 12, orbitAt.z + 30);
 	camera.lookAt(orbitAt);
-	await warm(false);
+	// The boot warm-up waits on the compiles, and the WebGL backend polls for
+	// those from requestAnimationFrame, which a hidden tab never runs: boot
+	// goes on after a while regardless, with the warm-up finishing behind it
+	// (counted as busy, but no frames held).
+	const bootWarm = warm(false);
+	const bootTimedOut = await Promise.race([
+		bootWarm.then(() => false),
+		new Promise<boolean>((r) => setTimeout(() => r(true), BOOT_WARM_MS)),
+	]);
+	if (bootTimedOut) {
+		warming = bootWarm;
+		holdUntil = 0;
+		void bootWarm.finally(() => {
+			if (warming === bootWarm) warming = null;
+		});
+	}
 
 	// Dev-only inspection hook (?rdebug): renderer.info, scene, a camera
 	// override { pos: [x,y,z], look: [x,y,z] } and `freeze` for screenshots.
@@ -762,6 +795,7 @@ function yieldTask(): Promise<void> {
 function describeGpu(renderer: THREE.WebGPURenderer): {
 	gpu: string;
 	software: boolean;
+	webgpu: boolean;
 } {
 	const backend = renderer.backend as unknown as {
 		isWebGPUBackend?: boolean;
@@ -794,5 +828,5 @@ function describeGpu(renderer: THREE.WebGPURenderer): {
 		console.warn(
 			`slipstream: rendering in software (${gpu}). Turn on hardware acceleration in your browser settings.`,
 		);
-	return { gpu, software };
+	return { gpu, software, webgpu: backend.isWebGPUBackend === true };
 }

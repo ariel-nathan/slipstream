@@ -24,6 +24,8 @@ import type { Settings } from "./ui/settings.ts";
 const AUTO_KEY = "slipstream.autoTier.v1";
 const AUTO_DAYS = 7;
 
+const TIER_RANK: Record<Tier, number> = { low: 0, medium: 1, high: 2 };
+
 const TIER_NAMES: Record<Tier, string> = {
 	low: "Low",
 	medium: "Medium",
@@ -86,13 +88,42 @@ export class Graphics {
 		return g === "auto" ? this.autoTier : g;
 	}
 
+	/**
+	 * The renderer is up: Auto's tier was picked from what the browser offers
+	 * ("gpu" in navigator), so pick again from the backend actually in use.
+	 * Chrome Android exposes navigator.gpu even when no adapter comes back and
+	 * three falls back to WebGL 2; a software renderer forces Low.
+	 */
 	attach(renderer: Renderer, software: boolean) {
 		this.renderer = renderer;
-		if (software && this.auto && this.autoTier !== "low") {
-			this.device.software = true;
-			this.autoTier = "low";
+		const webgpu = renderer.capabilities?.webgpu;
+		if (webgpu !== undefined) this.device.webgpu = webgpu;
+		if (software) this.device.software = true;
+		const picked = pickTier(this.device);
+		if (this.auto && TIER_RANK[picked] < TIER_RANK[this.autoTier]) {
+			this.autoTier = picked;
 			this.apply();
 		}
+		this.watchPixelRatio();
+	}
+
+	/**
+	 * devicePixelRatio changes without a resize (browser zoom on some
+	 * platforms, dragging the window to a screen with another density): a
+	 * media query on the current ratio fires once, then is armed afresh.
+	 */
+	private watchPixelRatio() {
+		if (typeof matchMedia !== "function") return;
+		const mq = matchMedia(`(resolution: ${devicePixelRatio || 1}dppx)`);
+		mq.addEventListener(
+			"change",
+			() => {
+				this.resize();
+				this.onChange();
+				this.watchPixelRatio();
+			},
+			{ once: true },
+		);
 	}
 
 	/** Pixel ratio for the canvas: the tier's cap, times Auto's scale. */
