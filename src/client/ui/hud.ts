@@ -21,7 +21,7 @@ export interface HudState {
 	wrongWay: boolean;
 }
 
-const GAUGE_MAX_KMH = 140;
+const GAUGE_MAX_KMH = 160;
 
 export class Hud {
 	readonly el: HTMLDivElement;
