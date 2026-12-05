@@ -235,3 +235,33 @@ test("predicting clients track the authoritative room through lag, jitter and lo
 		expect(max).toBeLessThan(2);
 	}
 }, 60_000);
+
+test("pausing a solo room freezes the authoritative race; online rooms ignore it", () => {
+	/** Ticks the room advances during 2.5 s of pause, and in 0.5 s after resuming. */
+	const run = (pausable: boolean): [number, number] => {
+		const net = new LossyNet(mulberry32(5));
+		const room = new Room({ seed: 3, karts: 4, restart: "anyone", pausable });
+		const [clientEnd, serverEnd] = net.link(0, 0, 0);
+		room.join(serverEnd);
+		const client = new NetClient(clientEnd, { now: () => net.now });
+		const until = (end: number, frames: boolean) => {
+			for (let t = net.now + 1; t <= end; t++) {
+				net.deliver(t);
+				room.advance(t);
+				if (frames) client.update(t);
+			}
+		};
+		until(500, true);
+		client.setPaused(true);
+		const before = room.tick;
+		until(3000, false);
+		const during = room.tick - before;
+		client.setPaused(false);
+		until(3500, false);
+		return [during, room.tick - before - during];
+	};
+	const [frozen, resumed] = run(true);
+	expect(frozen).toBeLessThanOrEqual(1);
+	expect(resumed).toBeGreaterThan(25);
+	expect(run(false)[0]).toBeGreaterThan(140);
+});

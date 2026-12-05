@@ -27,7 +27,12 @@ function loop(): void {
 globalThis.addEventListener("message", (e: Event) => {
 	const msg = (e as MessageEvent).data as WorkerInit | undefined;
 	if (msg?.type !== "init" || room) return;
-	room = new Room({ seed: msg.seed, karts: msg.karts, restart: "anyone" });
+	room = new Room({
+		seed: msg.seed,
+		karts: msg.karts,
+		restart: "anyone",
+		pausable: true,
+	});
 	room.join(portConnection(msg.port));
 	room.advance(performance.now());
 	loop();

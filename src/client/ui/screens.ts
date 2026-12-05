@@ -399,10 +399,11 @@ export class ResultsScreen extends Screen {
 		);
 	}
 
-	setRows(rows: ResultRow[], trackName: string): void {
-		const sig = rows
+	/** `final`: the race is over, so karts without a time did not finish. */
+	setRows(rows: ResultRow[], trackName: string, final = false): void {
+		const sig = `${final}|${rows
 			.map((r) => `${r.id}:${r.place}:${r.time}:${r.best}:${r.name}`)
-			.join("|");
+			.join("|")}`;
 		if (sig === this.sig) return;
 		this.sig = sig;
 		const me = rows.find((r) => r.player);
@@ -434,7 +435,9 @@ export class ResultsScreen extends Screen {
 						"span",
 						"num",
 						r.time < 0
-							? "racing…"
+							? final
+								? "—"
+								: "racing…"
 							: i === 0 || r.time === lead
 								? formatTime(r.time)
 								: formatGap(r.time - lead),
