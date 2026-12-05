@@ -74,6 +74,7 @@ controls.autoAccel = settings.autoAccel;
 controls.setTouchMode(settings.touchSteer);
 const audio = new GameAudio();
 audio.setVolume(settings.volume, settings.muted);
+audio.calm = settings.calm;
 const hud = new Hud(ui);
 hud.calm = settings.calm;
 const tips = new Tips(settings.tips);
@@ -394,6 +395,7 @@ settingsScreen.onChange = (s, key) => {
 		case "calm":
 			renderer.setOptions({ calm: s.calm });
 			hud.calm = s.calm;
+			audio.calm = s.calm;
 			root.classList.toggle("calm", s.calm);
 			break;
 		case "autoAccel":
