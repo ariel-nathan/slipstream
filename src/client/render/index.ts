@@ -374,6 +374,8 @@ export async function createRenderer(
 	}
 	/** World under construction (replaces the shown one once built). */
 	let building: Generator<void, World, void> | null = null;
+	/** Built world waiting for the current warm-up to settle (see render). */
+	let ready: World | null = null;
 	/** Runs the build for up to `budget` ms; returns the world once done. */
 	const stepBuild = (budget: number): World | null => {
 		const end = performance.now() + budget;
@@ -475,12 +477,33 @@ export async function createRenderer(
 	 * come out blank.
 	 */
 	let syncFrame = false;
+	/**
+	 * The quality tier asked for. Nothing that a warm-up is compiling (post
+	 * chain, particles, world) may be freed while it runs: its pipeline would
+	 * never settle (WebGL polls a deleted program forever) and the warm-up
+	 * with it. A switch asked for meanwhile waits for the warm-up to end, and
+	 * only the last one asked for is applied (rapid clicks: one rebuild).
+	 */
+	let wantQuality = options.quality;
+	const applyQuality = () => {
+		if (warming || wantQuality === options.quality) return;
+		options.quality = wantQuality;
+		post.dispose();
+		post = createPost(renderer, scene, camera, options.quality, uniforms);
+		updateThickness();
+		applyShadowQuality();
+		makeParticles();
+		if (ready) disposeWorld(ready);
+		ready = null;
+		building = buildWorld(currentTrack);
+	};
 	const startWarm = () => {
 		holdUntil = performance.now() + 2000;
 		const w = warm(true).finally(() => {
 			if (warming === w) {
 				warming = null;
 				syncFrame = true;
+				applyQuality();
 			}
 		});
 		warming = w;
@@ -501,7 +524,10 @@ export async function createRenderer(
 		warming = bootWarm;
 		holdUntil = 0;
 		void bootWarm.finally(() => {
-			if (warming === bootWarm) warming = null;
+			if (warming === bootWarm) {
+				warming = null;
+				applyQuality();
+			}
 		});
 	}
 
@@ -565,7 +591,12 @@ export async function createRenderer(
 	return {
 		capabilities: { orbit: true, ...describeGpu(renderer) },
 		get busy() {
-			return building !== null || warming !== null;
+			return (
+				building !== null ||
+				ready !== null ||
+				warming !== null ||
+				wantQuality !== options.quality
+			);
 		},
 		render(frame) {
 			const dt = Math.max(0, Math.min(frame.dt, 0.1));
@@ -575,7 +606,14 @@ export async function createRenderer(
 			if (building) {
 				const built = stepBuild(10);
 				if (!built) return;
-				showWorld(built);
+				ready = built;
+			}
+			if (ready) {
+				// Showing it retires the shown world, whose pipelines a warm-up
+				// still in flight may be compiling: wait for that to settle.
+				if (warming) return;
+				showWorld(ready);
+				ready = null;
 				startWarm();
 			}
 			if (warming && performance.now() < holdUntil) return;
@@ -669,19 +707,15 @@ export async function createRenderer(
 		setTrack(t) {
 			currentTrack = t;
 			impacts.clear();
+			if (ready) disposeWorld(ready);
+			ready = null;
 			building = buildWorld(t);
 		},
 		setOptions(o) {
-			const prevQ = options.quality;
-			Object.assign(options, o);
-			if (options.quality !== prevQ) {
-				post.dispose();
-				post = createPost(renderer, scene, camera, options.quality, uniforms);
-				updateThickness();
-				applyShadowQuality();
-				makeParticles();
-				building = buildWorld(currentTrack);
-			}
+			const { quality, ...rest } = o;
+			Object.assign(options, rest);
+			if (quality !== undefined) wantQuality = quality;
+			applyQuality();
 		},
 		resize(wd, ht, pr) {
 			width = Math.max(1, wd);
@@ -696,6 +730,8 @@ export async function createRenderer(
 		dispose() {
 			building = null;
 			warmTarget?.dispose();
+			if (ready) disposeWorld(ready);
+			ready = null;
 			if (world) disposeWorld(world);
 			if (retired) disposeWorld(retired.world);
 			post.dispose();

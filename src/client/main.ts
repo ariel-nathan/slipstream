@@ -1199,8 +1199,9 @@ controls.onDeviceChange = () => {
 
 /**
  * Esc / B / Start outside a race: close the open menu, take back a Ready in
- * the lobby, or leave the results / a lost room for the title (in a room
- * that means leaving it, like the "Leave room" button). False: nothing to do.
+ * the lobby, or leave the results (not on Start) / a lost room for the title
+ * (in a room that means leaving it, like the "Leave room" button). False:
+ * nothing to do.
  */
 function menuBack(): boolean {
 	if (overlay === "settings") closeSettings();
@@ -1216,7 +1217,7 @@ function menuBack(): boolean {
 	return true;
 }
 
-controls.onAction = (a: MenuAction, device) => {
+controls.onAction = (a: MenuAction, device, key) => {
 	if (device !== "keyboard") audio.unlock();
 	if (mode === "replay" && !overlay) {
 		replayAction(a, device);
@@ -1232,7 +1233,9 @@ controls.onAction = (a: MenuAction, device) => {
 		return;
 	if (a === "pause") {
 		if (mode === "race" && !overlay) openPause();
-		else menuBack();
+		// Start / P mashed at the finish (the results replace the pause menu)
+		// must not leave the results: only Esc / B / Backspace do.
+		else if (mode !== "results" || overlay || key === "Escape") menuBack();
 		return;
 	}
 	const screen = activeScreen();
@@ -1561,6 +1564,10 @@ function frame(now: number) {
 	)
 		staleUntil = 0;
 	const fresh = staleUntil === 0;
+	// Solo: the worker's restart reports the new race id only after
+	// enterRace() ran, so the race on screen is known once frames are fresh
+	// (its results and Watch replay ask for it). Online, watchRoom decides.
+	if (fresh && !room && mode === "race") shownRace = raceOf();
 	// Spectators get no lap/finish callouts for the kart they watch.
 	if (fresh) tracker.observe(curr, local, mode === "race" && !spectating);
 	let startResult: StartResult | null = null;

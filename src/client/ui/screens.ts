@@ -168,6 +168,7 @@ export class TitleScreen extends Screen {
 
 	setDevice(d: Device): void {
 		const sep = () => h("i", "sep", "·");
+		this.hint.classList.toggle("hint-touch", d === "touch");
 		if (d === "touch")
 			this.hint.replaceChildren(
 				"Drag to steer",

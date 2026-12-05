@@ -112,8 +112,11 @@ export class Controls {
 	 * it doesn't jump the start and stall; an explicit Accel still counts.
 	 */
 	countdown = false;
-	/** Called for edge-triggered menu/UI actions. */
-	onAction: (a: MenuAction, device: Device) => void = () => {};
+	/**
+	 * Called for edge-triggered menu/UI actions (`key`: the keyboard key's
+	 * code, for keyboard actions).
+	 */
+	onAction: (a: MenuAction, device: Device, key?: string) => void = () => {};
 	onDeviceChange: (d: Device) => void = () => {};
 	readonly touch: TouchControls;
 	readonly mouse: MouseSteer;
@@ -181,7 +184,7 @@ export class Controls {
 					a === "left" ||
 					a === "right"
 				)
-					this.onAction(a, "keyboard");
+					this.onAction(a, "keyboard", e.code);
 			}
 			if (e.code === "Tab") this.setDevice("keyboard");
 		});
