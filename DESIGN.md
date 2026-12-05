@@ -86,6 +86,7 @@ Desktop first (keyboard and gamepad). Mobile works from day one on the Low prese
 - Accounts.
 - Lobbies: casual and ranked.
 - Matchmaking.
+- Full mobile optimization and support (performance, touch controls and UI polish, iOS and Android).
 - More to come.
 
 ## Testing
