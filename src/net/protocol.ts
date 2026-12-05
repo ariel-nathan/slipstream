@@ -77,16 +77,22 @@ export interface RoomRules {
 	hostControls: boolean;
 	/** Bots may fill empty seats. */
 	bots: boolean;
+	/**
+	 * A member alone in the lobby starts the race at once (Ready or Start).
+	 * Ranked: no; a lone member's Start counts as Ready and the usual
+	 * countdown runs, so nobody races a match solo before the others join.
+	 */
+	soloStart: boolean;
 }
 
 export function roomRules(kind: RoomKind): RoomRules {
 	switch (kind) {
 		case "private":
-			return { hostControls: true, bots: true };
+			return { hostControls: true, bots: true, soloStart: true };
 		case "casual":
-			return { hostControls: false, bots: true };
+			return { hostControls: false, bots: true, soloStart: true };
 		case "ranked":
-			return { hostControls: false, bots: false };
+			return { hostControls: false, bots: false, soloStart: false };
 	}
 }
 
@@ -107,12 +113,17 @@ export const LOBBY_COUNTDOWN_TICKS = 3 * TICK_RATE;
 export function cleanSettings(s: RoomSettings, kind: RoomKind): RoomSettings {
 	return {
 		seed: s.seed >>> 0,
-		laps: Math.max(1, Math.min(MAX_LAPS, Math.floor(s.laps) || LAPS)),
+		laps: clampInt(s.laps, 1, MAX_LAPS, LAPS),
 		items: s.items,
-		bots: roomRules(kind).bots
-			? Math.max(0, Math.min(MAX_BOTS, Math.floor(s.bots) || 0))
-			: 0,
+		bots: roomRules(kind).bots ? clampInt(s.bots, 0, MAX_BOTS, 0) : 0,
 	};
+}
+
+/** floor(v) clamped to [min, max]; `fallback` if v isn't a finite number. */
+function clampInt(v: number, min: number, max: number, fallback: number) {
+	return Number.isFinite(v)
+		? Math.max(min, Math.min(max, Math.floor(v)))
+		: fallback;
 }
 
 export interface LobbyMember {
@@ -173,6 +184,8 @@ export interface RaceInfo {
 export type ClientMsg =
 	| {
 			type: typeof Msg.Join;
+			/** PROTOCOL_VERSION of the client (decoded; encodeClient always sends ours). */
+			version?: number;
 			name: string;
 			time: number;
 			/** Cosmetic only; the server cleans it (null = none sent). */
@@ -273,10 +286,22 @@ export function botName(slot: number): string {
 	return BOT_NAMES[slot % BOT_NAMES.length] ?? "Bot";
 }
 
+/**
+ * A display name: control and format characters (zero-width, bidi
+ * overrides) stripped, whitespace collapsed, at most MAX_NAME_LENGTH code
+ * points (never half an emoji), "Player" if nothing visible is left.
+ */
 export function cleanName(name: string | undefined): string {
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: strip control chars
-	const n = (name ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim();
-	return n.slice(0, MAX_NAME_LENGTH) || "Player";
+	const n = Array.from(
+		(name ?? "")
+			.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Co}]/gu, "")
+			.replace(/\s+/gu, " ")
+			.trim(),
+	)
+		.slice(0, MAX_NAME_LENGTH)
+		.join("")
+		.trim();
+	return /[^\p{Z}\p{C}\p{M}]/u.test(n) ? n : "Player";
 }
 
 // ---------------------------------------------------------------- encoding
@@ -640,12 +665,12 @@ export function decodeClient(data: Uint8Array): ClientMsg | null {
 		const type = r.u8();
 		switch (type) {
 			case Msg.Join: {
-				r.u8(); // version
+				const version = r.u8();
 				const time = r.f64();
 				const name = cleanName(r.str());
 				// Older clients send no looks; decodeLooks clamps every byte.
 				const looks = r.more() ? decodeLooks(r.rest()) : null;
-				return { type, time, name, looks };
+				return { type, version, time, name, looks };
 			}
 			case Msg.Input: {
 				const raceId = r.u16();
