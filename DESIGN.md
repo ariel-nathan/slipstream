@@ -77,7 +77,7 @@ Desktop first (keyboard and gamepad). Mobile works from day one on the Low prese
 
 1. ✅ Solo time trial on one seeded track: kart feel, drift boost, toon look, 120 fps.
 2. ✅ Bots, the full race loop (countdown, laps, results), and ghost racers (your best flying lap per track, stored locally, with live splits).
-3. 12-kart online rooms over WebTransport, with invite codes.
+3. ✅ 12-kart online rooms over WebTransport (WebSocket fallback), with invite codes and links. Runs against a local room server; public hosting is still undecided. No pre-race lobby yet: joiners spectate until the next race.
 4. A small set of original items (projectile, hazard, boost), more tracks, broadcast-camera replays, and maybe a track editor.
 
 ### Later (backlog, not scheduled)
