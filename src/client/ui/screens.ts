@@ -1,10 +1,16 @@
 /** Title, pause, settings, results and error screens. */
+import {
+	type RuleToggle,
+	SPEED_CLASS_NAMES,
+	TIME_NAMES,
+} from "../../sim/index.ts";
 import type { Action } from "../input/bindings.ts";
 import { actionGlyph, menuGlyph, steerGlyphs } from "../input/glyphs.ts";
 import type { Device } from "../input/index.ts";
 import { formatGap, formatTime, h, ordinal, Text } from "./dom.ts";
 import { kartColor } from "./minimap.ts";
 import { defaultFocus, usable } from "./nav.ts";
+import { RULE_INFO, SPEED_CLASS_NOTE, TIME_NOTE } from "./rulehud.ts";
 import { cleanName, type Settings } from "./settings.ts";
 
 export class Screen {
@@ -201,6 +207,7 @@ export class TitleScreen extends Screen {
 
 	setDevice(d: Device): void {
 		const sep = () => h("i", "sep", "·");
+		this.hint.classList.toggle("hint-touch", d === "touch");
 		if (d === "touch")
 			this.hint.replaceChildren(
 				"Drag to steer",
@@ -328,6 +335,35 @@ export class SettingsScreen extends Screen {
 				"Race your best lap on this track",
 			),
 		);
+		section("Race rules");
+		rows.append(
+			this.row(
+				"Speed class",
+				this.ruleSeg(
+					SPEED_CLASS_NAMES.map((n, i) => [i, n]),
+					() => this.s.rules.speedClass,
+					(v) => {
+						this.s.rules.speedClass = v;
+					},
+				),
+				SPEED_CLASS_NOTE,
+			),
+			this.row(
+				"Time of day",
+				this.ruleSeg(
+					TIME_NAMES.map((n, i) => [i, n]),
+					() => this.s.rules.time,
+					(v) => {
+						this.s.rules.time = v;
+					},
+				),
+				TIME_NOTE,
+			),
+			...RULE_INFO.map(([key, label, note]) =>
+				this.row(label, this.ruleToggle(key), note),
+			),
+			h("div", "row-note rules-foot", "Solo races. From the next race."),
+		);
 		section("Touch");
 		rows.append(
 			this.row(
@@ -447,6 +483,54 @@ export class SettingsScreen extends Screen {
 			this.emit(key);
 		});
 		return b;
+	}
+
+	/** A switch for one race-rule toggle (settings.rules). */
+	private ruleToggle(key: RuleToggle): HTMLElement {
+		const b = h("button", {
+			class: "switch",
+			type: "button",
+			role: "switch",
+			"aria-checked": String(this.s.rules[key]),
+		});
+		b.append(h("span", "knob"));
+		b.addEventListener("click", () => {
+			this.s.rules[key] = !this.s.rules[key];
+			b.setAttribute("aria-checked", String(this.s.rules[key]));
+			this.emit("rules");
+		});
+		this.syncs.push(() =>
+			b.setAttribute("aria-checked", String(this.s.rules[key])),
+		);
+		return b;
+	}
+
+	/** A choice group for a numeric race rule (speed class, time of day). */
+	private ruleSeg(
+		options: [number, string][],
+		get: () => number,
+		set: (v: number) => void,
+	): HTMLElement {
+		const g = h("div", { class: "seg", role: "radiogroup" });
+		const btns: HTMLButtonElement[] = [];
+		const sync = () => {
+			for (const [i, [value]] of options.entries())
+				btns[i]?.setAttribute("aria-checked", String(get() === value));
+		};
+		for (const [value, label] of options) {
+			const b = h("button", { type: "button", role: "radio" }, label);
+			b.addEventListener("click", () => {
+				if (get() === value) return;
+				set(value);
+				sync();
+				this.emit("rules");
+			});
+			btns.push(b);
+			g.append(b);
+		}
+		sync();
+		this.syncs.push(sync);
+		return g;
 	}
 
 	private segmented<

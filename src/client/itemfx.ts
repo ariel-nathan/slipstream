@@ -8,7 +8,7 @@
 import {
 	HIT_SAFE_TICKS,
 	Item,
-	MAX_THINGS,
+	MAX_ALL_THINGS,
 	type Track,
 	type World,
 } from "../sim/index.ts";
@@ -46,9 +46,9 @@ export class ItemFx {
 	private item: number[] = [];
 	private roll: number[] = [];
 	private hit: number[] = [];
-	private things = new Int8Array(MAX_THINGS);
-	private thingS = new Float64Array(MAX_THINGS);
-	private thingLat = new Float64Array(MAX_THINGS);
+	private things = new Int8Array(MAX_ALL_THINGS);
+	private thingS = new Float64Array(MAX_ALL_THINGS);
+	private thingLat = new Float64Array(MAX_ALL_THINGS);
 
 	constructor(private sink: ItemFxSink) {}
 
@@ -112,7 +112,7 @@ export class ItemFx {
 		}
 
 		// Things: others' throws appear, and anything that vanishes pops.
-		for (let j = 0; j < MAX_THINGS; j++) {
+		for (let j = 0; j < MAX_ALL_THINGS; j++) {
 			const t = w.things[j];
 			const kind = t?.kind ?? 0;
 			const was = this.things[j] as number;

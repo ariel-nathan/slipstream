@@ -11,6 +11,7 @@
  * (-1 if it never got round).
  */
 import { portConnection } from "../net/connections.ts";
+import type { RaceRules } from "../sim/index.ts";
 import { botLapTicks } from "../sim/index.ts";
 import { Room } from "./room.ts";
 
@@ -22,6 +23,8 @@ export interface WorkerInit {
 	items?: boolean;
 	/** Track code to race instead of the seed's track. */
 	code?: Uint8Array | null;
+	/** Race rules (default: none). */
+	rules?: RaceRules;
 	port: MessagePort;
 }
 
@@ -56,6 +59,7 @@ globalThis.addEventListener("message", (e: Event) => {
 		code: msg.code ?? null,
 		karts: msg.karts,
 		items: msg.items,
+		rules: msg.rules,
 		restart: "anyone",
 		pausable: true,
 	});

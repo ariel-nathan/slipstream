@@ -33,9 +33,13 @@ function tick(w: World, t: Track, steer: number, buttons: number): KartState {
 	return kart(w);
 }
 
-/** Is the road within `ahead` metres of s nearly straight? */
+/** Is the road within `ahead` metres of s nearly straight, with no jump on it? */
 function straightAhead(t: Track, s: number, ahead: number): boolean {
 	const n = t.count;
+	for (const j of t.jumps) {
+		const d = (((j.s - s) % t.length) + t.length) % t.length;
+		if (d < ahead + 30) return false;
+	}
 	const i0 = Math.floor(s / t.spacing);
 	for (let d = 0; d * t.spacing < ahead; d++)
 		if (Math.abs(t.curvature[(i0 + d) % n] as number) > 1 / 150) return false;
@@ -73,10 +77,12 @@ describe("drift forgiveness", () => {
 		const dir = k0.lateral > 0 ? -1 : 1; // toward the far wall
 		let k = k0;
 		while (k.air < 20) k = tick(w, t, 0, A);
-		// Press and hold Drift + steer while still airborne.
+		// Press and hold Drift while still airborne, stick near centre (Drift +
+		// steer this late in a flight would be an air trick, features.ts).
 		while (k.air > 0) {
-			k = tick(w, t, 80 * dir, A | D);
+			k = tick(w, t, 20 * dir, A | D);
 			expect(k.drift).toBe(0);
+			expect(k.trick).toBe(0);
 		}
 		for (let i = 0; i < 3 && k.drift === 0; i++)
 			k = tick(w, t, 80 * dir, A | D);

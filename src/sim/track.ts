@@ -28,6 +28,7 @@ import type {
 	Environment,
 	Layout,
 	Track,
+	TrackJump,
 	TrackProjection,
 	TrackSample,
 } from "./types.ts";
@@ -40,6 +41,29 @@ const CLEARANCE = 7;
 /** Start straight window behind / ahead of the line (m) that must be calm. */
 const START_BACK = 60;
 const START_AHEAD = 45;
+/*
+ * Ramps (docs/track-design-research.md). Run-up length (m) and lip slope:
+ * min + span * rng. The road falls back to its base level over RAMP_FALL m
+ * past the lip, so at 30 m/s a kart flies ~30 m (~1 s) and lands on the flat.
+ */
+const RAMP_RUN: [number, number] = [15, 4];
+const RAMP_LIP_SLOPE: [number, number] = [0.2, 0.05];
+const RAMP_FALL = 18;
+const RAMP_CHANCE = 0.9;
+/**
+ * Where a ramp fits: straight road from `before` m ahead of the lip to `after`
+ * m past it, no bend sharper than `maxK` (1/m: the landing drifts < 3 m off
+ * line), and a size scale. The full ramp first, then a smaller kicker.
+ */
+const RAMP_FITS: [number, number, number, number][] = [
+	[30, 60, 1 / 150, 1],
+	[22, 42, 1 / 85, 0.8],
+	[18, 34, 1 / 60, 0.7],
+];
+/** Lip at least this far from the start line, behind / ahead (m), and from a crest. */
+const RAMP_START_BEHIND = 140;
+const RAMP_START_AHEAD = 120;
+const RAMP_CREST_GAP = 140;
 
 export const ENVIRONMENTS: readonly Environment[] = [
 	"meadow",
@@ -85,6 +109,15 @@ export interface BuiltShape {
 	start: number;
 	/** Crests: centre and half-width as lap fractions from the start line. */
 	crests: { at: number; half: number }[];
+	/** Ramps: lip as a lap fraction from the start line, run-up and rise (m). */
+	ramps: ShapeRamp[];
+}
+
+/** A ramp of a hand-made track: lip at lap fraction `at` from the line. */
+export interface ShapeRamp {
+	at: number;
+	run: number;
+	rise: number;
 }
 
 /**
@@ -98,6 +131,10 @@ export interface CustomShape {
 	hills: number;
 	/** Number of crests, null = rolled as for a generated track. */
 	crests: number | null;
+	/** Ramps where they are, null = placed as for a generated track. */
+	ramps: ShapeRamp[] | null;
+	/** Seed of the ramp stream (generated tracks use the track seed's). */
+	rampSeed: number;
 	/** Elevation and width offsets (m) by planar arc length on the dense loop. */
 	offsets(
 		x: Float64Array,
@@ -627,14 +664,73 @@ export function buildFromPolygon(
 		if (bestI >= 0)
 			crests.push({ s: bestI * sp2, h: 2.6 + 0.6 * rng(), w: 22 + 4 * rng() });
 	}
+	// A ramp goes on the straightest stretch away from the start: a quadratic
+	// run-up to a lip, then the road falls away (see RAMP_* and the research
+	// notes in docs/track-design-research.md). A crest too close to it goes.
+	// Its own rng keeps the rest of the track (width, theme, name) as it was
+	// before ramps existed.
+	const frng = mulberry32(custom ? custom.rampSeed : hashInt(seed, 0x4a3e));
+	const ramps: { s: number; run: number; rise: number }[] =
+		custom?.ramps?.map((r) => ({
+			s: mod(startS2 + r.at * L2, L2),
+			run: r.run,
+			rise: r.rise,
+		})) ?? [];
+	// Every track gets at least one jump if the road allows.
+	const wantRamp = frng() < RAMP_CHANCE || crests.length === 0;
+	const offset = Math.floor(frng() * n2);
+	const run = RAMP_RUN[0] + RAMP_RUN[1] * frng();
+	const slope = RAMP_LIP_SLOPE[0] + RAMP_LIP_SLOPE[1] * frng();
+	// A full ramp on a long straight, else a smaller kicker on a shorter one.
+	for (const [before, after, maxK, scale] of RAMP_FITS) {
+		if (!wantRamp || ramps.length > 0 || custom?.ramps) break;
+		const landCost = windowMax(
+			absK,
+			Math.round(before / sp2),
+			Math.round(after / sp2),
+		);
+		let bestI = -1;
+		let bestC = maxK;
+		for (let q = 0; q < n2; q++) {
+			const i = (q + offset) % n2;
+			const rel = mod(i * sp2 - startS2 + L2 / 2, L2) - L2 / 2;
+			if (rel > -RAMP_START_BEHIND && rel < RAMP_START_AHEAD) continue;
+			const cc = landCost[i] as number;
+			if (cc < bestC) {
+				bestC = cc;
+				bestI = i;
+			}
+		}
+		if (bestI >= 0)
+			ramps.push({
+				s: bestI * sp2,
+				run: run * scale,
+				rise: (slope * scale * run * scale) / 2,
+			});
+	}
+	const crestOnly = crests.filter(
+		(c) =>
+			!ramps.some(
+				(r) => Math.abs(mod(c.s - r.s + L2 / 2, L2) - L2 / 2) < RAMP_CREST_GAP,
+			),
+	);
 	const elevation = (s: number): number => {
 		let h = (hill(s) - hMid) * hScale;
-		for (const c of crests) {
+		for (const c of crestOnly) {
 			const d = mod(s - c.s + L2 / 2, L2) - L2 / 2;
 			const x = d / c.w;
 			if (x > -1 && x < 1) {
 				const b = 1 - x * x;
 				h += c.h * b * b;
+			}
+		}
+		for (const r of ramps) {
+			const d = mod(s - r.s + L2 / 2, L2) - L2 / 2;
+			if (d > -r.run && d <= 0) {
+				const u = (d + r.run) / r.run;
+				h += r.rise * u * u;
+			} else if (d > 0 && d < RAMP_FALL) {
+				h += r.rise * (1 - smoothstep(d / RAMP_FALL));
 			}
 		}
 		return h;
@@ -669,6 +765,37 @@ export function buildFromPolygon(
 	const count = Math.round(length);
 	const spacing = length / count;
 	const position = resampleClosed(dx, dy, dz, cum3, count, startS3);
+	/** Planar arc length (step 1) to the final arc length from the line. */
+	const finalS = (s2: number): number => {
+		let lo = 0;
+		let hi = m;
+		while (hi - lo > 1) {
+			const mid = (lo + hi) >> 1;
+			if ((cum2[mid] as number) <= s2) lo = mid;
+			else hi = mid;
+		}
+		const a = cum2[lo] as number;
+		const b = cum2[lo + 1] as number;
+		const t = b > a ? (s2 - a) / (b - a) : 0;
+		const s3 =
+			(cum3[lo] as number) +
+			t * ((cum3[lo + 1] as number) - (cum3[lo] as number));
+		return mod(s3 - startS3, length);
+	};
+	const jumps: TrackJump[] = [
+		...ramps.map((r) => ({
+			s: finalS(r.s),
+			run: r.run,
+			rise: r.rise,
+			ramp: true,
+		})),
+		...crestOnly.map((c) => ({
+			s: finalS(c.s),
+			run: c.w * 0.7,
+			rise: c.h,
+			ramp: false,
+		})),
+	].sort((a, b) => a.s - b.s);
 
 	// 6. Frames, curvature, width.
 	const tangent = new Float64Array(count * 3);
@@ -787,6 +914,7 @@ export function buildFromPolygon(
 		width,
 		curvature,
 		gates,
+		jumps,
 		theme: {
 			env,
 			layout,
@@ -804,6 +932,11 @@ export function buildFromPolygon(
 		crests: crests.map((c) => ({
 			at: mod(c.s - startS2, L2) / L2,
 			half: c.w / L2,
+		})),
+		ramps: ramps.map((r) => ({
+			at: mod(r.s - startS2, L2) / L2,
+			run: r.run,
+			rise: r.rise,
 		})),
 	};
 	return { track, score, shape };

@@ -5,6 +5,7 @@
  * Client-side only: it reads sim frames and never feeds anything back.
  */
 import {
+	isDefaultRules,
 	type KartState,
 	TICK_RATE,
 	type Track,
@@ -206,7 +207,9 @@ export class GhostRacer {
 			if (crossed && this.rec) {
 				this.rec.add(w.tick - this.recStart, k);
 				const lap = this.rec.finish(k.lapTick - this.recStart, track.length);
-				if (lap) this.lapDone(lap);
+				// Best laps only count under standard rules (speed classes and
+				// boosts would make the saved ghost unbeatable or trivial).
+				if (lap) this.lapDone(lap, isDefaultRules(w.rules));
 			}
 			this.rec = null;
 			if (!crossed) this.playStart = -1;
@@ -232,10 +235,10 @@ export class GhostRacer {
 		this.rec?.add(w.tick - this.recStart, k);
 	}
 
-	private lapDone(lap: GhostLap): void {
+	private lapDone(lap: GhostLap, standard: boolean): void {
 		const ref = this.playing;
 		if (ref) this.split((lap.ticks - ref.ticks) / TICK_RATE);
-		if (!this.best || lap.ticks < this.best.ticks) {
+		if (standard && (!this.best || lap.ticks < this.best.ticks)) {
 			this.best = lap;
 			this.improved = true;
 			lap.code = this.code;

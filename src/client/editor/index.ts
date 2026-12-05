@@ -3,7 +3,8 @@
  *
  * A top-down plan of the loop: sketch it freehand (simplified to 6-24
  * corners, the gap back to the first corner closes by itself), drag corners,
- * shape the selected corner (roominess, height, width), pick the setting,
+ * shape the selected corner (roominess, height, width), place and move the
+ * track features (boost pads, mud, oil, sweepers, ramps), pick the setting,
  * hills and scenery roll, then test drive it. The road is rebuilt on every
  * change through the same path as races (buildSpec), so what is drawn is the
  * track that will be raced; problems from checkTrack are painted red with a
@@ -19,21 +20,29 @@ import {
 	type Layout,
 	MAX_TRACK_LENGTH,
 	MIN_TRACK_LENGTH,
+	pinToFeature,
+	rampFeature,
 	SPEC_ELEV_MAX,
 	SPEC_ELEV_MIN,
 	SPEC_ELEV_STEP,
 	SPEC_EXTENT,
+	SPEC_FRACTION,
 	SPEC_GRID,
 	SPEC_HILLS_MAX,
+	SPEC_MAX_FEATURES,
 	SPEC_MAX_POINTS,
 	SPEC_PICK_MAX,
+	SPEC_RAMP,
 	SPEC_WIDTH_MAX,
 	SPEC_WIDTH_MIN,
 	SPEC_WIDTH_STEP,
 	type SpecBuild,
+	type SpecFeature,
 	type SpecPoint,
+	type Track,
 	type TrackSpec,
 	toBase64Url,
+	trackFeatures,
 } from "../../sim/index.ts";
 import type { MenuAction } from "../input/index.ts";
 import { formatTime, h } from "../ui/dom.ts";
@@ -55,6 +64,31 @@ const NUDGE = 2;
 const UNDO_MAX = 60;
 /** Pause after the last change before the bot lap runs (ms). */
 const LAP_DELAY_MS = 500;
+
+type Tool = "drag" | "sketch" | "features";
+/** Feature kinds to place: the features system's pins (1-4) and ramps. */
+const FEATURE_KINDS = ["1", "2", "3", "4", String(SPEC_RAMP)] as const;
+const FEATURE_LABEL: Record<number, string> = {
+	1: "Pad",
+	2: "Mud",
+	3: "Oil",
+	4: "Sweeper",
+	[SPEC_RAMP]: "Ramp",
+};
+const FEATURE_NAME: Record<number, string> = {
+	1: "Boost pad",
+	2: "Mud on the inside of a corner",
+	3: "Oil slick",
+	4: "Sweeper gate",
+	[SPEC_RAMP]: "Ramp",
+};
+const FEATURE_COLOR: Record<number, string> = {
+	1: "#4de8ff",
+	2: "#a8743f",
+	3: "#b58cff",
+	4: "#ff4fd8",
+	[SPEC_RAMP]: "#ffb547",
+};
 
 const ENV_LABEL: Record<Environment, string> = {
 	meadow: "Meadow",
@@ -229,7 +263,11 @@ export class Editor extends Screen {
 	private spec: TrackSpec;
 	private build: SpecBuild | null = null;
 	private selected = -1;
-	private tool: "drag" | "sketch" = "drag";
+	private tool: Tool = "drag";
+	/** Selected feature (index into spec.features), -1 none. */
+	private featSel = -1;
+	private featKind = 1;
+	private featDrag: { id: number; moved: boolean } | null = null;
 	private undoStack: TrackSpec[] = [];
 
 	private readonly canvas = h("canvas", {
@@ -242,8 +280,8 @@ export class Editor extends Screen {
 	private readonly backBtn = chip("Back");
 	private readonly toolSeg = seg(
 		"Tool",
-		["drag", "sketch"] as const,
-		(v) => (v === "drag" ? "Drag" : "Sketch"),
+		["drag", "sketch", "features"] as const,
+		(v) => (v === "drag" ? "Drag" : v === "sketch" ? "Sketch" : "Features"),
 		(v) => this.setTool(v),
 	);
 	private readonly clear = chip("Clear");
@@ -259,6 +297,26 @@ export class Editor extends Screen {
 	private readonly widthVal = h("span", "slider-v");
 	private readonly cornerRows: HTMLElement;
 	private readonly remove = chip("Delete corner");
+
+	private readonly featHead = h("div", "section", "Features");
+	private readonly featNote = h("div", "ed-note");
+	private readonly featSeg = seg(
+		"Feature to place",
+		FEATURE_KINDS,
+		(v) => FEATURE_LABEL[Number(v)] ?? v,
+		(v) => {
+			this.featKind = Number(v);
+			this.featSeg.set(v);
+		},
+	);
+	private readonly featRemove = chip("Remove");
+	private readonly featAuto = chip("Place automatically");
+	private readonly featRows = h(
+		"div",
+		"ed-feat",
+		this.featSeg.el,
+		h("div", "ed-actions", this.featRemove, this.featAuto),
+	);
 
 	private readonly envSeg = seg(
 		"Setting",
@@ -355,6 +413,9 @@ export class Editor extends Screen {
 				this.cornerHead,
 				this.cornerNote,
 				this.cornerRows,
+				this.featHead,
+				this.featNote,
+				this.featRows,
 				h("div", "section", "Track"),
 				row("Setting", this.envSeg.el),
 				row("Style", this.layoutSeg.el),
@@ -397,6 +458,15 @@ export class Editor extends Screen {
 		corner(this.elev, "elev");
 		corner(this.width, "width");
 		this.remove.addEventListener("click", () => this.deleteSelected());
+		this.featSeg.set("1");
+		this.featRemove.addEventListener("click", () => this.deleteFeature());
+		this.featAuto.addEventListener("click", () => {
+			if (this.spec.features === null) return;
+			this.featSel = -1;
+			this.change((s) => {
+				s.features = null;
+			});
+		});
 		let hillsStarted = false;
 		this.hills.addEventListener("input", () => {
 			if (!hillsStarted) this.pushUndo();
@@ -439,7 +509,8 @@ export class Editor extends Screen {
 		});
 		c.addEventListener("keydown", (e) => {
 			if (e.key === "Delete" || e.key === "Backspace") {
-				this.deleteSelected();
+				if (this.tool === "features") this.deleteFeature();
+				else this.deleteSelected();
 				e.preventDefault();
 			}
 		});
@@ -460,6 +531,7 @@ export class Editor extends Screen {
 		this.spec = clone(spec);
 		this.undoStack = [];
 		this.selected = -1;
+		this.featSel = -1;
 		this.setTool(spec.points.length === 0 ? "sketch" : "drag");
 		this.show();
 		this.rebuild();
@@ -470,6 +542,12 @@ export class Editor extends Screen {
 	back(): boolean {
 		if (this.stroke) {
 			this.stroke = null;
+			this.queue();
+			return true;
+		}
+		if (this.featSel >= 0) {
+			this.featSel = -1;
+			this.refreshPanel();
 			this.queue();
 			return true;
 		}
@@ -485,6 +563,7 @@ export class Editor extends Screen {
 	 * the arrows / d-pad move it. True if the action was used.
 	 */
 	action(a: MenuAction): boolean {
+		if (this.tool === "features") return this.featureAction(a);
 		const n = this.spec.points.length;
 		if ((a === "shoulderL" || a === "shoulderR") && n > 0) {
 			const dir = a === "shoulderL" ? -1 : 1;
@@ -549,11 +628,12 @@ export class Editor extends Screen {
 		if (!s) return;
 		this.spec = s;
 		if (this.selected >= s.points.length) this.selected = -1;
+		if (this.featSel >= (s.features?.length ?? 0)) this.featSel = -1;
 		this.rebuild();
 		this.fit();
 	}
 
-	private setTool(t: "drag" | "sketch"): void {
+	private setTool(t: Tool): void {
 		this.tool = t;
 		this.toolSeg.set(t);
 		this.queue();
@@ -570,7 +650,6 @@ export class Editor extends Screen {
 		if (this.selected < 0 || this.spec.points.length <= 4) return;
 		this.pushUndo();
 		this.spec.points.splice(this.selected, 1);
-		this.spec.start = null;
 		this.selected = Math.min(this.selected, this.spec.points.length - 1);
 		this.rebuild();
 	}
@@ -578,6 +657,14 @@ export class Editor extends Screen {
 	/** Rebuild the road from the spec (every change), then redraw. */
 	private rebuild(): void {
 		this.build = this.spec.points.length > 0 ? buildSpec(this.spec) : null;
+		// A reshaped loop whose start is no longer calm: back to the calmest stretch.
+		if (
+			this.spec.start !== null &&
+			this.build?.issues.some((i) => i.kind === "start")
+		) {
+			this.spec.start = null;
+			this.build = buildSpec(this.spec);
+		}
 		this.refreshPanel();
 		this.scheduleLap();
 		this.queue();
@@ -607,7 +694,22 @@ export class Editor extends Screen {
 	private refreshPanel(): void {
 		const s = this.spec;
 		const p = s.points[this.selected];
-		this.cornerRows.hidden = !p;
+		const feats = this.tool === "features";
+		this.cornerHead.hidden = feats;
+		this.cornerNote.hidden = feats;
+		this.featHead.hidden = !feats;
+		this.featNote.hidden = !feats;
+		this.featRows.hidden = !feats;
+		const fs = s.features?.[this.featSel];
+		this.featNote.textContent =
+			s.features === null
+				? "Placed automatically. Tap the road to add one or tap one to move it."
+				: fs
+					? `${FEATURE_NAME[fs.kind] ?? "Feature"}: drag it along the road.`
+					: `${s.features.length} placed. Tap the road to add one.`;
+		this.featRemove.disabled = !fs;
+		this.featAuto.disabled = s.features === null;
+		this.cornerRows.hidden = !p || feats;
 		this.cornerNote.textContent = p
 			? `Corner ${this.selected + 1} of ${s.points.length}`
 			: s.points.length
@@ -654,9 +756,11 @@ export class Editor extends Screen {
 		this.hint.textContent =
 			this.tool === "sketch"
 				? "Draw your loop in one stroke. It closes by itself."
-				: s.points.length
-					? "Drag corners · drag a + to add one · tap a corner to shape it"
-					: "";
+				: feats
+					? "Tap the road to place · drag to move · Delete removes"
+					: s.points.length
+						? "Drag corners · drag a + to add one · tap a corner to shape it"
+						: "";
 	}
 
 	// ------------------------------------------------------------ pointer
@@ -709,6 +813,10 @@ export class Editor extends Screen {
 	private down(e: PointerEvent): void {
 		if (e.button !== 0 && e.pointerType === "mouse") return;
 		this.canvas.focus({ preventScroll: true });
+		if (this.tool === "features") {
+			if (this.featureDown(e)) this.canvas.setPointerCapture(e.pointerId);
+			return;
+		}
 		const target = this.tool === "sketch" ? null : this.hit(e);
 		if (target?.kind === "point") {
 			this.select(target.index);
@@ -725,7 +833,6 @@ export class Editor extends Screen {
 				elev: Math.round((a.elev + b.elev) / 2),
 				width: Math.round((a.width + b.width) / 2),
 			});
-			this.spec.start = null;
 			this.select(target.index + 1);
 			this.drag = { index: target.index + 1, moved: true, id: e.pointerId };
 			this.rebuild();
@@ -746,6 +853,10 @@ export class Editor extends Screen {
 			if (Math.hypot(p[0] - last[0], p[1] - last[1]) * this.view.scale > 3)
 				this.stroke.push(p);
 			this.queue();
+			return;
+		}
+		if (this.featDrag && e.pointerId === this.featDrag.id) {
+			this.featureMove(e);
 			return;
 		}
 		const d = this.drag;
@@ -791,10 +902,227 @@ export class Editor extends Screen {
 			} else this.queue();
 		}
 		if (this.drag && e.pointerId === this.drag.id) {
-			if (this.drag.moved) this.spec.start = null;
 			this.drag = null;
 			this.rebuild();
 		}
+		if (this.featDrag && e.pointerId === this.featDrag.id) this.featDrag = null;
+	}
+
+	// ------------------------------------------------------------ features
+
+	/** Auto-placed features become explicit, so they can be edited. */
+	private materialize(): void {
+		if (this.spec.features) return;
+		const b = this.build;
+		const t = b?.track;
+		this.spec.features = t
+			? [
+					...b.ramps.map((r) => rampFeature(r.at, r.run, r.rise)),
+					...(t.features ?? []).map((f) => pinToFeature(f, t.length)),
+				].slice(0, SPEC_MAX_FEATURES)
+			: [];
+	}
+
+	/** Nearest road sample to (x, z) on the plan: arc length, lateral, distance. */
+	private project(
+		t: Track,
+		x: number,
+		z: number,
+	): { s: number; lat: number; d: number; i: number } {
+		const P = t.position;
+		let best = 0;
+		let bestD = Number.POSITIVE_INFINITY;
+		for (let i = 0; i < t.count; i++) {
+			const dx = x - (P[i * 3] as number);
+			const dz = z - (P[i * 3 + 2] as number);
+			const d = dx * dx + dz * dz;
+			if (d < bestD) {
+				bestD = d;
+				best = i;
+			}
+		}
+		const o = best * 3;
+		const dx = x - (P[o] as number);
+		const dz = z - (P[o + 2] as number);
+		const rx = t.right[o] as number;
+		const rz = t.right[o + 2] as number;
+		const tx = t.tangent[o] as number;
+		const tz = t.tangent[o + 2] as number;
+		const rl = Math.hypot(rx, rz) || 1;
+		const tl = Math.hypot(tx, tz) || 1;
+		const s = best * t.spacing + (dx * tx + dz * tz) / tl;
+		return {
+			s: ((s % t.length) + t.length) % t.length,
+			lat: (dx * rx + dz * rz) / rl,
+			d: Math.sqrt(bestD),
+			i: best,
+		};
+	}
+
+	/** Plan position of a point `lat` m across the road at arc length s. */
+	private roadPoint(t: Track, s: number, lat: number): [number, number] {
+		const i =
+			Math.floor((((s % t.length) + t.length) % t.length) / t.spacing) %
+			t.count;
+		const o = i * 3;
+		const rx = t.right[o] as number;
+		const rz = t.right[o + 2] as number;
+		const rl = Math.hypot(rx, rz) || 1;
+		return [
+			(t.position[o] as number) + (rx / rl) * lat,
+			(t.position[o + 2] as number) + (rz / rl) * lat,
+		];
+	}
+
+	/** Where a spec feature sits on the plan (ramps: near their lip). */
+	private featurePoint(t: Track, f: SpecFeature): [number, number] {
+		const s = (f.s / SPEC_FRACTION) * t.length;
+		const i = Math.floor(s / t.spacing) % t.count;
+		const half = (t.width[i] as number) / 2;
+		const lat =
+			f.kind === 2
+				? Math.sign(f.lateral || 1) * half * 0.6
+				: f.kind === 1 || f.kind === 3
+					? f.lateral
+					: 0;
+		return this.roadPoint(t, s + (f.kind === 2 ? 10 : 0), lat);
+	}
+
+	/** Place / move a feature of `kind` at arc length s, lateral lat. */
+	private placeFeature(
+		f: SpecFeature,
+		kind: number,
+		s: number,
+		lat: number,
+		length: number,
+	): void {
+		const frac = (((s / length) % 1) + 1) % 1;
+		if (kind === SPEC_RAMP) {
+			const keep = f.kind === SPEC_RAMP;
+			const r = rampFeature(frac, keep ? 8 + f.param : 16, 2);
+			if (keep) r.lateral = f.lateral;
+			Object.assign(f, r);
+			return;
+		}
+		f.kind = kind;
+		f.s = Math.round(frac * SPEC_FRACTION) % SPEC_FRACTION;
+		f.lateral =
+			kind === 2
+				? lat < 0
+					? -4
+					: 4
+				: kind === 4
+					? 0
+					: Math.max(-8, Math.min(7, Math.round(lat)));
+	}
+
+	private hitFeature(e: PointerEvent, t: Track): number {
+		const r = this.canvas.getBoundingClientRect();
+		const mx = e.clientX - r.left;
+		const my = e.clientY - r.top;
+		let best = -1;
+		let bestD = e.pointerType === "touch" ? 26 : 16;
+		(this.spec.features ?? []).forEach((f, i) => {
+			const [sx, sy] = this.toScreen(...this.featurePoint(t, f));
+			const d = Math.hypot(sx - mx, sy - my);
+			if (d < bestD) {
+				bestD = d;
+				best = i;
+			}
+		});
+		return best;
+	}
+
+	private featureDown(e: PointerEvent): boolean {
+		const t = this.build?.track;
+		if (!t) return false;
+		const [x, z] = this.toWorld(e);
+		const p = this.project(t, x, z);
+		const onRoad = p.d < (t.width[p.i] as number) / 2 + 4;
+		if (this.spec.features === null) {
+			if (!onRoad) return false;
+			this.pushUndo();
+			this.materialize();
+		}
+		let hit = this.hitFeature(e, t);
+		if (hit < 0) {
+			const list = this.spec.features as SpecFeature[];
+			if (!onRoad || list.length >= SPEC_MAX_FEATURES) {
+				this.featSel = -1;
+				this.refreshPanel();
+				this.queue();
+				return false;
+			}
+			this.pushUndo();
+			const f: SpecFeature = { kind: 1, s: 0, lateral: 0, param: 0 };
+			if (this.featKind === 2) f.param = 5;
+			this.placeFeature(f, this.featKind, p.s, p.lat, t.length);
+			list.push(f);
+			hit = list.length - 1;
+			this.featDrag = { id: e.pointerId, moved: true };
+		} else this.featDrag = { id: e.pointerId, moved: false };
+		this.featSel = hit;
+		this.rebuild();
+		return true;
+	}
+
+	private featureMove(e: PointerEvent): void {
+		const t = this.build?.track;
+		const f = this.spec.features?.[this.featSel];
+		const d = this.featDrag;
+		if (!t || !f || !d) return;
+		if (!d.moved) this.pushUndo();
+		d.moved = true;
+		const [x, z] = this.toWorld(e);
+		const p = this.project(t, x, z);
+		this.placeFeature(f, f.kind, p.s, p.lat, t.length);
+		this.rebuild();
+	}
+
+	private deleteFeature(): void {
+		const list = this.spec.features;
+		if (!list || this.featSel < 0 || this.featSel >= list.length) return;
+		this.pushUndo();
+		list.splice(this.featSel, 1);
+		this.featSel = Math.min(this.featSel, list.length - 1);
+		this.rebuild();
+	}
+
+	/** Shoulders pick a feature; with the plan focused arrows move it. */
+	private featureAction(a: MenuAction): boolean {
+		const t = this.build?.track;
+		if (a === "faceX") {
+			this.undo();
+			return true;
+		}
+		if ((a === "shoulderL" || a === "shoulderR") && t) {
+			if (this.spec.features === null) {
+				this.pushUndo();
+				this.materialize();
+			}
+			const n = this.spec.features?.length ?? 0;
+			if (n === 0) return true;
+			const dir = a === "shoulderL" ? -1 : 1;
+			this.featSel =
+				this.featSel < 0 ? (dir > 0 ? 0 : n - 1) : (this.featSel + dir + n) % n;
+			this.rebuild();
+			if (document.activeElement !== this.canvas)
+				this.canvas.focus({ preventScroll: true });
+			return true;
+		}
+		if (document.activeElement !== this.canvas) return false;
+		if (a === "confirm") return true;
+		const f = this.spec.features?.[this.featSel];
+		if (!f || !t) return false;
+		const ds = a === "up" ? NUDGE : a === "down" ? -NUDGE : 0;
+		const dl = a === "right" ? 1 : a === "left" ? -1 : 0;
+		if (ds === 0 && dl === 0) return false;
+		this.pushUndo();
+		const s = (f.s / SPEC_FRACTION) * t.length + ds;
+		const lat = f.kind === 2 ? f.lateral + dl * 8 : f.lateral + dl;
+		this.placeFeature(f, f.kind, s, lat, t.length);
+		this.rebuild();
+		return true;
 	}
 
 	// ------------------------------------------------------------ drawing
@@ -921,11 +1249,7 @@ export class Editor extends Screen {
 				for (let o = 0; o <= len; o += 2)
 					seg((is.from + o) % n, 3, "rgba(255,77,106,0.85)");
 			}
-			// Crests (jumps): amber ticks across the road.
-			for (const cr of b.crests) {
-				const i = Math.round(cr.at * n) % n;
-				this.across(t, i, 1.4, "#ffb547", 4);
-			}
+			this.drawFeatures(t);
 			// Start line and the direction of travel.
 			this.across(t, 0, 1.2, "#ffffff", 4);
 			const [ax, ay] = S(P[0] as number, P[2] as number);
@@ -1046,6 +1370,82 @@ export class Editor extends Screen {
 		}
 	}
 
+	/** Features as they will race (trackFeatures), jumps, and the selection. */
+	private drawFeatures(t: Track): void {
+		const g = this.ctx;
+		const v = this.view;
+		const n = t.count;
+		const at = (s: number) =>
+			Math.floor((((s % t.length) + t.length) % t.length) / t.spacing) % n;
+		// Ramps: the run-up shaded, the lip in amber. Crests: a fainter tick.
+		for (const j of t.jumps) {
+			if (j.ramp) {
+				g.strokeStyle = "rgba(255,181,71,0.35)";
+				g.lineCap = "butt";
+				const a = this.toScreen(...this.roadPoint(t, j.s - j.run, 0));
+				const b = this.toScreen(...this.roadPoint(t, j.s, 0));
+				g.lineWidth = Math.max(3, (t.width[at(j.s)] as number) * v.scale);
+				g.beginPath();
+				g.moveTo(a[0], a[1]);
+				g.lineTo(b[0], b[1]);
+				g.stroke();
+				g.lineCap = "round";
+			}
+			this.across(
+				t,
+				at(j.s),
+				1.4,
+				j.ramp ? "#ffb547" : "rgba(255,181,71,0.55)",
+				j.ramp ? 5 : 3,
+			);
+		}
+		for (const f of trackFeatures(t)) {
+			const color = FEATURE_COLOR[f.kind] ?? "#ffffff";
+			if (f.kind === 4) {
+				// A sweeper: its bumper, and the line it swings along.
+				const mid = f.s + f.len / 2;
+				const a = this.toScreen(...this.roadPoint(t, mid, f.lat - f.amp));
+				const b = this.toScreen(...this.roadPoint(t, mid, f.lat + f.amp));
+				g.strokeStyle = "rgba(255,79,216,0.45)";
+				g.lineWidth = 2;
+				g.beginPath();
+				g.moveTo(a[0], a[1]);
+				g.lineTo(b[0], b[1]);
+				g.stroke();
+				const c = this.toScreen(...this.roadPoint(t, mid, f.lat));
+				g.fillStyle = color;
+				g.beginPath();
+				g.arc(c[0], c[1], Math.max(3, f.half * v.scale), 0, Math.PI * 2);
+				g.fill();
+				continue;
+			}
+			g.strokeStyle = color;
+			g.lineCap = "butt";
+			g.lineWidth = Math.max(3, 2 * f.half * v.scale);
+			g.beginPath();
+			const steps = Math.max(1, Math.ceil(f.len / 3));
+			for (let k = 0; k <= steps; k++) {
+				const [sx, sy] = this.toScreen(
+					...this.roadPoint(t, f.s + (k / steps) * f.len, f.lat),
+				);
+				if (k === 0) g.moveTo(sx, sy);
+				else g.lineTo(sx, sy);
+			}
+			g.stroke();
+			g.lineCap = "round";
+		}
+		const sel =
+			this.tool === "features" ? this.spec.features?.[this.featSel] : null;
+		if (sel) {
+			const [sx, sy] = this.toScreen(...this.featurePoint(t, sel));
+			g.strokeStyle = "#ffffff";
+			g.lineWidth = 2.5;
+			g.beginPath();
+			g.arc(sx, sy, 12, 0, Math.PI * 2);
+			g.stroke();
+		}
+	}
+
 	/** A short bar across the road at sample i. */
 	private across(
 		t: NonNullable<SpecBuild["track"]>,
@@ -1116,6 +1516,8 @@ const CSS = `
 .editor input[type="range"] { width: 120px; }
 .editor .slider-v { width: 52px; }
 .editor .ed-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.editor .ed-feat { display: flex; flex-direction: column; gap: 8px; }
+.editor .ed-feat .seg { align-self: flex-start; flex-wrap: wrap; }
 .editor .ed-meter { margin-top: 8px; }
 .editor .ed-meter-bar { position: relative; height: 8px; border-radius: 99px; background: rgba(255,255,255,0.08); overflow: hidden; }
 .editor .ed-meter-ok { position: absolute; top: 0; bottom: 0; left: ${(MIN_TRACK_LENGTH / (MAX_TRACK_LENGTH * 1.1)) * 100}%;

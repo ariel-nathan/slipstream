@@ -27,6 +27,7 @@ import {
 	type Track,
 	type TrackSpec,
 	toBase64Url,
+	trackFeatures,
 	trackFromSpec,
 } from "../src/sim/index.ts";
 
@@ -100,15 +101,15 @@ function fingerprint(t: Track): string {
 }
 
 test("seeded tracks are bit-identical to before track codes", () => {
-	// Golden values recorded before the refactor. If track generation is
+	// Golden values recorded from main (ramps included) before track codes. If track generation is
 	// changed on purpose, regenerate them.
 	const golden: Record<number, string> = {
-		1: "1396:f6b61e00:Amfall Col",
-		7: "1319:be3fd997:Sorrristone Badlands",
-		42: "1419:3072d6e:Junhaven Coast",
-		1234: "1184:33fdd4f2:Verrisand Point",
-		31337: "1304:8c149c36:Brinlomouth Shores",
-		99999: "1432:9ccb065b:Brinverdust Mesa",
+		1: "1396:537b0142:Amfall Col",
+		7: "1318:137e9046:Sorrristone Badlands",
+		42: "1419:68f28cd9:Junhaven Coast",
+		1234: "1184:d6aef12b:Verrisand Point",
+		31337: "1304:78d142d7:Brinlomouth Shores",
+		99999: "1432:8167e73:Brinverdust Mesa",
 	};
 	for (const [seed, fp] of Object.entries(golden))
 		expect(fingerprint(generateTrack(Number(seed)))).toBe(fp);
@@ -135,6 +136,14 @@ test("specFromSeed -> trackFromSpec gives back the seed's track", () => {
 		}
 		expect(lateral).toBeLessThan(1);
 		expect(height).toBeLessThan(0.5);
+		// Same jumps and features, in the same places (to the code's grid).
+		expect(t.jumps.map((j) => j.ramp)).toEqual(g.jumps.map((j) => j.ramp));
+		const fa = trackFeatures(g);
+		const fb = trackFeatures(t);
+		expect(fb.map((f) => f.kind)).toEqual(fa.map((f) => f.kind));
+		fa.forEach((f, i) => {
+			expect(Math.abs((fb[i]?.s ?? 0) - f.s)).toBeLessThan(3);
+		});
 	}
 });
 

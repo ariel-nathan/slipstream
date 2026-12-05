@@ -1633,6 +1633,17 @@ html[data-hand="left"] .touch-brake {
 	.hint {
 		display: none;
 	}
+	/* Touch: the controls in one compact line (phones never see a keyboard's). */
+	.hint.hint-touch {
+		display: flex;
+		flex-wrap: nowrap;
+		white-space: nowrap;
+		left: calc(var(--sl) + 22px);
+		right: calc(var(--sr) + 22px);
+		bottom: calc(var(--sb) + 12px);
+		font-size: 12px;
+		gap: 8px;
+	}
 	.place-n {
 		font-size: 60px;
 	}

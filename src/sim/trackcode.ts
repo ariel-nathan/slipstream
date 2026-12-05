@@ -15,9 +15,13 @@
  *            0 tight .. 31 roomy), elevation i5 (0.75 m steps), width i3
  *            (0.5 m steps)                                    35 bits each
  *   features u1 present; if set u5 count, then per feature kind u4, s u12
- *            (lap fraction x 4096), lateral i4 (m), param u4; a feature pin
- *            each (featureToPin). Absent = features are placed
- *            automatically (the default).
+ *            (lap fraction x 4096), lateral i4, param u4. Kinds 1-4 are
+ *            feature pins (featureToPin: 1 pad, 2 mud, 3 oil, 4 sweeper
+ *            gate); kind 5 is a ramp (lip at s as a fraction of the planar
+ *            loop from the line, run-up 8 + param m, rise 0.5 + 0.25 x
+ *            (lateral + 8) m). Absent = ramps and features are placed
+ *            automatically from hillSeed (the default); present = exactly
+ *            these (crests stay with the crests field).
  *   padding  zero bits to a byte boundary
  *   crc      CRC-8 (poly 0x07) of every byte before it
  *
@@ -71,11 +75,11 @@ export interface SpecPoint {
 
 /**
  * A placed track feature, as the features system's FeaturePin stores it
- * (kind 1 boost pad, 2 mud, 3 oil, 4 sweeper gate), quantized for the code.
- * Jumps aren't features: they come with the hills (hillSeed, crests).
+ * (kind 1 boost pad, 2 mud, 3 oil, 4 sweeper gate), or a ramp (kind 5,
+ * SPEC_RAMP), quantized for the code. Crests come with the hills.
  */
 export interface SpecFeature {
-	/** FeaturePin.kind (0..15). */
+	/** FeaturePin.kind, or SPEC_RAMP (0..15). */
 	kind: number;
 	/** Lap position: fraction of the lap x SPEC_FRACTION (0..4095). */
 	s: number;
@@ -98,6 +102,29 @@ export interface FeaturePinLike {
 
 const MUD = 2;
 const GATE = 4;
+/** SpecFeature.kind of a ramp (not a feature pin: it shapes the road). */
+export const SPEC_RAMP = 5;
+/** Feature pin kinds a code may carry (Feature.Pad .. Feature.Sweeper). */
+export const SPEC_PIN_KINDS: readonly number[] = [1, 2, 3, 4];
+
+/** A ramp feature's run-up and rise (m). */
+export function rampSize(f: SpecFeature): { run: number; rise: number } {
+	return { run: 8 + f.param, rise: 0.5 + 0.25 * (f.lateral + 8) };
+}
+
+/** A ramp with its lip at lap fraction `at` (planar, from the line). */
+export function rampFeature(
+	at: number,
+	run: number,
+	rise: number,
+): SpecFeature {
+	return {
+		kind: SPEC_RAMP,
+		s: Math.round((((at % 1) + 1) % 1) * SPEC_FRACTION) % SPEC_FRACTION,
+		lateral: Math.max(-8, Math.min(7, Math.round((rise - 0.5) / 0.25) - 8)),
+		param: Math.max(0, Math.min(15, Math.round(run - 8))),
+	};
+}
 
 /** A code's feature as a pin on a track `length` m long (and back, quantized). */
 export function featureToPin(f: SpecFeature, length: number): FeaturePinLike {

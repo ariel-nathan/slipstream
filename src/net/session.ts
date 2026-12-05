@@ -10,7 +10,13 @@
  *
  * The main thread never steps the authoritative sim, it only predicts.
  */
-import type { Input, ReplayChunk, Track, World } from "../sim/index.ts";
+import type {
+	Input,
+	RaceRules,
+	ReplayChunk,
+	Track,
+	World,
+} from "../sim/index.ts";
 import {
 	botLapTicks,
 	MAX_KARTS,
@@ -45,6 +51,8 @@ export interface SessionOptions {
 	looks?: Looks;
 	/** Items on (default true). Online: applies when the room is new. */
 	items?: boolean;
+	/** Solo: race rules for the first race (default: none). */
+	rules?: RaceRules;
 	/** Solo only: run the Room in this thread instead of a Web Worker (debugging). */
 	inline?: boolean;
 }
@@ -76,10 +84,16 @@ export interface Session {
 	 * Ask the server for a new race (same or new seed). Asynchronous: the new
 	 * race (raceId + 1, maybe a new `track`) shows up a few ms later. Online
 	 * rooms only honour it when nobody else is racing (spectators don't count).
-	 * `items` turns items on or off from that race on (omit to keep). `code`
-	 * races a hand-made track instead of the seed's (trackcode.ts).
+	 * `items` turns items on or off from that race on (omit to keep),
+	 * `rules` sets the race rules (solo rooms; online the lobby host does),
+	 * and `code` races a hand-made track instead of the seed's (trackcode.ts).
 	 */
-	restart(seed?: number, items?: boolean, code?: Uint8Array | null): void;
+	restart(
+		seed?: number,
+		items?: boolean,
+		rules?: RaceRules,
+		code?: Uint8Array | null,
+	): void;
 	/** The current race's track code (null: the seed's generated track). */
 	readonly code?: Uint8Array | null;
 	close(): void;
@@ -192,7 +206,8 @@ function wrap(client: NetClient, dispose: () => void): NetSession {
 		startNow: () => client.startNow(),
 		setInput: (input) => client.setInput(input),
 		update: (now) => client.update(now),
-		restart: (seed, items, code) => client.restart(seed, items, code),
+		restart: (seed, items, rules, code) =>
+			client.restart(seed, items, rules, code),
 		setPaused: (paused) => client.setPaused(paused),
 		fetchReplay: (raceId, from) => client.fetchReplay(raceId, from),
 		close() {
@@ -225,6 +240,7 @@ async function startWorker(
 	name: string | undefined,
 	items: boolean,
 	looks: Looks | undefined,
+	rules: RaceRules | undefined,
 	code: Uint8Array | null,
 ): Promise<NetSession> {
 	const worker = new Worker(workerUrl(), { type: "module", name: "room" });
@@ -232,7 +248,7 @@ async function startWorker(
 	const conn = portConnection(channel.port1);
 	const client = new NetClient(conn, { name, looks });
 	worker.postMessage(
-		{ type: "init", seed, karts, items, code, port: channel.port2 },
+		{ type: "init", seed, karts, items, rules, code, port: channel.port2 },
 		[channel.port2],
 	);
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -270,6 +286,7 @@ async function startInline(
 	name: string | undefined,
 	items: boolean,
 	looks: Looks | undefined,
+	rules: RaceRules | undefined,
 	code: Uint8Array | null,
 ): Promise<NetSession> {
 	const { Room } = await import("../server/room.ts");
@@ -278,6 +295,7 @@ async function startInline(
 		code,
 		karts,
 		items,
+		rules,
 		restart: "anyone",
 		pausable: true,
 	});
@@ -337,6 +355,7 @@ export async function createLocalSession(
 				opts.name,
 				items,
 				opts.looks,
+				opts.rules,
 				opts.code ?? null,
 			);
 		} catch (e) {
@@ -349,6 +368,7 @@ export async function createLocalSession(
 		opts.name,
 		items,
 		opts.looks,
+		opts.rules,
 		opts.code ?? null,
 	);
 }

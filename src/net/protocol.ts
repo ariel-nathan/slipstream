@@ -7,11 +7,16 @@
  * tells races apart so stale packets from a previous race are ignored.
  */
 import {
+	cleanRules,
+	DEFAULT_RULES,
 	type Input,
 	LAPS,
 	MAX_KARTS,
 	MAX_LAPS,
+	type RaceRules,
 	type ReplayChunk,
+	ruleFlags,
+	rulesFromBytes,
 	SPEC_MAX_BYTES,
 	TICK_RATE,
 } from "../sim/index.ts";
@@ -21,10 +26,15 @@ import { decodeLooks, encodeLooks, LOOKS_BYTES, type Looks } from "./looks.ts";
  * v5: pre-race lobby (Lobby, Ready, Settings, Start), laps in RaceInfo, RTT in Ping.
  * v6: Join carries the player's Looks; RaceInfo and Lobby carry looks.
  * v7: world encoding v6 (per-kart lapTick and gateTick).
- * v8: track codes: settings, race info, Restart and replay chunks carry an
+ * v8: world encoding v7 (per-kart slip and trick) and track features (pads, mud,
+ *     oil, sweepers, ramps) that change the race, so older peers must not mix in.
+ * v8: race rules (speed class, time of day, mechanic toggles) in RoomSettings,
+ *     RaceInfo and Restart; world encoding v7.
+ * v9: both of the above together (world encoding v8).
+ * v10: track codes: settings, race info, Restart and replay chunks carry an
  *     optional code (a hand-made track; the seed is then derived from it).
  */
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 10;
 
 /** Server sends a snapshot every this many ticks (60 Hz / 2 = 30 Hz). */
 export const SNAPSHOT_INTERVAL = 2;
@@ -114,7 +124,13 @@ export interface RoomSettings {
 	/** Bots to add to the grid (MAX_BOTS = fill every empty seat). */
 	bots: number;
 	/**
-	 * v8: a track code (trackcode.ts) to race instead of the seed's track;
+	/**
+	 * Optional mechanics (v8; absent = defaults). cleanSettings always fills
+	 * it in; ranked rooms always race the defaults.
+	 */
+	rules?: RaceRules;
+	/**
+	 * v10: a track code (trackcode.ts) to race instead of the seed's track;
 	 * the room checks it and sets `seed` to customSeed(code). Private rooms only.
 	 */
 	code?: Uint8Array | null;
@@ -124,13 +140,17 @@ export const MAX_BOTS = MAX_KARTS - 1;
 /** The lobby counts down this long once everyone is ready. */
 export const LOBBY_COUNTDOWN_TICKS = 3 * TICK_RATE;
 
-/** Settings made safe for a room of `kind` (clamped; ranked has no bots). */
+/**
+ * Settings made safe for a room of `kind` (clamped; ranked has no bots and
+ * races the default rules, so ratings stay comparable).
+ */
 export function cleanSettings(s: RoomSettings, kind: RoomKind): RoomSettings {
 	return {
 		seed: s.seed >>> 0,
 		laps: clampInt(s.laps, 1, MAX_LAPS, LAPS),
 		items: s.items,
 		bots: roomRules(kind).bots ? clampInt(s.bots, 0, MAX_BOTS, 0) : 0,
+		rules: kind === "ranked" ? cleanRules(DEFAULT_RULES) : cleanRules(s.rules),
 		// Ranked and casual rooms race seeds only.
 		code:
 			kind === "private" && s.code && s.code.length <= SPEC_MAX_BYTES
@@ -205,6 +225,8 @@ export interface RaceInfo {
 	spectators: string[];
 	/** Laps this race (World.laps). */
 	laps: number;
+	/** Race rules this race (World.rules; v8). */
+	rules: RaceRules;
 	/**
 	 * Per kart index: the looks of the player who has (or had) the seat this
 	 * race, null for a bot seat (clients derive bot looks from the seed).
@@ -242,7 +264,9 @@ export type ClientMsg =
 			seed: number | null;
 			/** Turn items on/off from this race on (null = keep). */
 			items?: boolean | null;
-			/** v8: race this track code instead (the seed is derived from it). */
+			/** Race rules from this race on (null = keep; v8). */
+			rules?: RaceRules | null;
+			/** v10: race this track code instead (the seed is derived from it). */
 			code?: Uint8Array | null;
 	  }
 	| { type: typeof Msg.Pause; paused: boolean }
@@ -518,10 +542,24 @@ function writeRace(w: Writer, r: RaceInfo): void {
 	for (const name of spectators) w.str(name);
 	w.u8(r.laps);
 	writeLooksList(w, r.looks.slice(0, r.kartCount));
+	writeRules(w, r.rules);
 	writeCode(w, r.code);
 }
 
-/** v8: u8 length (0 = none), then the code's bytes. */
+/** v8: u8 speed class, u8 time of day, u8 toggle flags. */
+function writeRules(w: Writer, r: RaceRules): void {
+	w.u8(r.speedClass).u8(r.time).u8(ruleFlags(r));
+}
+
+/** Missing (older peer) = the defaults. */
+function readRules(r: Reader): RaceRules {
+	if (!r.more()) return cleanRules(DEFAULT_RULES);
+	const speedClass = r.u8();
+	const time = r.u8();
+	return rulesFromBytes(speedClass, time, r.u8());
+}
+
+/** v10: u8 length (0 = none), then the code's bytes. */
 function writeCode(w: Writer, code: Uint8Array | null | undefined): void {
 	const c = code && code.length <= SPEC_MAX_BYTES ? code : null;
 	w.u8(c?.length ?? 0);
@@ -566,6 +604,7 @@ function readRace(r: Reader): RaceInfo {
 	for (let n = r.u8(); n > 0; n--) spectators.push(r.str());
 	const laps = r.more() ? r.u8() : LAPS;
 	const looks = readLooksList(r, kartCount);
+	const rules = readRules(r);
 	const code = r.more() ? readCode(r) : null;
 	return {
 		raceId,
@@ -578,6 +617,7 @@ function readRace(r: Reader): RaceInfo {
 		spectators,
 		laps,
 		looks,
+		rules,
 		code,
 	};
 }
@@ -587,6 +627,7 @@ function writeSettings(w: Writer, s: RoomSettings): void {
 		.u8(s.laps)
 		.u8(s.items ? 1 : 0)
 		.u8(s.bots);
+	writeRules(w, s.rules ?? DEFAULT_RULES);
 	writeCode(w, s.code);
 }
 
@@ -595,7 +636,9 @@ function readSettings(r: Reader): RoomSettings {
 	const laps = r.u8();
 	const items = r.u8() !== 0;
 	const bots = r.u8();
-	return { seed, laps, items, bots, code: readCode(r) };
+	const rules = readRules(r);
+	const code = r.more() ? readCode(r) : null;
+	return { seed, laps, items, bots, rules, code };
 }
 
 function writeLobby(w: Writer, l: LobbyState): void {
@@ -725,6 +768,8 @@ export function encodeClient(m: ClientMsg): Uint8Array {
 			w.u8(m.seed === null ? 0 : 1)
 				.u32(m.seed ?? 0)
 				.u8(m.items == null ? 0 : m.items ? 2 : 1);
+			w.u8(m.rules ? 1 : 0);
+			if (m.rules) writeRules(w, m.rules);
 			writeCode(w, m.code);
 			break;
 		case Msg.Pause:
@@ -775,11 +820,13 @@ export function decodeClient(data: Uint8Array): ClientMsg | null {
 				const has = r.u8();
 				const seed = r.u32();
 				const items = r.more() ? r.u8() : 0;
+				const rules = r.more() && r.u8() ? readRules(r) : null;
 				const code = r.more() ? readCode(r) : null;
 				return {
 					type,
 					seed: has ? seed : null,
 					items: items === 0 ? null : items === 2,
+					rules,
 					code,
 				};
 			}

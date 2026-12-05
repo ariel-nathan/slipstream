@@ -50,7 +50,7 @@ A track is a closed 3D curve that carries width, banking and elevation. It is ge
 Online rooms (`Room` with `lobby: true`) wait between races instead of starting the next one. Solo rooms race back to back as before.
 
 - **Phases.** `lobby`: no race; bots race an unrecorded preview of the next track that everyone watches. `race`: as before. After the results (`INTERMISSION_TICKS`), or when no member is racing any more, or when the host ends it, the room goes back to `lobby` and ready states reset.
-- **Ready.** When every member who isn't watching is ready, a 3 s countdown starts; an un-ready, a newcomer or a settings change cancels it. A lone member starts at once; the host may start any time. All non-watching members are seated in join order.
+- **Ready.** When every member who isn't watching is ready, a 3 s countdown starts; an un-ready, a newcomer or a settings change cancels it. A lone member starts at once; the host may start any time. All non-watching members are seated in join order. Casual rooms (no host) also start 20 s after a second member readies, with the ready ones; the rest watch that race.
 - **Host.** The creator, then the longest present. Only the host changes settings (seed, laps, items, bots), and only if the room's kind allows it.
 - **Kinds** (`roomRules`): `private` (invite codes; host controls, bots allowed), `casual` (matchmaker-made, settings locked, bots allowed), `ranked` (settings locked, no bots). With the cloud Worker, all three exist (see Cloud); the Bun room server has only `private`.
 - **Grid.** Racing members plus `settings.bots` bots, at most 12, so its size varies by race.
@@ -97,6 +97,16 @@ Three original items, all in the deterministic sim (src/sim/items.ts), encoded i
 - **Roll**: deterministic, from a hash of the seed, tick and kart. It is weighted by position: the leader mostly gets eddies, the back of the pack more tailwinds and gusts. Over 40 races the catch-up stays gentle: place changes go from 148 to 195 per race, skill still decides results (correlation 0.85 → 0.82), and there are about 21 knocks per race.
 - **Bots**: they steer for pods and around eddies, fire gusts at karts lined up ahead (backward at a chaser), drop eddies in front of a close chaser, and use tailwinds on straights. Higher skill reacts faster and aims tighter.
 - **Setting**: Settings → Items (on by default) reaches the room for solo and new online rooms from the next race. The flag rides in race info (protocol v3).
+
+## Track features
+
+Jumps, pads, mud, oil and sweeper gates, all in the deterministic sim (src/sim/features.ts) and placed from the seed. The numbers and the research behind them are in docs/track-design-research.md.
+
+- **Placement**: `placeFeatures(track, rng)` returns plain pins (`FeaturePin`: kind, s, lat, param) and `expandFeatures` turns them into track-space zones. `Track.features` can carry explicit pins (for track codes); otherwise the seed's pins are used. Features keep 35 m apart and stay off the start straight, jump landings and item pod rows.
+- **Jumps**: the generator adds a full-width ramp (most seeds) to its crests (`Track.jumps`). After 0.2 s in the air, Drift + steer spins the kart (22 ticks a turn, hold to chain). A square landing pays 0.5 s of boost per spin (up to 3); landing mid-spin keeps 85% of the speed. The spin is render-only (`KartView.spin`).
+- **Pads** at corner exits (2 to 3 a lap): 0.8 s of boost. **Mud** on the inside of a medium corner: slow unless boosting, so the cut is a shortcut that costs a boost. **Oil** on gentle road: a 0.9 s fishtail. **Sweeper gate**: two drums swinging across a straight on a 4 s clock (a function of the tick); a hit knocks the kart aside.
+- **Telegraphing**: a warning sign 40 m ahead of every hazard, bright decals, pad chevrons, and flags and a hazard band at ramp lips. Static parts are one merged mesh per track; chevrons and drums are instanced.
+- **Snapshot**: per-kart `slip` (oil or knock slide) and `trick` (signed spin ticks); world encoding v7, protocol v8.
 
 ## Art (locked): toon shading with an ink outline
 

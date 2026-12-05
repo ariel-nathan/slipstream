@@ -5,6 +5,7 @@
 import { Flag, formatTime, h, ordinal, Prop, Text } from "./dom.ts";
 import { ItemSlot } from "./itemslot.ts";
 import { Minimap } from "./minimap.ts";
+import { RuleHud } from "./rulehud.ts";
 
 export interface HudState {
 	place: number;
@@ -35,6 +36,8 @@ export class Hud {
 	readonly el: HTMLDivElement;
 	readonly minimap = new Minimap();
 	readonly item = new ItemSlot();
+	/** Race-rule badges and meters (sparks, slipstream, neon). */
+	readonly rules = new RuleHud();
 	calm = false;
 
 	private placeN: Text;
@@ -115,6 +118,7 @@ export class Hud {
 				"hud-tl",
 				this.placeEl,
 				h("div", "lap chip", h("span", "lbl", "Lap"), lapV),
+				this.rules.el,
 			),
 			h(
 				"div",

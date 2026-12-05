@@ -14,11 +14,22 @@ import {
 	type RoomSettings,
 	roomRules,
 } from "../../net/protocol.ts";
-import { customSeed, parseCode, validCode } from "../../sim/index.ts";
+import {
+	cleanRules,
+	customSeed,
+	parseCode,
+	type RaceRules,
+	type RuleToggle,
+	SPEED_CLASS_NAMES,
+	sameRules,
+	TIME_NAMES,
+	validCode,
+} from "../../sim/index.ts";
 import { dailySeed } from "../daily.ts";
 import { inviteUrl } from "../online.ts";
 import { h } from "./dom.ts";
 import { kartColor } from "./minimap.ts";
+import { RULE_INFO, rulesSummary } from "./rulehud.ts";
 import { Screen } from "./screens.ts";
 
 /** What the lobby shows; built by the shell from the session each update. */
@@ -189,6 +200,42 @@ export class LobbyScreen extends Screen {
 	private bots = new Seg("Bots", BOTS, (bots) => this.change({ bots }));
 	private botsVal = h("span", "lobby-val");
 	private botsRow: HTMLElement;
+	private speedClass = new Seg(
+		"Speed class",
+		SPEED_CLASS_NAMES.map((n, i) => [i, n]),
+		(speedClass) => this.changeRules({ speedClass }),
+	);
+	private time = new Seg(
+		"Time of day",
+		TIME_NAMES.map((n, i) => [i, n]),
+		(time) => this.changeRules({ time }),
+	);
+	private ruleChips: [RuleToggle, HTMLButtonElement][] = RULE_INFO.map(
+		([key, label, note]) => {
+			const b = h(
+				"button",
+				{
+					class: "rule-chip",
+					type: "button",
+					"aria-pressed": "false",
+					title: note,
+				},
+				label,
+			);
+			b.addEventListener("click", () =>
+				this.changeRules({ [key]: b.getAttribute("aria-pressed") !== "true" }),
+			);
+			return [key, b];
+		},
+	);
+	private ruleCtl = h(
+		"div",
+		"rules-ctl",
+		this.speedClass.el,
+		this.time.el,
+		h("div", "rules-toggles", ...this.ruleChips.map(([, b]) => b)),
+	);
+	private rulesVal = h("span", "lobby-val");
 
 	private view: LobbyView | null = null;
 	private sig = "";
@@ -239,6 +286,12 @@ export class LobbyScreen extends Screen {
 						this.itemsVal,
 					),
 					this.botsRow,
+					this.row(
+						"Rules",
+						"Speed class, time of day, extra mechanics",
+						this.ruleCtl,
+						this.rulesVal,
+					),
 				),
 				this.status,
 				h(
@@ -330,7 +383,8 @@ export class LobbyScreen extends Screen {
 			((d.seed === l.settings.seed &&
 				d.laps === l.settings.laps &&
 				d.items === l.settings.items &&
-				d.bots === l.settings.bots) ||
+				d.bots === l.settings.bots &&
+				sameRules(cleanRules(d.rules), cleanRules(l.settings.rules))) ||
 				performance.now() - this.draftAt > DRAFT_MS)
 		)
 			this.draft = null;
@@ -432,6 +486,16 @@ export class LobbyScreen extends Screen {
 		this.itemsVal.textContent = s.items ? "On" : "Off";
 		this.botsVal.textContent = botsLabel(s.bots);
 		this.botsRow.hidden = !rules.bots;
+		const rr = cleanRules(s.rules);
+		this.speedClass.set(rr.speedClass);
+		this.time.set(rr.time);
+		for (const [key, b] of this.ruleChips) {
+			b.setAttribute("aria-pressed", String(rr[key]));
+			b.disabled = !amHost || !lobby;
+		}
+		this.ruleCtl.hidden = !amHost;
+		this.rulesVal.hidden = amHost;
+		this.rulesVal.textContent = rulesSummary(rr) || "Standard";
 		for (const b of [
 			this.newTrack,
 			this.daily,
@@ -483,6 +547,12 @@ export class LobbyScreen extends Screen {
 		this.draftAt = performance.now();
 		this.onSettings(this.draft);
 		this.update(v);
+	}
+
+	/** Host edit of the race rules. */
+	private changeRules(patch: Partial<RaceRules>): void {
+		const base = cleanRules(this.settings()?.rules);
+		this.change({ rules: { ...base, ...patch } });
 	}
 
 	private row(

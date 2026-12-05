@@ -7,25 +7,34 @@
  * Determinism: specs are integers on fixed grids (quantizeSpec), and building
  * uses only the sim's own float path, so every machine gets the same Track.
  */
-import { atan2, mod, mulberry32, PI, sin } from "./math.ts";
+import { placeFeatures, seedPins } from "./features.ts";
+import { atan2, hashInt, mod, mulberry32, PI, sin } from "./math.ts";
 import {
 	buildFromPolygon,
 	type CustomShape,
 	generateTrack,
+	type ShapeRamp,
 	seedShape,
 } from "./track.ts";
 import {
 	customSeed,
 	decodeSpec,
 	encodeSpec,
+	featureToPin,
+	pinToFeature,
 	quantizeSpec,
+	rampFeature,
+	rampSize,
 	SPEC_ELEV_STEP,
 	SPEC_EXTENT,
 	SPEC_FRACTION,
 	SPEC_GRID,
 	SPEC_HILLS_DEFAULT,
+	SPEC_MAX_FEATURES,
 	SPEC_MIN_POINTS,
 	SPEC_PICK_MAX,
+	SPEC_PIN_KINDS,
+	SPEC_RAMP,
 	SPEC_WIDTH_STEP,
 	type SpecPoint,
 	type TrackSpec,
@@ -56,6 +65,14 @@ const CLEARANCE = 7;
 /** Sim gravity (world.ts) and the boosted top speed: what a crest must not launch. */
 const GRAVITY = 14;
 const LAUNCH_SPEED = VMAX * BOOST_MULT;
+/** Past a ramp's lip: the drop and the landing (m), exempt from the slope checks. */
+const RAMP_CLEAR_AFTER = 30;
+/**
+ * Straight road a ramp needs (m before and after the lip) and the sharpest
+ * bend allowed there; seeded kickers fit [18, 34] at 1/60 on the planar loop.
+ */
+const RAMP_STRAIGHT: [number, number] = [18, 34];
+const RAMP_K = 1 / 50;
 /**
  * The start line needs this stretch (m behind, ahead) under START_K: no
  * corner tighter than a 25 m radius (seeded tracks stay under 1/31).
@@ -73,6 +90,7 @@ export type IssueKind =
 	| "length"
 	| "grade"
 	| "launch"
+	| "ramp"
 	| "start";
 
 /** Something that makes a spec undrivable, and where. */
@@ -96,8 +114,8 @@ export interface SpecBuild {
 	code: Uint8Array;
 	/** Null if the polygon can't be built at all (see issues). */
 	track: Track | null;
-	/** Jump crests: centre and half-width as lap fractions from the line. */
-	crests: { at: number; half: number }[];
+	/** Its ramps: lip as a fraction of the planar loop from the line (as codes store them). */
+	ramps: ShapeRamp[];
 	issues: Issue[];
 }
 
@@ -138,7 +156,7 @@ export function buildSpec(input: TrackSpec): SpecBuild {
 			spec,
 			code: new Uint8Array(0),
 			track: null,
-			crests: [],
+			ramps: [],
 			issues: [
 				issue("points", -1, -1, -1, 0, 0, "A track needs at least 4 corners."),
 			],
@@ -146,14 +164,14 @@ export function buildSpec(input: TrackSpec): SpecBuild {
 	const code = encodeSpec(spec);
 	const bad = polygonIssues(spec);
 	if (bad.length > 0)
-		return { spec, code, track: null, crests: [], issues: bad };
-	const { track, crests } = buildTrack(spec, code);
+		return { spec, code, track: null, ramps: [], issues: bad };
+	const { track, ramps } = buildTrack(spec, code);
 	if (!track)
 		return {
 			spec,
 			code,
 			track: null,
-			crests: [],
+			ramps: [],
 			issues: [
 				issue(
 					"cusp",
@@ -166,7 +184,7 @@ export function buildSpec(input: TrackSpec): SpecBuild {
 				),
 			],
 		};
-	return { spec, code, track, crests, issues: trackIssues(track, crests) };
+	return { spec, code, track, ramps, issues: trackIssues(track) };
 }
 
 /**
@@ -176,6 +194,12 @@ export function buildSpec(input: TrackSpec): SpecBuild {
  */
 export function specFromSeed(seed: number): TrackSpec {
 	const { env, layout, shape } = seedShape(seed);
+	// Its ramps and feature pins, made explicit (the remix's own seed differs).
+	const seeded = generateTrack(seed);
+	const features = [
+		...shape.ramps.map((r) => rampFeature(r.at, r.run, r.rise)),
+		...seedPins(seeded).map((p) => pinToFeature(p, seeded.length)),
+	].slice(0, SPEC_MAX_FEATURES);
 	let x0 = Number.POSITIVE_INFINITY;
 	let x1 = Number.NEGATIVE_INFINITY;
 	let z0 = Number.POSITIVE_INFINITY;
@@ -206,7 +230,7 @@ export function specFromSeed(seed: number): TrackSpec {
 			elev: 0,
 			width: 0,
 		})),
-		features: null,
+		features,
 	});
 }
 
@@ -225,15 +249,25 @@ export function specOffset(seed: number): { x: number; z: number } {
 
 // ---------------------------------------------------------------- building
 
+/**
+ * The spec's road, with its features: explicit ramps and pins, or (features
+ * null) both placed as for a generated track from streams of hillSeed.
+ */
 function buildTrack(
 	spec: TrackSpec,
 	code: Uint8Array,
-): { track: Track | null; crests: { at: number; half: number }[] } {
+): { track: Track | null; ramps: ShapeRamp[] } {
 	const pts = spec.points;
+	const explicit = spec.features;
 	const custom: CustomShape = {
 		start: spec.start === null ? null : spec.start / SPEC_FRACTION,
 		hills: spec.hills / SPEC_HILLS_DEFAULT,
 		crests: spec.crests === 0 ? null : spec.crests - 1,
+		ramps:
+			explicit
+				?.filter((f) => f.kind === SPEC_RAMP)
+				.map((f) => ({ at: f.s / SPEC_FRACTION, ...rampSize(f) })) ?? null,
+		rampSeed: hashInt(spec.hillSeed, 0x4a3e),
 		offsets: (x, z, cum) => cornerOffsets(pts, x, z, cum),
 	};
 	const built = buildFromPolygon(
@@ -248,9 +282,14 @@ function buildTrack(
 		false,
 		custom,
 	);
-	return built
-		? { track: built.track, crests: built.shape.crests }
-		: { track: null, crests: [] };
+	if (!built) return { track: null, ramps: [] };
+	const track = built.track;
+	track.features = explicit
+		? explicit
+				.filter((f) => SPEC_PIN_KINDS.includes(f.kind))
+				.map((f) => featureToPin(f, track.length))
+		: placeFeatures(track, mulberry32(hashInt(spec.hillSeed, 0xfea7)));
+	return { track, ramps: built.shape.ramps };
 }
 
 /**
@@ -365,10 +404,7 @@ function polygonIssues(spec: TrackSpec): Issue[] {
 }
 
 /** Problems of the built track, as sample ranges. */
-function trackIssues(
-	track: Track,
-	crests: { at: number; half: number }[],
-): Issue[] {
+function trackIssues(track: Track): Issue[] {
 	const n = track.count;
 	const P = track.position;
 	const out: Issue[] = [];
@@ -419,14 +455,18 @@ function trackIssues(
 	);
 
 	// Slope and vertical convexity (finite differences over a few metres),
-	// except on the jump crests, which are meant to be steep and to launch.
+	// except on the jumps (crests and ramps), meant to be steep and to launch.
 	const h = track.spacing;
 	const y = (i: number) => P[mod(i, n) * 3 + 1] as number;
 	const crest = new Uint8Array(n);
-	for (const c of crests) {
-		const mid = Math.round(c.at * n);
-		const half = Math.ceil(c.half * n * 1.3);
-		for (let o = -half; o <= half; o++) crest[mod(mid + o, n)] = 1;
+	for (const j of track.jumps) {
+		// A crest spans +-run/0.7 (its width); a ramp its run-up, the drop past
+		// the lip and the landing.
+		const from = j.ramp ? j.run + 4 : (j.run / 0.7) * 1.3;
+		const to = j.ramp ? RAMP_CLEAR_AFTER : (j.run / 0.7) * 1.3;
+		const mid = Math.round(j.s / h);
+		for (let o = -Math.ceil(from / h); o <= Math.ceil(to / h); o++)
+			crest[mod(mid + o, n)] = 1;
 	}
 	const steep = new Uint8Array(n);
 	const launch = new Uint8Array(n);
@@ -454,6 +494,27 @@ function trackIssues(
 		out,
 		"launch",
 		"This rise would throw karts into the air. Ease the height change.",
+	);
+
+	// A ramp needs straight road into the lip and over the landing.
+	const bent = new Uint8Array(n);
+	for (const j of track.jumps) {
+		if (!j.ramp) continue;
+		const mid = Math.round(j.s / h);
+		const from = -Math.round(RAMP_STRAIGHT[0] / h);
+		const to = Math.round(RAMP_STRAIGHT[1] / h);
+		let bad = false;
+		for (let o = from; o <= to; o++)
+			if (Math.abs(track.curvature[mod(mid + o, n)] as number) > RAMP_K)
+				bad = true;
+		if (bad) for (let o = from; o <= to; o++) bent[mod(mid + o, n)] = 1;
+	}
+	runs(
+		track,
+		bent,
+		out,
+		"ramp",
+		"A ramp needs straight road: about 20 m before the lip and 35 m after.",
 	);
 
 	// The start line sits at s = 0: it needs a calm run-up and getaway.

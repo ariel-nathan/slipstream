@@ -1,3 +1,4 @@
+import { TRICK_SPIN_TICKS } from "./features.ts";
 import { HIT_SAFE_TICKS, HIT_TICKS } from "./items.ts";
 import type { KartState, KartView } from "./types.ts";
 
@@ -40,6 +41,13 @@ export function interpolateKart(
 	out.ghost = b.grace > 0;
 	const hit = b.hit > 0 && a.hit > b.hit ? a.hit + (b.hit - a.hit) * t : b.hit;
 	out.knock = Math.max(0, Math.min(1, (hit - HIT_SAFE_TICKS) / HIT_TICKS));
+	out.slipping = b.slip !== 0;
+	// Air trick: a flat spin, render-only (KartView.spin). Spin ticks are
+	// interpolated; none once the kart is down.
+	out.spin =
+		b.trick === 0
+			? 0
+			: ((a.trick + (b.trick - a.trick) * t) / TRICK_SPIN_TICKS) * TAU;
 	return out;
 }
 
@@ -62,5 +70,7 @@ export function emptyKartView(): KartView {
 		bump: 0,
 		ghost: false,
 		knock: 0,
+		spin: 0,
+		slipping: false,
 	};
 }
