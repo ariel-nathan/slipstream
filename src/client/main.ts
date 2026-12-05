@@ -18,6 +18,7 @@ import {
 	type World,
 } from "../sim/index.ts";
 import { GameAudio } from "./audio/index.ts";
+import { dailyLabel, dailySeed } from "./daily.ts";
 import { GhostRacer } from "./ghost/index.ts";
 import {
 	loadKeyboardLayout,
@@ -168,6 +169,7 @@ title.show();
 function parseSeed(): number | null {
 	const raw = new URLSearchParams(location.search).get("t");
 	if (raw === null || raw.trim() === "") return null;
+	if (raw.trim().toLowerCase() === "daily") return dailySeed();
 	const n = Number(raw);
 	return Number.isFinite(n) ? Math.abs(Math.floor(n)) >>> 0 : null;
 }
@@ -325,7 +327,11 @@ function syncTrack() {
 	renderer.setTrack(track);
 	hud.minimap.setTrack(track);
 	seed = track.seed; // a room may change track by itself
-	title.setTrack(trackTitle(track), seed);
+	title.setTrack(
+		trackTitle(track),
+		seed,
+		seed === dailySeed() ? dailyLabel() : null,
+	);
 }
 
 function setSeed(next: number) {
@@ -656,6 +662,7 @@ function updateResults() {
 
 title.race.addEventListener("click", () => startRace());
 title.newTrack.addEventListener("click", () => goTitle(randomSeed()));
+title.daily.addEventListener("click", () => goTitle(dailySeed()));
 title.settings.addEventListener("click", openSettings);
 pause.resume.addEventListener("click", resume);
 pause.restart.addEventListener("click", () => startRace());
@@ -763,7 +770,11 @@ function resize() {
 window.addEventListener("resize", resize);
 resize();
 hud.minimap.setTrack(track);
-title.setTrack(trackTitle(track), seed);
+title.setTrack(
+	trackTitle(track),
+	seed,
+	seed === dailySeed() ? dailyLabel() : null,
+);
 title.setReady(true);
 const readyAt = performance.now();
 if (document.activeElement === document.body || !document.activeElement)
