@@ -242,7 +242,9 @@ export class LobbyScreen extends Screen {
 			const v = this.view;
 			const m = v && this.member(v);
 			if (!v || !m) return;
-			if (v.lobby.members.length === 1) this.onStart();
+			const solo =
+				v.lobby.members.length === 1 && roomRules(v.lobby.kind).soloStart;
+			if (solo) this.onStart();
 			else this.onReady(!m.ready, false);
 		});
 		this.watch.addEventListener("click", () => {
@@ -282,6 +284,8 @@ export class LobbyScreen extends Screen {
 		const host = l.members.find((m) => m.id === l.hostId);
 		const amHost = rules.hostControls && l.hostId === v.me;
 		const alone = l.members.length === 1;
+		// Alone, Ready starts at once (not in ranked: it waits for the others).
+		const solo = alone && rules.soloStart;
 		const lobby = l.phase === "lobby";
 		const secs = v.countdown >= 0 ? Math.ceil(v.countdown) : -1;
 
@@ -293,7 +297,7 @@ export class LobbyScreen extends Screen {
 		this.ready.setAttribute("aria-pressed", String(!!me?.ready));
 		setLabel(
 			this.ready,
-			alone
+			solo
 				? "Start race"
 				: me?.ready
 					? secs >= 0
@@ -376,13 +380,17 @@ export class LobbyScreen extends Screen {
 			? "A race is on. Everyone meets back here after it."
 			: secs >= 0
 				? `Starting in ${secs}…`
-				: alone
+				: solo
 					? "Just you so far. Share the link, or start on your own."
-					: racers.length === 0
-						? "Everyone's watching. Someone has to drive."
-						: waiting.length
-							? `Waiting for ${listNames(waiting)}`
-							: "";
+					: alone
+						? me?.ready
+							? "Waiting for the other drivers to join."
+							: "Press Ready. The race starts once the others are here."
+						: racers.length === 0
+							? "Everyone's watching. Someone has to drive."
+							: waiting.length
+								? `Waiting for ${listNames(waiting)}`
+								: "";
 	}
 
 	private member(v: LobbyView): LobbyMember | undefined {

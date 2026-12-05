@@ -503,6 +503,14 @@ kbd {
 	padding: 0 32px;
 	font-size: 17px;
 }
+/* Results: the four buttons stay on one row down to small laptop widths. */
+.results .panel-foot .btn {
+	padding: 0 20px;
+	white-space: nowrap;
+}
+.results .panel-foot .btn-primary {
+	padding: 0 26px;
+}
 
 /* Settings */
 .rows {

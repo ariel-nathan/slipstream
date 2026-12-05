@@ -15,7 +15,7 @@ Press **Online**, then **Create room**. You get a short invite code (`?room=K7QX
 
 - The lobby lists everyone with their colour, ping, ready state and the **Host** (whoever made the room; if they leave, whoever has been there longest).
 - The host sets up the next race: track (new random track, or today's track), laps, items, and how many bots fill the grid (Off, 3, 7 or Fill). Everyone else sees the changes live, and a change asks the others to ready up again.
-- Press **Ready**. When everyone is ready the lobby counts down 3 seconds (un-ready to cancel) and the race starts. The host can **Start now**; alone in the room, **Start race** goes at once. **Watch** sits the next race out.
+- Press **Ready**. When everyone is ready the lobby counts down 3 seconds (un-ready to cancel) and the race starts. The host can **Start now**; alone in the room, **Start race** goes at once (not in ranked rooms, which wait for the other drivers). **Watch** sits the next race out.
 - After the results everyone goes back to the lobby, with ready states reset; **Watch replay** there replays the race. Joining mid-race means spectating until the lobby. The host can end a race early from the pause menu (**End race**).
 - Up to 12 players per room. Bots take over for anyone who leaves mid-race.
 

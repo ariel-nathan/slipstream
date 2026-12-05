@@ -114,7 +114,8 @@ export class ReplayScreen extends Screen {
 	private focusEl = h("div", "rp-focus");
 	private focusSig = "";
 	private dragging = false;
-	private playing = true;
+	/** What the play button shows (it is built showing Play). */
+	private playing = false;
 	private duration = 0;
 
 	constructor() {
@@ -294,6 +295,14 @@ export class ReplayScreen extends Screen {
 		);
 	}
 
+	/** Play/pause button: Pause while playing, Play while paused. */
+	setPlaying(on: boolean): void {
+		if (on === this.playing) return;
+		this.playing = on;
+		this.play.replaceChildren(icon(on ? PAUSE : PLAY));
+		this.play.setAttribute("aria-label", on ? "Pause" : "Play");
+	}
+
 	update(s: ReplayUiState): void {
 		this.statusText.set(
 			s.status === "missing"
@@ -306,11 +315,7 @@ export class ReplayScreen extends Screen {
 		);
 		this.statusOn.set(s.status !== "ready" || s.buffering);
 		this.duration = s.duration;
-		if (s.playing !== this.playing) {
-			this.playing = s.playing;
-			this.play.replaceChildren(icon(s.playing ? PAUSE : PLAY));
-			this.play.setAttribute("aria-label", s.playing ? "Pause" : "Play");
-		}
+		this.setPlaying(s.playing);
 		this.timeText.set(clock(s.time));
 		this.durText.set(`${clock(s.duration)}${s.complete ? "" : "…"}`);
 		this.scrub.max = String(Math.max(0.1, s.duration));

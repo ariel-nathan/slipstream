@@ -9,9 +9,82 @@ const FOCUSABLE =
 	'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]), [tabindex="0"]';
 
 export function focusables(root: HTMLElement): HTMLElement[] {
-	return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-		(el) => el.offsetParent !== null,
+	return [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(usable);
+}
+
+/** In the page, laid out (not hidden or collapsed) and not disabled. */
+export function usable(el: HTMLElement): boolean {
+	return (
+		el.isConnected &&
+		el.offsetParent !== null &&
+		!(el as HTMLButtonElement).disabled
 	);
+}
+
+/** The screen's visible, enabled [data-primary] control, if it has one. */
+export function primaryOf(root: HTMLElement): HTMLElement | null {
+	return focusables(root).find((el) => el.hasAttribute("data-primary")) ?? null;
+}
+
+/** Where focus goes by default: the primary control, else the first one. */
+export function defaultFocus(root: HTMLElement): HTMLElement | null {
+	return primaryOf(root) ?? focusables(root)[0] ?? null;
+}
+
+/**
+ * Keeps keyboard/gamepad focus on the screen when the focused control hides,
+ * disables or removes itself (a chip that hides once pressed, a button that
+ * disables itself): focus moves to the nearest usable control instead of
+ * dropping to the page, where arrows and pad buttons reach nothing.
+ */
+export class FocusKeeper {
+	private last: HTMLElement | null = null;
+	private rect: DOMRect | null = null;
+
+	/** Call once per frame with the active screen's root (null: none). */
+	check(screen: HTMLElement | null): void {
+		const a = document.activeElement;
+		if (!screen) return;
+		let r: DOMRect | null;
+		if (a instanceof HTMLElement && a !== document.body) {
+			if (usable(a)) {
+				if (a !== this.last) {
+					this.last = a;
+					this.rect = a.getBoundingClientRect();
+				}
+				return;
+			}
+			// Still focused but disabled (browsers keep focus on it).
+			if (!screen.contains(a)) return;
+			r = a.getBoundingClientRect();
+		} else {
+			// Focus fell to the page: rescue it only if the control went away,
+			// not after a click on empty space, and only on this screen.
+			const last = this.last;
+			if (!last) return;
+			this.last = null;
+			if (usable(last) || (last.isConnected && !screen.contains(last))) return;
+			r = this.rect;
+		}
+		this.last = null;
+		if (!r) return;
+		const cx = r.left + r.width / 2;
+		const cy = r.top + r.height / 2;
+		let pick: HTMLElement | null = null;
+		let best = Infinity;
+		for (const el of focusables(screen)) {
+			const b = el.getBoundingClientRect();
+			const d = Math.hypot(
+				b.left + b.width / 2 - cx,
+				b.top + b.height / 2 - cy,
+			);
+			if (d < best) {
+				best = d;
+				pick = el;
+			}
+		}
+		pick?.focus({ preventScroll: true });
+	}
 }
 
 /** Returns true if the action was consumed. */
@@ -19,8 +92,8 @@ export function navigate(root: HTMLElement, action: MenuAction): boolean {
 	const list = focusables(root);
 	if (list.length === 0) return false;
 	const cur = document.activeElement as HTMLElement | null;
-	if (!cur || !root.contains(cur) || cur === root) {
-		(root.querySelector<HTMLElement>("[data-primary]") ?? list[0])?.focus();
+	if (!cur || !root.contains(cur) || cur === root || !usable(cur)) {
+		(primaryOf(root) ?? list[0])?.focus();
 		return true;
 	}
 

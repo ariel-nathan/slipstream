@@ -4,6 +4,7 @@ import { actionGlyph, menuGlyph, steerGlyphs } from "../input/glyphs.ts";
 import type { Device } from "../input/index.ts";
 import { formatGap, formatTime, h, ordinal, Text } from "./dom.ts";
 import { kartColor } from "./minimap.ts";
+import { defaultFocus, usable } from "./nav.ts";
 import { cleanName, type Settings } from "./settings.ts";
 
 export class Screen {
@@ -31,10 +32,15 @@ export class Screen {
 		const a = document.activeElement;
 		if (a instanceof HTMLElement && this.el.contains(a)) a.blur();
 	}
+	/** The primary control if it is showing and enabled, else the first one. */
 	focusPrimary(): void {
-		this.el
-			.querySelector<HTMLElement>("[data-primary]")
-			?.focus({ preventScroll: true });
+		defaultFocus(this.el)?.focus({ preventScroll: true });
+	}
+
+	/** Focus `el`, or the default control if it is hidden or disabled. */
+	focusOn(el: HTMLElement): void {
+		if (usable(el)) el.focus({ preventScroll: true });
+		else this.focusPrimary();
 	}
 }
 
@@ -359,6 +365,9 @@ export class SettingsScreen extends Screen {
 	}
 
 	private row(label: string, control: HTMLElement, note = ""): HTMLElement {
+		// Switches and choice groups are named by their row's label.
+		if (control.matches('[role="switch"], [role="radiogroup"]'))
+			control.setAttribute("aria-label", label);
 		return h(
 			"div",
 			"row",
@@ -386,7 +395,6 @@ export class SettingsScreen extends Screen {
 			class: "switch",
 			type: "button",
 			role: "switch",
-			"aria-label": key,
 			"aria-checked": String(this.s[key]),
 		});
 		b.append(h("span", "knob"));
@@ -401,7 +409,7 @@ export class SettingsScreen extends Screen {
 	private segmented<
 		K extends "graphics" | "touchSteer" | "touchSize" | "touchOpacity",
 	>(key: K, options: [Settings[K], string][]): HTMLElement {
-		const g = h("div", { class: "seg", role: "radiogroup", "aria-label": key });
+		const g = h("div", { class: "seg", role: "radiogroup" });
 		const btns: HTMLButtonElement[] = [];
 		for (const [value, label] of options) {
 			const b = h(
