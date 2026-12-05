@@ -63,12 +63,7 @@ export function createKartLights(mats: GlowMaterials): KartLights {
 		MAX_KARTS * 2,
 		"kart-streaks",
 	);
-	const cones = glowInstances(
-		poolCone(0.05, 0.5),
-		mats.pool,
-		MAX_KARTS,
-		"kart-cones",
-	);
+	const cones = glowInstances(poolCone(), mats.cone, MAX_KARTS, "kart-cones");
 	cones.mesh.renderOrder = 8;
 	const group = new THREE.Group();
 	group.name = "kart-lights";
@@ -173,7 +168,7 @@ export function createKartLights(mats: GlowMaterials): KartLights {
 			cones.mesh.setMatrixAt(i, m);
 			ca.set(
 				// Faint: in a pack a dozen cones add up on the same road.
-				[HEAD_COL.r, HEAD_COL.g, HEAD_COL.b * 0.9, 0.2 * level * blink],
+				[HEAD_COL.r, HEAD_COL.g, HEAD_COL.b * 0.9, 0.3 * level * blink],
 				i * 4,
 			);
 		}
