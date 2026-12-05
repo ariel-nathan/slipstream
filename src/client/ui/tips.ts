@@ -4,6 +4,7 @@
  * settings), and goes away by itself once it has been done or after a few
  * seconds. Anything the player already does on their own is learned silently.
  */
+import { actionGlyph } from "../input/glyphs.ts";
 import type { Device } from "../input/index.ts";
 import { h } from "./dom.ts";
 
@@ -61,24 +62,18 @@ const DONE_HOLD = 0.75;
 /** Below this the kart can't drift (sim DRIFT_MIN_SPEED is 10 m/s). */
 const DRIFT_SPEED = 12;
 
-const kbd = (k: string) => h("kbd", "", k);
-
 function content(id: TipId, d: Device): (Node | string)[] {
 	switch (id) {
 		case "start":
 			return [
 				"Press ",
-				kbd(d === "gamepad" ? "RT" : "↑"),
+				actionGlyph("accel", d),
 				" just before GO for a rocket start — too early and you stall",
 			];
 		case "go":
-			return ["Hold ", kbd(d === "gamepad" ? "RT" : "↑"), " to go"];
+			return ["Hold ", actionGlyph("accel", d), " to go"];
 		case "drift":
-			return [
-				"Hold ",
-				kbd(d === "gamepad" ? "RB" : d === "touch" ? "Drift" : "Space"),
-				" while turning to drift",
-			];
+			return ["Hold ", actionGlyph("drift", d), " while turning to drift"];
 		case "boost":
 			return ["Release to boost — longer drifts charge bigger boosts"];
 		case "slip":
@@ -86,7 +81,7 @@ function content(id: TipId, d: Device): (Node | string)[] {
 		case "reset":
 			return d === "touch"
 				? ["Stuck? You'll be put back on the track in a moment"]
-				: ["Press ", kbd(d === "gamepad" ? "Y" : "R"), " to reset"];
+				: ["Press ", actionGlyph("reset", d), " to reset"];
 	}
 }
 

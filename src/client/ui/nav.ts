@@ -60,6 +60,41 @@ export function navigate(root: HTMLElement, action: MenuAction): boolean {
 	const r = cur.getBoundingClientRect();
 	const cx = r.left + r.width / 2;
 	const cy = r.top + r.height / 2;
+
+	// Settings-style lists: up/down walks row by row (rows without controls
+	// are skipped), landing on the control nearest horizontally; left/right
+	// stays within the row.
+	const row = cur.closest(".row");
+	if (row && (action === "left" || action === "right")) {
+		const dir = action === "left" ? -1 : 1;
+		const inRow = list.filter((el) => row.contains(el));
+		const next = inRow[inRow.indexOf(cur) + dir];
+		next?.focus();
+		return next !== undefined;
+	}
+	if (row && (action === "up" || action === "down")) {
+		const rows = [...root.querySelectorAll<HTMLElement>(".row")].filter((el) =>
+			list.some((f) => el.contains(f)),
+		);
+		const next =
+			rows[rows.indexOf(row as HTMLElement) + (action === "up" ? -1 : 1)];
+		if (next) {
+			let pick: HTMLElement | null = null;
+			let best = Infinity;
+			for (const el of list) {
+				if (!next.contains(el)) continue;
+				const b = el.getBoundingClientRect();
+				const d = Math.abs(b.left + b.width / 2 - cx);
+				if (d < best) {
+					best = d;
+					pick = el;
+				}
+			}
+			const g = pick?.closest('[role="radiogroup"]');
+			(g?.querySelector<HTMLElement>('[aria-checked="true"]') ?? pick)?.focus();
+			return true;
+		}
+	}
 	const [ax, ay] =
 		action === "up"
 			? [0, -1]

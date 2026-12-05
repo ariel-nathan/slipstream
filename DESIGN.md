@@ -50,6 +50,7 @@ A track is a closed 3D curve that carries width, banking and elevation. It is ge
 
 - Steer, hold to drift and release to boost, and an item button (once items exist).
 - Keyboard, gamepad and touch, with a finger-follow touch option.
+- Rebindable keys and pad buttons, per-pad glyphs (Xbox, PlayStation, Switch Pro, generic), and short one-shot rumble with its own setting.
 - Instant reset. Calm mode turns off flashing and camera shake.
 
 ## Art (locked): toon shading with an ink outline
@@ -81,7 +82,6 @@ Desktop first (keyboard and gamepad). Mobile works from day one on the Low prese
 
 ### Later (backlog, not scheduled)
 
-- Gamepad polish: basic support exists (sticks, triggers, menus); add rebinding, rumble and per-pad glyphs.
 - Driver and kart customization.
 - Accounts.
 - Lobbies: casual and ranked.
