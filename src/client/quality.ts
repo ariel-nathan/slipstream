@@ -46,6 +46,10 @@ export function lowerTier(t: Tier): Tier {
 	return t === "high" ? "medium" : "low";
 }
 
+export function higherTier(t: Tier): Tier {
+	return t === "low" ? "medium" : "high";
+}
+
 /** Measuring window (ms) and the frame rates that count as slow / smooth. */
 const WINDOW_MS = 1000;
 /** Fewer frames than this in a window: a throttled background tab, ignore. */
@@ -84,6 +88,8 @@ export type GovernorAction = "scale" | "downgrade" | null;
 export class FrameGovernor {
 	/** Resolution multiplier, MIN_SCALE..1. */
 	scale = 1;
+	/** Smooth windows in a row at full resolution: headroom to spare. */
+	steady = 0;
 	private frames = 0;
 	private elapsed = 0;
 	/** Shortest frame in the window: about one display refresh. */
@@ -120,6 +126,7 @@ export class FrameGovernor {
 	/** Forget the measurements (new tier, menus, a held frame). Keeps `scale`. */
 	restart(): void {
 		this.clearWindow();
+		this.steady = 0;
 		this.slow = 0;
 		this.fast = 0;
 		this.cut = null;
@@ -157,6 +164,7 @@ export class FrameGovernor {
 			return "scale";
 		}
 		if (fps < SLOW_FPS && !locked) {
+			this.steady = 0;
 			this.fast = 0;
 			if (raised) this.fastNeed = Math.min(64, this.fastNeed * 2);
 			if (this.fillBound && this.scale > MIN_SCALE + 1e-6) {
@@ -171,7 +179,9 @@ export class FrameGovernor {
 			return null;
 		}
 		this.slow = 0;
-		if ((fps < FAST_FPS && !locked) || this.scale >= 1) {
+		const smooth = fps >= FAST_FPS || locked;
+		this.steady = smooth && this.scale >= 1 ? this.steady + 1 : 0;
+		if (!smooth || this.scale >= 1) {
 			this.fast = 0;
 			return null;
 		}

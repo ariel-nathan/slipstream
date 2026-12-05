@@ -75,3 +75,15 @@ test("governor: ignores a throttled background tab", () => {
 	expect(run(g, 2, 20)).toEqual([]);
 	expect(g.scale).toBe(1);
 });
+
+test("governor: counts headroom only while smooth at full resolution", () => {
+	const g = new FrameGovernor();
+	run(g, 165, 5);
+	expect(g.steady).toBeGreaterThanOrEqual(4);
+	run(g, 30, 1.2);
+	expect(g.steady).toBe(0);
+	// Resolution was cut: smooth again, but not headroom until it's back to 1.
+	expect(g.scale).toBeLessThan(1);
+	run(g, 165, 2);
+	expect(g.steady).toBe(0);
+});
