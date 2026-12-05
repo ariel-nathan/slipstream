@@ -181,6 +181,8 @@ export interface RaceResultEntry {
 	id: string | null;
 	/** That human disconnected before the finish (a bot drove the rest). */
 	left: boolean;
+	/** Laps covered (fractional; 0 = never crossed the start line). */
+	laps: number;
 }
 
 export interface RaceResult {
@@ -887,6 +889,7 @@ export class Room {
 					human: p !== null,
 					id: p?.identity ?? null,
 					left: p !== null && this.leftEarly[i] === true,
+					laps: Math.max(0, k.progress / this.track.length),
 				};
 			}),
 		});
