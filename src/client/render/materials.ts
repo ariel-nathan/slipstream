@@ -51,6 +51,8 @@ export interface Materials {
 	foliage: THREE.MeshToonNodeMaterial;
 	/** Main view camera position (drives the foliage sway distance fade). */
 	viewPos: { value: THREE.Vector3 };
+	/** Foliage wind sway multiplier (per environment). */
+	sway: { value: number };
 	/** Crowd blobs: bob up and down, per-instance shirt colour. */
 	crowd: THREE.MeshToonNodeMaterial;
 	/** Flags: cloth wave. */
@@ -94,6 +96,8 @@ export function createMaterials(palette: THREE.DataTexture): Materials {
 	const h = hash(instanceIndex.add(17));
 	// Main camera position (not the shadow camera's) so shadows sway in step.
 	const viewPos = uniform(new THREE.Vector3());
+	/** Per-environment sway amount (0 for rock spires and cacti). */
+	const sway = uniform(1);
 	foliage.positionNode = Fn(() => {
 		// NB: three applies the instance matrix *before* positionNode, so
 		// positionLocal here is already in world space (the tile meshes sit at
@@ -108,7 +112,7 @@ export function createMaterials(palette: THREE.DataTexture): Materials {
 		// Gentle near-field sway only: far trees are a few pixels wide and any
 		// sub-pixel motion reads as shimmer.
 		const near = smoothstep(110, 45, p.sub(viewPos).length());
-		const s = w.mul(k).mul(near);
+		const s = w.mul(k).mul(near).mul(sway);
 		// Several shapes share one geometry; collapse those that are not this
 		// instance's kind (one draw call per tile instead of one per shape).
 		const keep = step(
@@ -163,6 +167,7 @@ export function createMaterials(palette: THREE.DataTexture): Materials {
 		paint,
 		foliage,
 		viewPos,
+		sway,
 		crowd,
 		flag,
 		all: [world, paint, foliage, crowd, flag],

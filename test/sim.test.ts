@@ -5,12 +5,14 @@ import {
 	COUNTDOWN_TICKS,
 	createWorld,
 	decodeWorld,
+	ENVIRONMENTS,
 	emptyTrackSample,
 	encodeWorld,
 	generateTrack,
 	type Input,
 	Item,
 	type KartState,
+	LAYOUTS,
 	MAX_KARTS,
 	NEUTRAL_INPUT,
 	sampleTrack,
@@ -127,6 +129,25 @@ describe("robustness", () => {
 			expect(world.phase).toBe("finished");
 		}
 	}, 120_000);
+
+	test("every environment and layout family generates valid tracks", () => {
+		const seen = new Map<string, number>();
+		for (let seed = 41; seed <= 200; seed++) {
+			const track = generateTrack(seed);
+			checkTrack(track);
+			const key = `${track.theme.env}/${track.theme.layout}`;
+			seen.set(key, (seen.get(key) ?? 0) + 1);
+			// Speedways sweep: no corner tighter than a 25 m radius.
+			if (track.theme.layout === "speedway") {
+				const k = Math.max(...track.curvature.map(Math.abs));
+				if (k > 1 / 25) throw new Error(`speedway ${seed}: radius ${1 / k}`);
+			}
+		}
+		for (const env of ENVIRONMENTS)
+			for (const layout of LAYOUTS)
+				if (!seen.get(`${env}/${layout}`))
+					throw new Error(`no ${env}/${layout} track in seeds 41..200`);
+	});
 });
 
 function checkTrack(t: Track): void {

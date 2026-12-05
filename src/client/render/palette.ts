@@ -73,6 +73,13 @@ const BASE = {
 	basket: 0x9c6b42,
 	lampOff: 0x444455,
 	water: 0x3fa9e0,
+	snow: 0xf3f7ff,
+	snowShade: 0xcdd9ef,
+	// three sandstone strata (consecutive)
+	cliff0: 0xd9824f,
+	cliff1: 0xb85d3a,
+	cliff2: 0xf0b27a,
+	windowLit: 0xffd27a,
 	/** White marker the paint multiplier reads as "full paint". */
 	paint: 0xffffff,
 	paintShade: 0xb8b8b8,
@@ -113,16 +120,25 @@ function shifted(hex: number, dh: number, ds = 0, dl = 0): THREE.Color {
 	);
 }
 
-/** Theme derived from track.theme.hue: foliage/grass tint and an accent swing. */
+/**
+ * Palette theme: the environment's colour overrides, plus (in the meadow) a
+ * foliage tint from track.theme.hue and an occasional autumn.
+ */
 export interface ThemeColors {
 	foliageShift: number;
 	autumn: boolean;
+	overrides: Partial<Record<ColorName, number>>;
 }
 
-export function themeFromHue(hue: number): ThemeColors {
-	// Most tracks stay in a lush green band; the top slice becomes autumn.
+export function themeColors(
+	hue: number,
+	overrides: Partial<Record<ColorName, number>>,
+	varied: boolean,
+): ThemeColors {
+	if (!varied) return { foliageShift: 0, autumn: false, overrides };
+	// Most meadows stay in a lush green band; the top slice becomes autumn.
 	const autumn = hue > 0.82;
-	return { foliageShift: autumn ? 0 : (hue - 0.4) * 0.12, autumn };
+	return { foliageShift: autumn ? 0 : (hue - 0.4) * 0.12, autumn, overrides };
 }
 
 const FOLIAGE: ColorName[] = [
@@ -160,13 +176,7 @@ export function createPalette(): THREE.DataTexture {
 export function fillPalette(tex: THREE.DataTexture, theme: ThemeColors): void {
 	const data = tex.image.data as Uint8Array;
 	NAMES.forEach((name, i) => {
-		let c: THREE.Color;
-		const autumnHex = theme.autumn ? AUTUMN[name] : undefined;
-		if (autumnHex !== undefined) c = shifted(autumnHex, 0);
-		else if (FOLIAGE.includes(name))
-			c = shifted(BASE[name], theme.foliageShift);
-		else c = shifted(BASE[name], 0);
-		const h = c.getHex(THREE.SRGBColorSpace);
+		const h = themedColor(name, theme).getHex(THREE.SRGBColorSpace);
 		data[i * 4] = (h >> 16) & 255;
 		data[i * 4 + 1] = (h >> 8) & 255;
 		data[i * 4 + 2] = h & 255;
@@ -177,6 +187,8 @@ export function fillPalette(tex: THREE.DataTexture, theme: ThemeColors): void {
 
 /** Linear-space colour of a named entry after theming (for shader uniforms). */
 export function themedColor(name: ColorName, theme: ThemeColors): THREE.Color {
+	const own = theme.overrides[name];
+	if (own !== undefined) return shifted(own, 0).clone();
 	const autumnHex = theme.autumn ? AUTUMN[name] : undefined;
 	if (autumnHex !== undefined) return shifted(autumnHex, 0).clone();
 	if (FOLIAGE.includes(name))

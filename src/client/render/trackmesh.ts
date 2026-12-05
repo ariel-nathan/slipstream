@@ -25,17 +25,23 @@ import {
 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import { GeoBuilder } from "./geom.ts";
+import type { Look } from "./looks.ts";
 import type { ColorName } from "./palette.ts";
 import type { TrackInfo } from "./trackinfo.ts";
 
 export interface RoadMaterial {
 	material: THREE.MeshToonNodeMaterial;
 	setTrack(length: number, start: number): void;
+	/** Asphalt and kerb colours of an environment. */
+	setLook(road: Look["road"]): void;
 }
 
 export function createRoadMaterial(ramp: THREE.Texture): RoadMaterial {
 	const uLen = uniform(1000);
 	const uStart = uniform(0);
+	const uAsphalt = uniform(new THREE.Color(0x5d6274));
+	const uKerb = uniform(new THREE.Color(0xe8403b));
+	const uKerbWhite = uniform(new THREE.Color(0xf7f4ee));
 	const m = new THREE.MeshToonNodeMaterial({ gradientMap: ramp });
 	m.name = "road";
 	m.colorNode = Fn(() => {
@@ -49,7 +55,7 @@ export function createRoadMaterial(ramp: THREE.Texture): RoadMaterial {
 		const n1 = mx_noise_float(vec3(lat.mul(0.35), s.mul(0.12), 0.5));
 		const n2 = mx_noise_float(vec3(lat.mul(2.5), s.mul(2.5), 2.5));
 		const grit = hash(floor(vec2(lat, s).mul(9)).dot(vec2(1, 113)));
-		const asphalt = color(0x5d6274)
+		const asphalt = uAsphalt
 			.mul(n1.mul(0.06).add(n2.mul(0.035)).add(1))
 			.mul(step(0.965, grit).mul(0.12).add(1))
 			.toVar();
@@ -93,7 +99,7 @@ export function createRoadMaterial(ramp: THREE.Texture): RoadMaterial {
 		// Kerbs: red/white blocks, wider in corners (kw comes from curvature).
 		const inKerb = step(hw.sub(kw), al);
 		const blocks = step(0.5, fract(s.div(uLen.div(round(uLen.div(2.6))))));
-		const kerbCol = mix(color(0xe8403b), color(0xf7f4ee), blocks);
+		const kerbCol = mix(uKerb, uKerbWhite, blocks);
 		// A thin dark seam where kerb meets asphalt and a soft 3D bevel.
 		const kt = al.sub(hw.sub(kw)).div(max(kw, 0.01));
 		const bevel = smoothstep(0, 0.25, kt).mul(0.25).add(0.75);
@@ -106,6 +112,11 @@ export function createRoadMaterial(ramp: THREE.Texture): RoadMaterial {
 		setTrack(length, start) {
 			uLen.value = length;
 			uStart.value = start;
+		},
+		setLook(road) {
+			uAsphalt.value.setHex(road.asphalt);
+			uKerb.value.setHex(road.kerb);
+			uKerbWhite.value.setHex(road.kerbWhite);
 		},
 	};
 }
