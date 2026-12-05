@@ -20,12 +20,7 @@ import type { KartView, Track } from "../../sim/index.ts";
 import { ChaseCamera } from "./camera.ts";
 import { createKarts } from "./karts.ts";
 import { createMaterials } from "./materials.ts";
-import {
-	createPalette,
-	fillPalette,
-	KART_PAINTS,
-	themeFromHue,
-} from "./palette.ts";
+import { createPalette, fillPalette, themeFromHue } from "./palette.ts";
 import { Particles } from "./particles.ts";
 import { createPost, type Post, type PostUniforms } from "./post.ts";
 import { hash2 } from "./rng.ts";
@@ -137,12 +132,12 @@ export async function createRenderer(
 	const karts = createKarts(mats.paint);
 	scene.add(karts.group);
 
-	let particles = new Particles(1, 1, mats.ramp);
+	let particles = new Particles(1, 1);
 	const makeParticles = () => {
 		const high = options.quality === "high";
 		scene.remove(particles.group);
 		particles.dispose();
-		particles = new Particles(high ? 1800 : 600, high ? 420 : 160, mats.ramp);
+		particles = new Particles(high ? 1800 : 600, high ? 420 : 160);
 		particles.rate = high ? 1 : 0.5;
 		scene.add(particles.group);
 	};
@@ -289,9 +284,13 @@ export async function createRenderer(
 	}
 	particles.clear();
 
-	// Dev-only inspection hook (?rdebug): renderer.info, scene, and a camera
-	// override { pos: [x,y,z], look: [x,y,z] } for screenshots.
-	const debug: { cam?: { pos: number[]; look: number[] } } | null =
+	// Dev-only inspection hook (?rdebug): renderer.info, scene, a camera
+	// override { pos: [x,y,z], look: [x,y,z] } and `freeze` for screenshots.
+	const debug: {
+		cam?: { pos: number[]; look: number[] };
+		/** Hold the current frame (effects, karts, camera) for inspection. */
+		freeze?: boolean;
+	} | null =
 		typeof location !== "undefined" && location.search.includes("rdebug")
 			? {}
 			: null;
@@ -345,6 +344,10 @@ export async function createRenderer(
 			time += dt;
 			const w = world;
 			if (!w) return;
+			if (debug?.freeze) {
+				post.pipeline.render();
+				return;
+			}
 			karts.update(frame.karts, dt, time, particles);
 			particles.update(dt, camera.position);
 			const k = frame.focus >= 0 ? frame.karts[frame.focus] : undefined;

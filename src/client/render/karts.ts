@@ -399,23 +399,26 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 			const drifting = k.drift !== 0 && !k.air && k.speed > 4;
 			if (drifting) {
 				const lvl = Math.max(0, Math.min(3, k.driftLevel));
-				s.smokeAcc += dt * 10 * fx.rate;
+				// Tyre smoke: little white puffs off the rear wheels, kicked out
+				// sideways and up so they clear the road and dissolve quickly.
+				s.smokeAcc += dt * 14 * fx.rate;
 				while (s.smokeAcc >= 1) {
 					s.smokeAcc -= 1;
-					const side = Math.random() < 0.5 ? 1 : -1;
-					const p = local(_base, side * 0.6, 0.15, -0.75);
+					const side = Math.random() < 0.65 ? -k.drift : k.drift;
+					const p = local(_base, side * 0.68, 0.12, -0.66);
+					const kick = 1.6 + Math.random() * 1.6;
 					fx.spawnPuff({
 						x: p.x,
 						y: p.y,
 						z: p.z,
-						vx: -fwdX * 2 + (Math.random() - 0.5) * 2,
-						vy: 0.8 + Math.random(),
-						vz: -fwdZ * 2 + (Math.random() - 0.5) * 2,
-						r: 0.92,
-						g: 0.92,
-						b: 0.95,
-						size: 0.1 + Math.random() * 0.08,
-						life: 0.3 + Math.random() * 0.2,
+						vx: s.vx * 0.35 - fwdX * 1.5 + _x.x * side * kick,
+						vy: 1.4 + Math.random() * 1.2,
+						vz: s.vz * 0.35 - fwdZ * 1.5 + _x.z * side * kick,
+						r: 1,
+						g: 1,
+						b: 1,
+						size: 0.16 + Math.random() * 0.1,
+						life: 0.32 + Math.random() * 0.16,
 					});
 				}
 				if (lvl > 0) {
@@ -497,21 +500,23 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 				}
 			}
 			if (k.boosting && !s.wasBoost) {
-				// Boost kick: a ring of puffs behind.
-				for (let q = 0; q < 4; q++) {
-					const p = local(_base, (Math.random() - 0.5) * 0.8, 0.3, -1.2);
+				// Boost kick: a quick fan of puffs out of the exhausts.
+				for (let q = 0; q < 6; q++) {
+					const side = q % 2 ? 1 : -1;
+					const p = local(_base, side * 0.25, 0.45, -1.15);
+					const out = 1 + Math.random() * 2;
 					fx.spawnPuff({
 						x: p.x,
 						y: p.y,
 						z: p.z,
-						vx: -fwdX * 3 + (Math.random() - 0.5) * 3,
-						vy: Math.random() * 1.5,
-						vz: -fwdZ * 3 + (Math.random() - 0.5) * 3,
+						vx: s.vx * 0.4 - fwdX * 3 + _x.x * side * out,
+						vy: 0.8 + Math.random() * 1.4,
+						vz: s.vz * 0.4 - fwdZ * 3 + _x.z * side * out,
 						r: 1,
-						g: 0.95,
-						b: 0.85,
-						size: 0.2,
-						life: 0.5,
+						g: 0.96,
+						b: 0.88,
+						size: 0.16 + Math.random() * 0.06,
+						life: 0.3 + Math.random() * 0.12,
 					});
 				}
 			}
@@ -551,22 +556,26 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 			if ((k.bump > 1.5 && s.bumpCd <= 0) || landed) {
 				s.bumpCd = 0.25;
 				const strength = landed ? 0.8 : Math.min(2, k.bump / 4);
-				const cnt = Math.round(5 + strength * 5);
+				// Dust ring: small puffs thrown outward that are gone in a blink.
+				const cnt = Math.round(4 + strength * 3);
 				for (let q = 0; q < cnt; q++) {
-					const a = Math.random() * Math.PI * 2;
-					const p = local(_base, Math.cos(a) * 0.8, 0.2, Math.sin(a) * 1.0);
+					const a = ((q + Math.random() * 0.5) / cnt) * Math.PI * 2;
+					const ca = Math.cos(a);
+					const sa = Math.sin(a);
+					const p = local(_base, ca * 0.75, 0.15, sa * 0.95);
+					const out = 3 + Math.random() * 1.5;
 					fx.spawnPuff({
 						x: p.x,
 						y: p.y,
 						z: p.z,
-						vx: Math.cos(a) * 2.5 + s.vx * 0.3,
-						vy: 0.5 + Math.random() * 1.5,
-						vz: Math.sin(a) * 2.5 + s.vz * 0.3,
-						r: 0.95,
-						g: 0.9,
-						b: 0.82,
-						size: 0.3 + strength * 0.12,
-						life: 0.5 + Math.random() * 0.2,
+						vx: (_x.x * ca + fwdX * sa) * out + s.vx * 0.5,
+						vy: 0.8 + Math.random() * 1.2,
+						vz: (_x.z * ca + fwdZ * sa) * out + s.vz * 0.5,
+						r: 1,
+						g: 0.95,
+						b: 0.86,
+						size: 0.16 + strength * 0.06,
+						life: 0.3 + Math.random() * 0.12,
 					});
 				}
 				if (!landed) {
