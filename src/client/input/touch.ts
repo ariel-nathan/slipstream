@@ -3,7 +3,7 @@
  * left/right halves), plus drift, brake and pause buttons. Uses pointer
  * events so it also works with a stylus or touch-emulating devtools.
  */
-import type { TouchSteer } from "../ui/settings.ts";
+import type { TouchSize, TouchSteer } from "../ui/settings.ts";
 
 export interface TouchState {
 	/** -1..1 */
@@ -16,6 +16,7 @@ export interface TouchState {
 }
 
 const STICK_RANGE = 64;
+const TOUCH_SCALE: Record<TouchSize, number> = { s: 0.85, m: 1, l: 1.2 };
 
 export class TouchControls {
 	readonly el: HTMLDivElement;
@@ -136,6 +137,17 @@ export class TouchControls {
 		}
 		if (this.mode === "halves") s.digital = (right ? 1 : 0) - (left ? 1 : 0);
 		s.active = this.steerPointers.size > 0 || s.drift || s.brake;
+	}
+
+	/**
+	 * Button size, opacity and side. Set on the page root: the HUD's item
+	 * slot (a touch button too) and speed gauge move with them.
+	 */
+	setLayout(size: TouchSize, opacity: number, left: boolean) {
+		const root = document.documentElement;
+		root.style.setProperty("--touch-scale", String(TOUCH_SCALE[size]));
+		root.style.setProperty("--touch-alpha", String(opacity));
+		root.dataset.hand = left ? "left" : "right";
 	}
 
 	setMode(mode: TouchSteer) {

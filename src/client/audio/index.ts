@@ -49,9 +49,30 @@ export class GameAudio {
 			}
 			void this.attach(ctx);
 		}
+		// iOS also leaves a context "interrupted" (calls, other apps, the
+		// lock screen); any gesture brings it back.
 		const ctx = this.ctx as BaseAudioContext | null;
-		if (ctx instanceof AudioContext && ctx.state === "suspended")
-			void ctx.resume();
+		if (
+			ctx instanceof AudioContext &&
+			ctx.state !== "running" &&
+			ctx.state !== "closed"
+		)
+			void ctx.resume().catch(() => {});
+	}
+
+	/** Page shown again: resume a started context (iOS may want a tap). */
+	resume(): void {
+		if (this.ctx) this.unlock();
+	}
+
+	/**
+	 * Page hidden: stop the mix (phones keep a background tab's audio
+	 * playing). resume() or the next gesture brings it back.
+	 */
+	suspend(): void {
+		const ctx = this.ctx as BaseAudioContext | null;
+		if (ctx instanceof AudioContext && ctx.state === "running")
+			void ctx.suspend().catch(() => {});
 	}
 
 	/** Start a backend on a context (live, or offline for renders/tests). */
@@ -61,15 +82,30 @@ export class GameAudio {
 		const module = await this.dsp;
 		if (module)
 			try {
-				backend = await FaustAudio.create(ctx, module);
+				const faust = await FaustAudio.create(ctx, module);
+				// The processor is built on the audio thread: if it fails there
+				// (e.g. a browser that can't run the module in a worklet) the
+				// node just goes silent, so swap in the node graph then.
+				faust.onError = () => {
+					if (this.backend !== faust) return;
+					console.warn("audio: worklet failed, using the node graph");
+					faust.dispose();
+					this.use(this.graph(ctx));
+				};
+				backend = faust;
 			} catch (e) {
 				console.warn("audio: falling back to the node graph", e);
 			}
-		if (!backend) {
-			const graph = new GraphAudio();
-			graph.attach(ctx);
-			backend = graph;
-		}
+		this.use(backend ?? this.graph(ctx));
+	}
+
+	private graph(ctx: BaseAudioContext): Backend {
+		const graph = new GraphAudio();
+		graph.attach(ctx);
+		return graph;
+	}
+
+	private use(backend: Backend) {
 		backend.calm = this.calmOn;
 		backend.setVolume(this.volume, this.muted);
 		backend.setEngineMix(this.engineMix);
