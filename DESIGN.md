@@ -55,7 +55,7 @@ A track is a closed 3D curve that carries width, banking and elevation. It is ge
 
 ## Art (locked): toon shading with an ink outline
 
-- Toon shading, a hand-drawn outline with a slight wobble that fades with distance, hard shadows, HDR sun and bloom.
+- Toon shading, a steady ink outline that fades with distance, hard cascaded shadows, HDR sun and bloom.
 - A palette texture (one pixel per colour) so each model is one material and one draw call.
 - One main procedural surface shader with triplanar mapping, so few textures are needed. Any textures that are needed use KTX2.
 - Gradient sky with a sun disc and flat stylized clouds. Trees are instanced and shaped in the vertex shader.
@@ -75,8 +75,8 @@ Desktop first (keyboard and gamepad). Mobile works from day one on the Low prese
 
 ## Milestones
 
-1. Solo time trial on one seeded track: kart feel, drift boost, toon look, 120 fps.
-2. Bots, the full race loop (countdown, laps, results), and ghost racers.
+1. ✅ Solo time trial on one seeded track: kart feel, drift boost, toon look, 120 fps.
+2. ✅ Bots, the full race loop (countdown, laps, results), and ghost racers (your best flying lap per track, stored locally, with live splits).
 3. 12-kart online rooms over WebTransport, with invite codes.
 4. A small set of original items (projectile, hazard, boost), more tracks, broadcast-camera replays, and maybe a track editor.
 
