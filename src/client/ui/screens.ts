@@ -1,0 +1,464 @@
+/** Title, pause, settings, results and error screens. */
+import type { Device } from "../input/index.ts";
+import { formatGap, formatTime, h, ordinal } from "./dom.ts";
+import { kartColor } from "./minimap.ts";
+import { cleanName, type Settings } from "./settings.ts";
+
+export class Screen {
+	readonly el: HTMLElement;
+	constructor(
+		cls: string,
+		readonly name: string,
+	) {
+		this.el = h("section", { class: `screen ${cls}`, "aria-hidden": "true" });
+		this.el.inert = true;
+	}
+	get visible(): boolean {
+		return this.el.classList.contains("on");
+	}
+	show(focus = true): void {
+		this.el.classList.add("on");
+		this.el.inert = false;
+		this.el.setAttribute("aria-hidden", "false");
+		if (focus) this.focusPrimary();
+	}
+	hide(): void {
+		this.el.classList.remove("on");
+		this.el.inert = true;
+		this.el.setAttribute("aria-hidden", "true");
+		const a = document.activeElement;
+		if (a instanceof HTMLElement && this.el.contains(a)) a.blur();
+	}
+	focusPrimary(): void {
+		this.el
+			.querySelector<HTMLElement>("[data-primary]")
+			?.focus({ preventScroll: true });
+	}
+}
+
+function button(
+	label: string,
+	cls = "btn",
+	primary = false,
+): HTMLButtonElement {
+	return h(
+		"button",
+		{ class: cls, type: "button", "data-primary": primary },
+		label,
+	);
+}
+
+const kbd = (k: string) => h("kbd", "", k);
+
+export class TitleScreen extends Screen {
+	readonly race = button("Race", "btn btn-primary", true);
+	readonly newTrack = button("New track", "btn btn-ghost");
+	readonly settings = button("Settings", "btn btn-ghost");
+	readonly share = h(
+		"button",
+		{ class: "chip-btn", type: "button" },
+		"Copy link",
+	);
+	private trackName = h("div", "track-name", "…");
+	private seed = h("span", "track-seed", "");
+	private hint = h("div", "hint");
+
+	constructor() {
+		super("title", "title");
+		const word = h("h1", { class: "wordmark", "aria-label": "slipstream" });
+		for (const [i, ch] of [..."slipstream"].entries())
+			word.append(h("span", { style: `--i:${i}` }, ch));
+		this.el.append(
+			h("div", "title-scrim"),
+			h(
+				"div",
+				"title-main",
+				h("div", "eyebrow", "kart racing, one curve at a time"),
+				word,
+				h(
+					"div",
+					"track-card glass",
+					h("div", "track-label", h("span", "", "Track"), this.seed),
+					this.trackName,
+					h("div", "track-actions", this.share),
+				),
+				h(
+					"div",
+					{ class: "title-actions", "data-row": "" },
+					this.race,
+					this.newTrack,
+					this.settings,
+				),
+			),
+			this.hint,
+		);
+		this.share.addEventListener("click", () => {
+			void navigator.clipboard?.writeText(location.href).then(
+				() => this.flashShare("Copied"),
+				() => this.flashShare("Copy failed"),
+			);
+		});
+		this.setDevice("keyboard");
+	}
+
+	private flashShare(text: string) {
+		this.share.textContent = text;
+		setTimeout(() => {
+			this.share.textContent = "Copy link";
+		}, 1400);
+	}
+
+	setTrack(name: string, seed: number): void {
+		this.trackName.textContent = name;
+		this.seed.textContent = `#${seed}`;
+		this.trackName.animate(
+			[
+				{ opacity: 0, transform: "translateY(6px)" },
+				{ opacity: 1, transform: "none" },
+			],
+			{ duration: 380, easing: "cubic-bezier(.2,.8,.2,1)" },
+		);
+	}
+
+	setReady(ready: boolean): void {
+		this.race.disabled = !ready;
+		this.newTrack.disabled = !ready;
+		this.el.classList.toggle("loading", !ready);
+	}
+
+	setDevice(d: Device): void {
+		const sep = () => h("i", "sep", "·");
+		if (d === "touch")
+			this.hint.replaceChildren(
+				"Drag to steer",
+				sep(),
+				"Hold Drift, release to boost",
+			);
+		else if (d === "gamepad")
+			this.hint.replaceChildren(
+				h("span", "", kbd("A"), " race"),
+				sep(),
+				h("span", "", kbd("RT"), " go"),
+				sep(),
+				h("span", "", kbd("LT"), " brake"),
+				sep(),
+				h("span", "", kbd("RB"), " drift"),
+				sep(),
+				h("span", "", kbd("Y"), " reset"),
+			);
+		else
+			this.hint.replaceChildren(
+				h("span", "", kbd("Enter"), " race"),
+				sep(),
+				h("span", "", kbd("←"), kbd("→"), " steer"),
+				sep(),
+				h("span", "", kbd("↑"), kbd("↓"), " go / brake"),
+				sep(),
+				h("span", "", kbd("Space"), " drift"),
+				sep(),
+				h("span", "", kbd("R"), " reset"),
+				sep(),
+				h("span", "", kbd("Esc"), " pause"),
+			);
+	}
+}
+
+export class PauseScreen extends Screen {
+	readonly resume = button("Resume", "btn btn-primary", true);
+	readonly restart = button("Restart race");
+	readonly settings = button("Settings");
+	readonly quit = button("Quit to title");
+	constructor() {
+		super("pause modal", "pause");
+		this.el.append(
+			h(
+				"div",
+				"panel glass",
+				h("h2", "panel-title", "Paused"),
+				h("div", "stack", this.resume, this.restart, this.settings, this.quit),
+			),
+		);
+	}
+}
+
+export class SettingsScreen extends Screen {
+	readonly done = button("Done", "btn btn-primary", true);
+	onChange: (s: Settings, key: keyof Settings) => void = () => {};
+
+	constructor(private s: Settings) {
+		super("settings modal", "settings");
+		const rows = h("div", "rows");
+		const section = (t: string) => rows.append(h("div", "section", t));
+
+		section("Display");
+		rows.append(
+			this.row(
+				"Quality",
+				this.segmented("quality", [
+					["low", "Low"],
+					["high", "High"],
+				]),
+			),
+			this.row("Calm mode", this.toggle("calm"), "No flashing or camera shake"),
+			this.row("Show FPS", this.toggle("showFps")),
+		);
+		section("Driving");
+		rows.append(
+			this.row(
+				"Auto-accelerate",
+				this.toggle("autoAccel"),
+				"Keyboard and gamepad. Touch always accelerates.",
+			),
+			this.row(
+				"Touch steering",
+				this.segmented("touchSteer", [
+					["follow", "Follow"],
+					["halves", "Halves"],
+				]),
+			),
+		);
+		section("Sound");
+		rows.append(
+			this.row("Volume", this.slider()),
+			this.row("Mute", this.toggle("muted")),
+		);
+		section("Profile");
+		rows.append(this.row("Driver name", this.nameInput()));
+
+		this.el.append(
+			h(
+				"div",
+				"panel panel-wide glass",
+				h("h2", "panel-title", "Settings"),
+				rows,
+				h("div", "panel-foot", this.done),
+			),
+		);
+	}
+
+	override focusPrimary(): void {
+		const first = this.el.querySelector<HTMLElement>(
+			".rows button, .rows input",
+		);
+		const group = first?.closest('[role="radiogroup"]');
+		const target =
+			group?.querySelector<HTMLElement>('[aria-checked="true"]') ?? first;
+		target?.focus({ preventScroll: true });
+	}
+
+	private emit(key: keyof Settings) {
+		this.onChange(this.s, key);
+	}
+
+	private row(label: string, control: HTMLElement, note = ""): HTMLElement {
+		return h(
+			"div",
+			"row",
+			h(
+				"div",
+				"row-l",
+				h("div", "row-label", label),
+				...(note ? [h("div", "row-note", note)] : []),
+			),
+			h("div", "row-c", control),
+		);
+	}
+
+	private toggle(key: "calm" | "showFps" | "autoAccel" | "muted"): HTMLElement {
+		const b = h("button", {
+			class: "switch",
+			type: "button",
+			role: "switch",
+			"aria-label": key,
+			"aria-checked": String(this.s[key]),
+		});
+		b.append(h("span", "knob"));
+		b.addEventListener("click", () => {
+			this.s[key] = !this.s[key];
+			b.setAttribute("aria-checked", String(this.s[key]));
+			this.emit(key);
+		});
+		return b;
+	}
+
+	private segmented<K extends "quality" | "touchSteer">(
+		key: K,
+		options: [Settings[K], string][],
+	): HTMLElement {
+		const g = h("div", { class: "seg", role: "radiogroup", "aria-label": key });
+		const btns: HTMLButtonElement[] = [];
+		for (const [value, label] of options) {
+			const b = h(
+				"button",
+				{
+					type: "button",
+					role: "radio",
+					"aria-checked": String(this.s[key] === value),
+				},
+				label,
+			);
+			b.addEventListener("click", () => {
+				if (this.s[key] === value) return;
+				this.s[key] = value;
+				for (const o of btns) o.setAttribute("aria-checked", String(o === b));
+				this.emit(key);
+			});
+			btns.push(b);
+			g.append(b);
+		}
+		return g;
+	}
+
+	private slider(): HTMLElement {
+		const out = h("span", "slider-v", `${Math.round(this.s.volume * 100)}`);
+		const input = h("input", {
+			type: "range",
+			min: 0,
+			max: 100,
+			step: 1,
+			value: Math.round(this.s.volume * 100),
+			"aria-label": "Volume",
+		});
+		const sync = () => {
+			input.style.setProperty("--v", `${input.value}%`);
+			out.textContent = input.value;
+		};
+		sync();
+		input.addEventListener("input", () => {
+			this.s.volume = Number(input.value) / 100;
+			sync();
+			this.emit("volume");
+		});
+		return h("div", "slider", input, out);
+	}
+
+	private nameInput(): HTMLElement {
+		const input = h("input", {
+			type: "text",
+			class: "text",
+			maxlength: 16,
+			value: this.s.name,
+			spellcheck: "false",
+			autocomplete: "off",
+			"aria-label": "Driver name",
+		});
+		const commit = () => {
+			this.s.name = cleanName(input.value);
+			input.value = this.s.name;
+			this.emit("name");
+		};
+		input.addEventListener("change", commit);
+		input.addEventListener("blur", commit);
+		return input;
+	}
+}
+
+export interface ResultRow {
+	id: number;
+	place: number;
+	name: string;
+	/** Total seconds, or -1 if still racing. */
+	time: number;
+	best: number;
+	player: boolean;
+}
+
+export class ResultsScreen extends Screen {
+	readonly again = button("Race again", "btn btn-primary", true);
+	readonly newTrack = button("New track");
+	readonly title = button("Title");
+	private heading = h("div", "res-place");
+	private sub = h("div", "res-sub");
+	private table = h("div", "res-table");
+	private sig = "";
+
+	constructor() {
+		super("results modal", "results");
+		this.el.append(
+			h(
+				"div",
+				"panel panel-wide glass",
+				h("div", "res-head", this.heading, this.sub),
+				h(
+					"div",
+					"res-cols",
+					h("span", "", "Pos"),
+					h("span", "", "Driver"),
+					h("span", "num", "Time"),
+					h("span", "num", "Best lap"),
+				),
+				this.table,
+				h(
+					"div",
+					{ class: "panel-foot", "data-row": "" },
+					this.again,
+					this.newTrack,
+					this.title,
+				),
+			),
+		);
+	}
+
+	setRows(rows: ResultRow[], trackName: string): void {
+		const sig = rows
+			.map((r) => `${r.id}:${r.place}:${r.time}:${r.best}:${r.name}`)
+			.join("|");
+		if (sig === this.sig) return;
+		this.sig = sig;
+		const me = rows.find((r) => r.player);
+		if (me) {
+			this.heading.replaceChildren(
+				h("span", "res-n", String(me.place)),
+				h("span", "res-suf", ordinal(me.place)),
+			);
+			this.heading.dataset.place = String(me.place);
+			this.sub.textContent = `${trackName} · ${me.time >= 0 ? formatTime(me.time) : "—"}`;
+		}
+		const lead = rows.find((r) => r.time >= 0)?.time ?? 0;
+		this.table.replaceChildren(
+			...rows.map((r, i) =>
+				h(
+					"div",
+					{
+						class: `res-row${r.player ? " me" : ""}`,
+						style: `--d:${i * 28}ms`,
+					},
+					h("span", "res-pos", String(r.place)),
+					h(
+						"span",
+						"res-name",
+						h("i", { class: "dot", style: `background:${kartColor(r.id)}` }),
+						r.name,
+					),
+					h(
+						"span",
+						"num",
+						r.time < 0
+							? "racing…"
+							: i === 0 || r.time === lead
+								? formatTime(r.time)
+								: formatGap(r.time - lead),
+					),
+					h("span", "num dim", r.best > 0 ? formatTime(r.best) : "—"),
+				),
+			),
+		);
+	}
+
+	resetRows(): void {
+		this.sig = "";
+	}
+}
+
+export function errorScreen(title: string, body: string): HTMLElement {
+	return h(
+		"section",
+		"screen error on",
+		h(
+			"div",
+			"panel glass",
+			h("h2", "panel-title", title),
+			h("p", "panel-body", body),
+		),
+	);
+}

@@ -1,55 +1,597 @@
-// STUB (owned by the shell agent, to be replaced): boots straight into a solo race.
-import { createLocalSession } from "../net/session.ts";
+/**
+ * App shell: boot, title over a live attract race, race → results loop,
+ * pause and settings. Talks to the sim only through Session and Renderer.
+ */
+import type { Session } from "../net/session.ts";
 import {
 	Button,
+	botInput,
 	emptyKartView,
 	type Input,
 	interpolateKart,
+	type KartState,
 	type KartView,
+	type Track,
+	type World,
 } from "../sim/index.ts";
-import { createRenderer } from "./render/index.ts";
+import { GameAudio } from "./audio/index.ts";
+import { Controls, type MenuAction } from "./input/index.ts";
+import type { Renderer } from "./render/index.ts";
+import { formatTime, ordinal } from "./ui/dom.ts";
+import { Hud } from "./ui/hud.ts";
+import { driverNames } from "./ui/names.ts";
+import { navigate } from "./ui/nav.ts";
+import { RaceTracker } from "./ui/race.ts";
+import {
+	errorScreen,
+	PauseScreen,
+	type ResultRow,
+	ResultsScreen,
+	type Screen,
+	SettingsScreen,
+	TitleScreen,
+} from "./ui/screens.ts";
+import { loadSettings, type Settings, saveSettings } from "./ui/settings.ts";
 
+/** Optional fields a richer Session may expose (feature-detected). */
+interface SessionExtras {
+	names?: readonly string[];
+	spectating?: boolean;
+	ping?: number;
+}
+/** Optional renderer capability flag for the cinematic title camera. */
+interface RendererExtras {
+	capabilities?: { orbit?: boolean };
+}
+
+const KARTS = 12;
+const BOT_SKILL = 0.75;
+const RESULTS_DELAY_MS = 2600;
+const ATTRACT_MAX_S = 150;
+const ATTRACT_FOCUS_MS = 9000;
+
+const root = document.documentElement;
 const canvas = document.getElementById("view") as HTMLCanvasElement;
-const seed = Number(new URLSearchParams(location.search).get("t") ?? 1);
-const session = await createLocalSession({ seed, karts: 12 });
-const renderer = await createRenderer(canvas, session.track, {
-	quality: "high",
-	calm: false,
+const ui = document.getElementById("ui") as HTMLDivElement;
+
+// ---- Settings & static UI (built before the heavy modules load) ----------
+
+const settings: Settings = loadSettings();
+root.classList.toggle("calm", settings.calm);
+
+const controls = new Controls(ui);
+controls.autoAccel = settings.autoAccel;
+controls.setTouchMode(settings.touchSteer);
+const audio = new GameAudio();
+audio.setVolume(settings.volume, settings.muted);
+const hud = new Hud(ui);
+hud.calm = settings.calm;
+const title = new TitleScreen();
+const pause = new PauseScreen();
+const settingsScreen = new SettingsScreen(settings);
+const results = new ResultsScreen();
+ui.append(title.el, results.el, pause.el, settingsScreen.el);
+title.setReady(false);
+title.show();
+
+function parseSeed(): number | null {
+	const raw = new URLSearchParams(location.search).get("t");
+	if (raw === null || raw.trim() === "") return null;
+	const n = Number(raw);
+	return Number.isFinite(n) ? Math.abs(Math.floor(n)) >>> 0 : null;
+}
+const randomSeed = () => 1 + Math.floor(Math.random() * 99999);
+function writeSeed(seed: number) {
+	const u = new URL(location.href);
+	u.searchParams.set("t", String(seed));
+	history.replaceState(null, "", u);
+}
+
+let seed = parseSeed() ?? randomSeed();
+writeSeed(seed);
+
+// ---- Boot the sim session and renderer ------------------------------------
+
+let session: Session;
+let renderer: Renderer;
+try {
+	const [{ createLocalSession }, { createRenderer }] = await Promise.all([
+		import("../net/session.ts"),
+		import("./render/index.ts"),
+	]);
+	session = await createLocalSession({
+		seed,
+		karts: KARTS,
+		name: settings.name,
+	});
+	renderer = await createRenderer(canvas, session.track, {
+		quality: settings.quality,
+		calm: settings.calm,
+	});
+} catch (err) {
+	console.error(err);
+	title.hide();
+	ui.append(
+		errorScreen(
+			"Can't start the race",
+			"slipstream needs WebGPU or WebGL 2. Try a current version of Chrome, Edge, Firefox or Safari, and make sure hardware acceleration is on.",
+		),
+	);
+	throw err;
+}
+
+const orbit = (renderer as RendererExtras).capabilities?.orbit === true;
+const extras = session as unknown as SessionExtras;
+
+// ---- App state --------------------------------------------------------------
+
+type Mode = "title" | "race" | "results";
+type Overlay = "pause" | "settings" | null;
+let mode: Mode = "title";
+let overlay: Overlay = null;
+let settingsFrom: "title" | "pause" = "title";
+let paused = false;
+let track: Track = session.track;
+let names: string[] = [];
+let lastWorld: World | null = null;
+let finishAt = 0;
+let wrongWayTime = 0;
+let attractFocus = 0;
+let attractFocusAt = 0;
+let resultsRefreshAt = 0;
+/** After restart(), frames from the previous race may still arrive (async sessions). */
+let staleUntil = 0;
+let staleTick = -1;
+
+function markRestart() {
+	staleTick = lastWorld?.tick ?? -1;
+	staleUntil = performance.now() + 2000;
+}
+
+const tracker = new RaceTracker({
+	countdown(n) {
+		hud.countdown(String(n), false);
+		audio.countdownBeep();
+	},
+	go() {
+		hud.countdown("GO", true);
+		audio.goTone();
+	},
+	lap(current, final, lapTime, best) {
+		if (final) hud.banner("Final lap", formatTime(lapTime), "final");
+		else
+			hud.banner(
+				`Lap ${current}`,
+				best ? `Best lap · ${formatTime(lapTime)}` : formatTime(lapTime),
+				best ? "best" : "",
+			);
+		audio.lap(final);
+	},
+	finish(place) {
+		hud.banner("Finish", `${place}${ordinal(place)} place`, "finish");
+		audio.finish(place);
+		finishAt = performance.now();
+	},
 });
 
-const keys = new Set<string>();
-window.addEventListener("keydown", (e) => keys.add(e.code));
-window.addEventListener("keyup", (e) => keys.delete(e.code));
-const readInput = (): Input => {
-	const left = keys.has("ArrowLeft") || keys.has("KeyA");
-	const right = keys.has("ArrowRight") || keys.has("KeyD");
-	let buttons = 0;
-	if (keys.has("ArrowUp") || keys.has("KeyW")) buttons |= Button.Accel;
-	if (keys.has("ArrowDown") || keys.has("KeyS")) buttons |= Button.Brake;
-	if (keys.has("Space")) buttons |= Button.Drift;
-	return { steer: (right ? 127 : 0) - (left ? 127 : 0), buttons };
+function refreshNames() {
+	const n = lastWorld?.karts.length ?? KARTS;
+	names = driverNames(seed, n, session.localKart, settings.name);
+	const remote = extras.names;
+	if (remote)
+		for (let i = 0; i < n; i++)
+			if (i !== session.localKart && remote[i]) names[i] = remote[i] as string;
+}
+
+function syncTrack() {
+	if (session.track === track) return;
+	track = session.track;
+	renderer.setTrack(track);
+	hud.minimap.setTrack(track);
+	title.setTrack(track.theme.name, seed);
+}
+
+function setSeed(next: number) {
+	seed = next;
+	writeSeed(seed);
+}
+
+// ---- Screen flow ------------------------------------------------------------
+
+function activeScreen(): Screen | null {
+	if (overlay === "settings") return settingsScreen;
+	if (overlay === "pause") return pause;
+	if (mode === "title") return title;
+	if (mode === "results") return results;
+	return null;
+}
+
+function startRace(newSeed?: number) {
+	if (newSeed !== undefined) setSeed(newSeed);
+	session.restart(seed);
+	syncTrack();
+	tracker.reset();
+	markRestart();
+	controls.reset();
+	hud.clearTransient();
+	results.resetRows();
+	finishAt = 0;
+	wrongWayTime = 0;
+	paused = false;
+	overlay = null;
+	mode = "race";
+	refreshNames();
+	title.hide();
+	pause.hide();
+	settingsScreen.hide();
+	results.hide();
+	hud.show(true);
+	root.classList.remove("paused");
+	controls.setDriving(true);
+	audio.setEngineMix(1);
+}
+
+function goTitle(newSeed?: number) {
+	if (newSeed !== undefined) setSeed(newSeed);
+	session.restart(seed);
+	syncTrack();
+	tracker.reset();
+	markRestart();
+	hud.clearTransient();
+	paused = false;
+	overlay = null;
+	mode = "title";
+	attractFocusAt = 0;
+	pause.hide();
+	results.hide();
+	settingsScreen.hide();
+	hud.show(false);
+	root.classList.remove("paused");
+	controls.setDriving(false);
+	title.show();
+	audio.setEngineMix(0.35);
+}
+
+function openPause() {
+	if (mode !== "race" || overlay) return;
+	overlay = "pause";
+	paused = true;
+	root.classList.add("paused");
+	controls.setDriving(false);
+	audio.setEngineMix(0);
+	pause.show();
+}
+
+function resume() {
+	if (overlay !== "pause") return;
+	overlay = null;
+	paused = false;
+	root.classList.remove("paused");
+	pause.hide();
+	controls.reset();
+	controls.setDriving(true);
+	audio.setEngineMix(1);
+}
+
+function openSettings() {
+	settingsFrom = overlay === "pause" ? "pause" : "title";
+	if (settingsFrom === "pause") pause.hide();
+	else title.hide();
+	overlay = "settings";
+	settingsScreen.show();
+}
+
+function closeSettings() {
+	settingsScreen.hide();
+	if (settingsFrom === "pause") {
+		overlay = "pause";
+		pause.show();
+		pause.settings.focus();
+	} else {
+		overlay = null;
+		title.show(false);
+		title.settings.focus();
+	}
+}
+
+function showResults() {
+	mode = "results";
+	hud.show(false);
+	controls.setDriving(false);
+	audio.setEngineMix(0.5);
+	updateResults();
+	results.show();
+}
+
+function updateResults() {
+	const w = lastWorld;
+	if (!w) return;
+	const rows: ResultRow[] = w.karts.map((k, i) => {
+		const r = tracker.records[i];
+		return {
+			id: k.id,
+			place: k.place,
+			name: names[i] ?? `Driver ${i + 1}`,
+			time: r?.finish ?? -1,
+			best: r?.best ?? 0,
+			player: i === session.localKart,
+		};
+	});
+	rows.sort((a, b) => a.place - b.place);
+	results.setRows(rows, track.theme.name);
+}
+
+title.race.addEventListener("click", () => startRace());
+title.newTrack.addEventListener("click", () => goTitle(randomSeed()));
+title.settings.addEventListener("click", openSettings);
+pause.resume.addEventListener("click", resume);
+pause.restart.addEventListener("click", () => startRace());
+pause.settings.addEventListener("click", openSettings);
+pause.quit.addEventListener("click", () => goTitle());
+settingsScreen.done.addEventListener("click", closeSettings);
+results.again.addEventListener("click", () => startRace());
+results.newTrack.addEventListener("click", () => startRace(randomSeed()));
+results.title.addEventListener("click", () => goTitle());
+
+settingsScreen.onChange = (s, key) => {
+	saveSettings(s);
+	switch (key) {
+		case "quality":
+			renderer.setOptions({ quality: s.quality });
+			resize();
+			break;
+		case "calm":
+			renderer.setOptions({ calm: s.calm });
+			hud.calm = s.calm;
+			root.classList.toggle("calm", s.calm);
+			break;
+		case "autoAccel":
+			controls.autoAccel = s.autoAccel;
+			break;
+		case "volume":
+		case "muted":
+			audio.setVolume(s.volume, s.muted);
+			break;
+		case "name":
+			refreshNames();
+			break;
+		case "touchSteer":
+			controls.setTouchMode(s.touchSteer);
+			break;
+	}
 };
 
-const resize = () =>
-	renderer.resize(innerWidth, innerHeight, Math.min(devicePixelRatio, 2));
+// UI sounds for any button press in menus.
+ui.addEventListener("click", (e) => {
+	const b = (e.target as HTMLElement).closest("button");
+	if (!b || b.closest(".touch")) return;
+	if (b.hasAttribute("data-primary")) audio.confirm();
+	else audio.click();
+});
+
+// Audio needs a real user gesture to start.
+const unlock = () => audio.unlock();
+window.addEventListener("pointerdown", unlock, { capture: true });
+window.addEventListener("keydown", unlock, { capture: true });
+
+controls.onDeviceChange = (d) => title.setDevice(d);
+
+controls.onAction = (a: MenuAction, device) => {
+	if (device !== "keyboard") audio.unlock();
+	if (a === "pause") {
+		if (overlay === "settings") closeSettings();
+		else if (overlay === "pause") resume();
+		else if (mode === "race") openPause();
+		return;
+	}
+	const screen = activeScreen();
+	if (!screen) return;
+	if (a === "back") {
+		if (overlay === "settings") closeSettings();
+		else if (overlay === "pause") resume();
+		audio.back();
+		return;
+	}
+	const focused = document.activeElement as HTMLElement | null;
+	const inside =
+		focused !== null &&
+		focused !== document.body &&
+		screen.el.contains(focused);
+	if (a === "confirm") {
+		// Keyboard Enter/Space on a focused control is handled natively.
+		if (device === "keyboard" && inside) return;
+		if (inside && focused) focused.click();
+		else screen.el.querySelector<HTMLElement>("[data-primary]")?.click();
+		return;
+	}
+	if (navigate(screen.el, a)) audio.click();
+};
+
+document.addEventListener("visibilitychange", () => {
+	if (document.hidden) openPause();
+});
+
+// ---- Rendering --------------------------------------------------------------
+
+function resize() {
+	const cap = settings.quality === "high" ? 2 : 1.25;
+	renderer.resize(
+		innerWidth,
+		innerHeight,
+		Math.min(devicePixelRatio || 1, cap),
+	);
+}
 window.addEventListener("resize", resize);
 resize();
+hud.minimap.setTrack(track);
+title.setTrack(track.theme.name, seed);
+title.setReady(true);
+if (document.activeElement === document.body || !document.activeElement)
+	title.focusPrimary();
+root.classList.add("ready");
+
+function wrongWayScore(k: KartState, t: Track): number {
+	const L = t.length;
+	const s = ((k.s % L) + L) % L;
+	const i = Math.min(t.count - 1, Math.floor(s / t.spacing));
+	const tx = t.tangent[i * 3] as number;
+	const tz = t.tangent[i * 3 + 2] as number;
+	const sp = Math.hypot(k.vx, k.vz);
+	if (sp > 2) return (k.vx * tx + k.vz * tz) / sp;
+	return Math.sin(k.yaw) * tx + Math.cos(k.yaw) * tz;
+}
+
+function leaderIndex(w: World): number {
+	for (let i = 0; i < w.karts.length; i++)
+		if (w.karts[i]?.place === 1) return i;
+	return 0;
+}
 
 const views: KartView[] = [];
-let last = performance.now();
-const loop = (now: number) => {
-	session.setInput(readInput());
-	const { prev, curr, alpha } = session.update(now);
-	curr.karts.forEach((k, i) => {
-		const a = prev.karts[i] ?? k;
-		views[i] = interpolateKart(a, k, alpha, views[i] ?? emptyKartView());
+let lastNow = performance.now();
+let simClock = lastNow;
+let fpsFrames = 0;
+let fpsAt = lastNow;
+let fps = 0;
+
+if (new URLSearchParams(location.search).has("debug"))
+	Object.assign(window, {
+		slipstream: {
+			session,
+			audio,
+			world: () => lastWorld,
+			tracker,
+			startRace,
+			goTitle,
+		},
 	});
-	renderer.render({
+
+function frame(now: number) {
+	requestAnimationFrame(frame);
+	const dt = Math.min(0.25, Math.max(0, (now - lastNow) / 1000));
+	lastNow = now;
+	const input = controls.poll(dt);
+	const local = session.localKart;
+	const spectating = extras.spectating === true;
+
+	// Who drives the local kart: the player, or the bot brain (attract, after
+	// the finish line, spectating).
+	const w0 = lastWorld;
+	const localDone = (w0?.karts[local]?.finishTick ?? -1) >= 0;
+	let send: Input;
+	if (mode === "race" && !localDone && !spectating)
+		send = { steer: input.steer, buttons: input.buttons };
+	else if (w0) send = botInput(w0, track, local, BOT_SKILL);
+	else send = { steer: 0, buttons: 0 };
+	session.setInput(send);
+
+	if (!paused) simClock += dt * 1000;
+	const { prev, curr, alpha } = session.update(simClock);
+	lastWorld = curr;
+	syncTrack();
+	const n = curr.karts.length;
+	for (let i = 0; i < n; i++) {
+		const k = curr.karts[i] as KartState;
+		views[i] = interpolateKart(
+			prev.karts[i] ?? k,
+			k,
+			alpha,
+			views[i] ?? emptyKartView(),
+		);
+	}
+	views.length = n;
+	if (names.length !== n) refreshNames();
+
+	if (
+		staleUntil > 0 &&
+		(curr.phase === "countdown" || curr.tick < staleTick || now > staleUntil)
+	)
+		staleUntil = 0;
+	const fresh = staleUntil === 0;
+	if (fresh) tracker.observe(curr, local, mode === "race");
+
+	// Camera
+	let focus = local;
+	if (mode === "title" || spectating) {
+		if (now - attractFocusAt > ATTRACT_FOCUS_MS || attractFocus >= n) {
+			attractFocus = leaderIndex(curr);
+			attractFocusAt = now;
+		}
+		focus = mode === "title" && orbit ? -1 : attractFocus;
+	}
+	renderer.render({ karts: views, focus, dt });
+
+	// Attract mode loops forever.
+	if (mode === "title") {
+		const t = tracker.time(curr, 0, alpha);
+		if (curr.phase === "finished" || t > ATTRACT_MAX_S) {
+			session.restart(seed);
+			tracker.reset();
+		}
+	}
+
+	// HUD
+	const me = curr.karts[local];
+	const mv = views[local];
+	if (mode === "race" && me && mv && fresh) {
+		const racing = curr.phase === "racing" && me.finishTick < 0;
+		const score = wrongWayScore(me, track);
+		if (racing && !paused && score < -0.35) wrongWayTime += dt;
+		else if (score > -0.1 || !racing) wrongWayTime = 0;
+		const rec = tracker.records[local];
+		hud.update({
+			place: me.place,
+			total: n,
+			lap: Math.max(1, Math.min(curr.laps, me.lap + 1)),
+			laps: curr.laps,
+			time: tracker.time(curr, local, alpha),
+			lapTime: tracker.lapTime(curr, local, alpha),
+			best: rec?.best ?? 0,
+			kmh: mv.speed * 3.6,
+			drift: mv.drift,
+			driftLevel: mv.driftLevel,
+			boosting: mv.boosting,
+			draft: mv.draft,
+			wrongWay: wrongWayTime > 0.7,
+		});
+		hud.minimap.draw(views, local);
+		let status = spectating ? "Spectating · you join the next race" : "";
+		if (typeof extras.ping === "number")
+			status += `${status ? " · " : ""}${Math.round(extras.ping)} ms`;
+		hud.status(status);
+
+		if (finishAt > 0 && now - finishAt > RESULTS_DELAY_MS) showResults();
+		else if (curr.phase === "finished" && finishAt === 0 && tracker.started)
+			showResults();
+	}
+	if (mode === "results" && now > resultsRefreshAt) {
+		resultsRefreshAt = now + 250;
+		updateResults();
+	}
+
+	// Audio
+	const fv = focus >= 0 ? (views[focus] ?? null) : null;
+	audio.update({
+		listener: fv,
+		player: fv,
+		throttle:
+			mode === "race" && !localDone
+				? input.buttons & Button.Accel
+					? 1
+					: 0.15
+				: 1,
 		karts: views,
-		focus: session.localKart,
-		dt: (now - last) / 1000,
+		self: focus,
 	});
-	last = now;
-	requestAnimationFrame(loop);
-};
-requestAnimationFrame(loop);
+
+	// FPS
+	fpsFrames++;
+	if (now - fpsAt >= 500) {
+		fps = (fpsFrames * 1000) / (now - fpsAt);
+		fpsFrames = 0;
+		fpsAt = now;
+	}
+	hud.fps(settings.showFps, fps);
+}
+requestAnimationFrame(frame);
+audio.setEngineMix(0.35);

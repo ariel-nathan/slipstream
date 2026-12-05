@@ -1,0 +1,72 @@
+/** Player settings, persisted in localStorage. */
+
+export type Quality = "low" | "high";
+export type TouchSteer = "follow" | "halves";
+
+export interface Settings {
+	quality: Quality;
+	/** Reduce flashing, shake and big motion. */
+	calm: boolean;
+	/** Hold the throttle for keyboard and gamepad (touch always accelerates). */
+	autoAccel: boolean;
+	/** 0..1 */
+	volume: number;
+	muted: boolean;
+	name: string;
+	showFps: boolean;
+	touchSteer: TouchSteer;
+}
+
+const KEY = "slipstream.settings.v1";
+
+export const isMobile = /Android|iPhone|iPad|iPod|Mobile|Silk|Kindle/i.test(
+	navigator.userAgent,
+);
+
+function defaults(): Settings {
+	return {
+		quality: isMobile ? "low" : "high",
+		calm: matchMedia("(prefers-reduced-motion: reduce)").matches,
+		autoAccel: false,
+		volume: 0.7,
+		muted: false,
+		name: "You",
+		showFps: false,
+		touchSteer: "follow",
+	};
+}
+
+export function loadSettings(): Settings {
+	const s = defaults();
+	try {
+		const raw = localStorage.getItem(KEY);
+		if (!raw) return s;
+		const p = JSON.parse(raw) as Partial<Settings>;
+		if (p.quality === "low" || p.quality === "high") s.quality = p.quality;
+		if (typeof p.calm === "boolean") s.calm = p.calm;
+		if (typeof p.autoAccel === "boolean") s.autoAccel = p.autoAccel;
+		if (typeof p.volume === "number" && p.volume >= 0 && p.volume <= 1)
+			s.volume = p.volume;
+		if (typeof p.muted === "boolean") s.muted = p.muted;
+		if (typeof p.name === "string") s.name = cleanName(p.name);
+		if (typeof p.showFps === "boolean") s.showFps = p.showFps;
+		if (p.touchSteer === "follow" || p.touchSteer === "halves")
+			s.touchSteer = p.touchSteer;
+	} catch {
+		// Corrupt or blocked storage: fall back to defaults.
+	}
+	return s;
+}
+
+export function saveSettings(s: Settings): void {
+	try {
+		localStorage.setItem(KEY, JSON.stringify(s));
+	} catch {
+		// Private mode / quota: settings just won't persist.
+	}
+}
+
+export function cleanName(name: string): string {
+	const n = name.replace(/\s+/g, " ").trim().slice(0, 16);
+	return n || "You";
+}
