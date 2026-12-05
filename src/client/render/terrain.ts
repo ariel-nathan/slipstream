@@ -292,6 +292,38 @@ export function createTerrain(
 			terr[k * 2 + 1] = sand;
 		}
 	}
+	// Interpolation between grid vertices can still rise above the road where
+	// it is banked or dips between them (mostly on the coarse low grid): push
+	// down the corners of any cell whose surface pokes above the road.
+	{
+		const t = info.track;
+		const step = 0.5;
+		const cellAt = (x: number, z: number) => {
+			const fx = clamp(((x - minX) / sx) * nx, 0, nx - 0.001);
+			const fz = clamp(((z - minZ) / sz) * nz, 0, nz - 0.001);
+			return Math.floor(fz) * vx + Math.floor(fx);
+		};
+		for (let pass = 0; pass < 3; pass++) {
+			for (let i = 0; i < info.count; i++) {
+				const hw = info.halfWidth(i) + 1.5;
+				const rx = t.right[i * 3] as number;
+				const ry = t.right[i * 3 + 1] as number;
+				const rz = t.right[i * 3 + 2] as number;
+				for (let lat = -hw; lat <= hw; lat += step) {
+					const x = info.px(i) + rx * lat;
+					const z = info.pz(i) + rz * lat;
+					const limit = info.py(i) + ry * lat - 0.15;
+					if (heightAtGrid(x, z) <= limit) continue;
+					const a = cellAt(x, z);
+					for (const k of [a, a + 1, a + vx, a + vx + 1]) {
+						if ((heights[k] as number) > limit) heights[k] = limit;
+					}
+				}
+			}
+		}
+		for (let k = 0; k < vx * vz; k++) pos[k * 3 + 1] = heights[k] as number;
+	}
+
 	const idx = new Uint32Array(nx * nz * 6);
 	let o = 0;
 	for (let j = 0; j < nz; j++) {
@@ -332,7 +364,8 @@ export function createTerrain(
 		group.add(w);
 	}
 
-	const heightAt = (x: number, z: number) => {
+	const heightAt = heightAtGrid;
+	function heightAtGrid(x: number, z: number): number {
 		const fx = clamp(((x - minX) / sx) * nx, 0, nx - 0.001);
 		const fz = clamp(((z - minZ) / sz) * nz, 0, nz - 0.001);
 		const i = Math.floor(fx);
@@ -346,7 +379,7 @@ export function createTerrain(
 		// Matches the triangle split (a, c, b) / (b, c, d).
 		if (tx + tz <= 1) return a + (b - a) * tx + (c - a) * tz;
 		return d + (c - d) * (1 - tx) + (b - d) * (1 - tz);
-	};
+	}
 
 	return {
 		group,
