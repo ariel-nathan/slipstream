@@ -1,0 +1,601 @@
+/**
+ * Predicting client for a Room ("the server runs the race, every kart is
+ * predicted"). Transport-agnostic: give it any Connection.
+ *
+ * - Runs ahead of the server by ~RTT + TARGET_SLACK ticks so its inputs
+ *   arrive just before the server needs them.
+ * - Predicts every kart: the local kart from real input, remote players from
+ *   their last known input, bots (and finished karts) with botInput, exactly
+ *   like the server.
+ * - On a snapshot for tick T: if the prediction at T already matches, nothing
+ *   happens; otherwise it replaces T and re-simulates T -> now (rollback).
+ *   The visual jump is folded into a per-kart render offset that decays in
+ *   ~100 ms; the offset is applied to copies, never to sim history.
+ * - Clock sync: nudges the local tick rate by up to ±2% to hold the
+ *   server-reported input slack near TARGET_SLACK; hard-resyncs when far off.
+ */
+import {
+	botInput,
+	cloneWorld,
+	createWorld,
+	decodeWorld,
+	encodeWorld,
+	generateTrack,
+	type Input,
+	NEUTRAL_INPUT,
+	stepWorld,
+	TICK_RATE,
+	type Track,
+	type World,
+} from "../sim/index.ts";
+import {
+	botSkill,
+	cleanName,
+	decodeServer,
+	encodeClient,
+	INPUT_REDUNDANCY,
+	INTERMISSION_TICKS,
+	Msg,
+	type RaceInfo,
+	type ServerMsg,
+	TARGET_SLACK,
+} from "./protocol.ts";
+import type { Connection } from "./transport.ts";
+
+const TICK_MS = 1000 / TICK_RATE;
+/** Ticks of predicted history kept for rollback (power of two). */
+const HISTORY = 256;
+const MASK = HISTORY - 1;
+/** Most ticks one update() will simulate forward. */
+const MAX_STEPS_PER_UPDATE = 60;
+/** Longest frame gap (ms) treated as real time; longer stalls resync instead. */
+const MAX_FRAME_MS = 1000;
+/** Render offset time constant: ~95% of a correction is gone after 150 ms. */
+const SMOOTH_TAU_MS = 50;
+/** Corrections bigger than this snap instead of smoothing (respawns). */
+const SNAP_DISTANCE = 8;
+/** Slack error (ticks) that triggers a hard clock resync. */
+const HARD_RESYNC_TICKS = 8;
+/** Smoothed slack error (ticks) that also triggers a resync. */
+const SOFT_RESYNC_TICKS = 3;
+const PING_INTERVAL_MS = 1000;
+
+type Snapshot = Extract<ServerMsg, { type: typeof Msg.Snapshot }>;
+
+export interface RosterEntry {
+	name: string;
+	/** Driven by a bot (empty seat or disconnected player). */
+	bot: boolean;
+}
+
+export interface NetClientOptions {
+	name?: string;
+	/** Clock for ping timestamps (default performance.now). */
+	now?: () => number;
+}
+
+/** Frame returned by update(): copies with render offsets applied. */
+export interface ClientFrame {
+	prev: World;
+	curr: World;
+	alpha: number;
+}
+
+export interface ClientStats {
+	snapshots: number;
+	/** Snapshots whose tick matched the prediction exactly (no rollback). */
+	hits: number;
+	rollbacks: number;
+	/** Snapshots that had to be adopted wholesale (no usable history). */
+	adopts: number;
+	resyncs: number;
+	/** Magnitude (m) of the local kart's last rollback correction. */
+	lastLocalCorrection: number;
+	/** Snapshots where our own kart was predicted exactly / not. */
+	localExact: number;
+	localMiss: number;
+}
+
+interface Offset {
+	x: number;
+	y: number;
+	z: number;
+	yaw: number;
+}
+
+export class NetClient {
+	track!: Track;
+	raceId = -1;
+	playerId = 0;
+	seed = 0;
+	kartCount = 0;
+	/** Own kart index this race, -1 when spectating. */
+	racer = -1;
+	roster: RosterEntry[] = [];
+	/** Smoothed round-trip time in ms (0 until measured). */
+	ping = 0;
+	connected = true;
+	readonly stats: ClientStats = {
+		snapshots: 0,
+		hits: 0,
+		rollbacks: 0,
+		adopts: 0,
+		resyncs: 0,
+		lastLocalCorrection: 0,
+		localExact: 0,
+		localMiss: 0,
+	};
+	readonly ready: Promise<void>;
+
+	private resolveReady!: () => void;
+	private rejectReady!: (e: Error) => void;
+	private readonly now: () => number;
+	private bots = 0;
+	private follow = 0;
+
+	private world!: World;
+	/** False until we have a world that matches the server's race (mid-race join). */
+	private synced = false;
+	private readonly worlds: (World | undefined)[] = new Array(HISTORY);
+	private readonly localInputs: Input[] = Array.from(
+		{ length: HISTORY },
+		() => ({
+			...NEUTRAL_INPUT,
+		}),
+	);
+	private remoteInputs: Input[] = [];
+	private readonly stepInputs: Input[] = [];
+	private input: Input = { ...NEUTRAL_INPUT };
+
+	private tickF = 0;
+	private lastNow = -1;
+	private rate = 1;
+	private slackEma: number | null = null;
+	/** Ignore slack reports until this time (ms): they predate the last resync. */
+	private holdSlackUntil = 0;
+	private lastPing = -Infinity;
+
+	private pending: Snapshot | null = null;
+	private lastSnapTick = -1;
+	private offsets: Offset[] = [];
+	private outPrev: World | null = null;
+	private outCurr: World | null = null;
+
+	constructor(
+		private readonly conn: Connection,
+		opts: NetClientOptions = {},
+	) {
+		this.now = opts.now ?? (() => performance.now());
+		this.ready = new Promise((res, rej) => {
+			this.resolveReady = res;
+			this.rejectReady = rej;
+		});
+		conn.onMessage((data) => this.onMessage(data));
+		conn.onClose(() => {
+			this.connected = false;
+			this.rejectReady(new Error("connection closed"));
+		});
+		conn.send(
+			encodeClient({
+				type: Msg.Join,
+				name: cleanName(opts.name),
+				time: this.now(),
+			}),
+			true,
+		);
+	}
+
+	/** Kart to focus: own kart, or the spectated kart while spectating. */
+	get localKart(): number {
+		return this.racer >= 0 ? this.racer : this.follow;
+	}
+
+	get spectating(): boolean {
+		return this.racer < 0;
+	}
+
+	/** Seconds until the next race starts (during results), else -1. */
+	get nextRaceIn(): number {
+		const w = this.world;
+		if (w?.phase !== "finished") return -1;
+		return Math.max(
+			0,
+			(INTERMISSION_TICKS - (w.tick - w.phaseTick)) / TICK_RATE,
+		);
+	}
+
+	/** Current predicted (un-smoothed) sim tick. */
+	get tick(): number {
+		return this.world ? this.world.tick : 0;
+	}
+
+	setInput(input: Input): void {
+		this.input = { steer: input.steer, buttons: input.buttons };
+	}
+
+	restart(seed?: number): void {
+		this.conn.send(
+			encodeClient({ type: Msg.Restart, seed: seed ?? null }),
+			true,
+		);
+	}
+
+	close(): void {
+		this.connected = false;
+		this.conn.close();
+	}
+
+	/** Tick of the newest snapshot applied this race (-1 = none). */
+	get lastSnapshotTick(): number {
+		return this.lastSnapTick;
+	}
+
+	/** Predicted world at `tick` from history (tests/debug). */
+	historyAt(tick: number): World | undefined {
+		const w = this.worlds[tick & MASK];
+		return w && w.tick === tick ? w : undefined;
+	}
+
+	/** Current render offset magnitude (m) of a kart. */
+	correction(kart: number): number {
+		const o = this.offsets[kart];
+		return o ? Math.hypot(o.x, o.y, o.z) : 0;
+	}
+
+	update(nowMs: number): ClientFrame {
+		const dtMs =
+			this.lastNow < 0
+				? 0
+				: Math.min(MAX_FRAME_MS, Math.max(0, nowMs - this.lastNow));
+		this.lastNow = nowMs;
+		if (!this.world) {
+			// Not welcomed yet: nothing to show but an empty frame.
+			const empty: World = {
+				tick: 0,
+				phase: "countdown",
+				phaseTick: 0,
+				laps: 0,
+				karts: [],
+			};
+			return { prev: empty, curr: empty, alpha: 0 };
+		}
+		if (nowMs - this.lastPing >= PING_INTERVAL_MS) {
+			this.lastPing = nowMs;
+			this.conn.send(encodeClient({ type: Msg.Ping, time: this.now() }), false);
+		}
+		if (this.pending) {
+			const s = this.pending;
+			this.pending = null;
+			this.applySnapshot(s);
+		}
+
+		this.tickF += (dtMs / TICK_MS) * this.rate;
+		let steps = 0;
+		if (this.synced) {
+			const target = Math.floor(this.tickF);
+			while (this.world.tick < target && steps < MAX_STEPS_PER_UPDATE) {
+				this.localInputs[(this.world.tick + 1) & MASK] = { ...this.input };
+				this.predictStep();
+				steps++;
+			}
+			if (this.world.tick < target) this.tickF = this.world.tick + 0.999;
+			if (steps > 0) this.sendInputs();
+		}
+
+		const decay = Math.exp(-dtMs / SMOOTH_TAU_MS);
+		for (const o of this.offsets) {
+			o.x *= decay;
+			o.y *= decay;
+			o.z *= decay;
+			o.yaw *= decay;
+		}
+		this.updateFollow();
+
+		const prevSrc = this.historyAt(this.world.tick - 1) ?? this.world;
+		this.outPrev = this.render(prevSrc, this.outPrev);
+		this.outCurr = this.render(this.world, this.outCurr);
+		const alpha = Math.max(0, Math.min(1, this.tickF - this.world.tick));
+		return { prev: this.outPrev, curr: this.outCurr, alpha };
+	}
+
+	// ------------------------------------------------------------ messages
+
+	private onMessage(data: Uint8Array): void {
+		const m = decodeServer(data);
+		if (!m) return;
+		switch (m.type) {
+			case Msg.Welcome:
+				this.playerId = m.playerId;
+				this.ping = Math.max(0, this.now() - m.time);
+				this.onRace(m.race, m.serverTick);
+				this.resolveReady();
+				break;
+			case Msg.Race:
+				this.onRace(m.race, m.serverTick);
+				break;
+			case Msg.Snapshot:
+				if (m.raceId !== this.raceId) return;
+				if (!this.pending || m.tick > this.pending.tick) this.pending = m;
+				break;
+			case Msg.Pong: {
+				const rtt = Math.max(0, this.now() - m.time);
+				this.ping = this.ping === 0 ? rtt : this.ping + (rtt - this.ping) * 0.2;
+				break;
+			}
+		}
+	}
+
+	private onRace(race: RaceInfo, serverTick: number): void {
+		this.racer = race.kartIndex;
+		this.bots = race.bots;
+		this.roster = race.names.map((name, i) => ({
+			name,
+			bot: (race.bots & (1 << i)) !== 0,
+		}));
+		if (race.raceId === this.raceId) return; // roster update only
+		this.raceId = race.raceId;
+		this.kartCount = race.kartCount;
+		if (!this.track || race.seed !== this.seed) {
+			this.seed = race.seed;
+			this.track = generateTrack(race.seed);
+		}
+		this.world = createWorld(this.track, race.kartCount);
+		this.worlds.fill(undefined);
+		this.remoteInputs = Array.from({ length: race.kartCount }, () => ({
+			...NEUTRAL_INPUT,
+		}));
+		this.offsets = Array.from({ length: race.kartCount }, () => ({
+			x: 0,
+			y: 0,
+			z: 0,
+			yaw: 0,
+		}));
+		this.pending = null;
+		this.lastSnapTick = -1;
+		this.slackEma = null;
+		this.rate = 1;
+		this.follow = 0;
+		this.outPrev = this.outCurr = null;
+		// A fresh race is just createWorld(); mid-race we wait for a snapshot.
+		this.synced = serverTick === 0;
+		if (this.synced) this.storeHistory(this.world);
+		this.resync(serverTick);
+	}
+
+	/** Place our clock RTT + slack ahead of the server's `serverTick`. */
+	private resync(serverTick: number): void {
+		this.tickF = serverTick + this.ping / TICK_MS + TARGET_SLACK + 0.5;
+		// Anchor the clock now: time until the first update() still counts.
+		if (this.lastNow < 0) this.lastNow = this.now();
+		this.holdSlack();
+	}
+
+	private holdSlack(): void {
+		this.holdSlackUntil =
+			Math.max(0, this.lastNow) + this.ping * 1.5 + 4 * TICK_MS * 2 + 50;
+		this.slackEma = null;
+		this.rate = 1;
+	}
+
+	private applySnapshot(s: Snapshot): void {
+		if (s.raceId !== this.raceId || s.tick <= this.lastSnapTick) return;
+		this.lastSnapTick = s.tick;
+		this.stats.snapshots++;
+
+		let remoteChanged = s.bots !== this.bots;
+		this.bots = s.bots;
+		for (let k = 0; k < this.roster.length; k++) {
+			const e = this.roster[k];
+			if (e) e.bot = (s.bots & (1 << k)) !== 0;
+		}
+		for (let k = 0; k < this.kartCount; k++) {
+			const next = s.inputs[k] ?? NEUTRAL_INPUT;
+			const cur = this.remoteInputs[k];
+			if (k === this.racer || this.isBot(k) || !cur) continue;
+			if (cur.steer !== next.steer || cur.buttons !== next.buttons) {
+				remoteChanged = true;
+				cur.steer = next.steer;
+				cur.buttons = next.buttons;
+			}
+		}
+
+		this.syncClock(s);
+
+		const now = this.world.tick;
+		if (!this.synced || s.tick > now || s.tick <= now - HISTORY + 1) {
+			// No usable history (mid-race join, or our clock is far off): take
+			// the server's state and re-place our clock.
+			this.world = decodeWorld(s.world);
+			this.worlds.fill(undefined);
+			this.storeHistory(this.world);
+			for (const o of this.offsets) o.x = o.y = o.z = o.yaw = 0;
+			this.resync(s.tick);
+			this.synced = true;
+			this.stats.adopts++;
+			return;
+		}
+
+		const predicted = this.historyAt(s.tick);
+		if (
+			predicted &&
+			!remoteChanged &&
+			bytesEqual(encodeWorld(predicted), s.world)
+		) {
+			this.stats.hits++;
+			if (this.racer >= 0) this.stats.localExact++;
+			return;
+		}
+
+		// Rollback: replace T, re-simulate T -> now with stored local inputs.
+		this.stats.rollbacks++;
+		const before = this.world.karts.map((k) => ({
+			x: k.x,
+			y: k.y,
+			z: k.z,
+			yaw: k.yaw,
+		}));
+		const base = decodeWorld(s.world);
+		if (this.racer >= 0) {
+			const a = predicted?.karts[this.racer];
+			const b = base.karts[this.racer];
+			if (a && b && sameFields(a, b)) this.stats.localExact++;
+			else this.stats.localMiss++;
+		}
+		this.storeHistory(base);
+		this.world = cloneWorld(base);
+		while (this.world.tick < now) this.predictStep();
+
+		for (let k = 0; k < this.world.karts.length; k++) {
+			const a = before[k];
+			const b = this.world.karts[k];
+			const o = this.offsets[k];
+			if (!a || !b || !o) continue;
+			o.x += a.x - b.x;
+			o.y += a.y - b.y;
+			o.z += a.z - b.z;
+			o.yaw += wrapAngle(a.yaw - b.yaw);
+			if (Math.hypot(o.x, o.y, o.z) > SNAP_DISTANCE)
+				o.x = o.y = o.z = o.yaw = 0;
+			if (k === this.racer)
+				this.stats.lastLocalCorrection = Math.hypot(
+					a.x - b.x,
+					a.y - b.y,
+					a.z - b.z,
+				);
+		}
+	}
+
+	private syncClock(s: Snapshot): void {
+		if (this.racer < 0) return; // spectators send no inputs; keep the initial lead
+		if (s.ack < 0 || this.lastNow < this.holdSlackUntil) return;
+		const err = s.slack - TARGET_SLACK;
+		if (Math.abs(err) > HARD_RESYNC_TICKS) {
+			this.tickF -= err;
+			this.holdSlack();
+			this.stats.resyncs++;
+			return;
+		}
+		// Start from "on target" so one jittery sample cannot trigger a resync.
+		const prev = this.slackEma ?? TARGET_SLACK;
+		this.slackEma = prev + (s.slack - prev) * 0.15;
+		const e = this.slackEma - TARGET_SLACK;
+		if (Math.abs(e) > SOFT_RESYNC_TICKS) {
+			// Consistently off by several ticks: jump rather than crawl at 2%.
+			this.tickF -= e;
+			this.holdSlack();
+			this.stats.resyncs++;
+			return;
+		}
+		this.rate = 1 - Math.max(-0.02, Math.min(0.02, e * 0.01));
+	}
+
+	// ------------------------------------------------------------ simulation
+
+	private isBot(k: number): boolean {
+		return (this.bots & (1 << k)) !== 0;
+	}
+
+	/** Advance this.world by one tick with predicted inputs and record it. */
+	private predictStep(): void {
+		const w = this.world;
+		const t = w.tick + 1;
+		for (let k = 0; k < w.karts.length; k++) {
+			const kart = w.karts[k];
+			let input: Input;
+			if (this.isBot(k) || (kart && kart.finishTick >= 0))
+				input = botInput(w, this.track, k, botSkill(k));
+			else if (k === this.racer)
+				input = this.localInputs[t & MASK] ?? NEUTRAL_INPUT;
+			else input = this.remoteInputs[k] ?? NEUTRAL_INPUT;
+			this.stepInputs[k] = input;
+		}
+		this.stepInputs.length = w.karts.length;
+		stepWorld(w, this.track, this.stepInputs);
+		this.storeHistory(w);
+	}
+
+	private storeHistory(w: World): void {
+		this.worlds[w.tick & MASK] = cloneWorld(w);
+	}
+
+	private sendInputs(): void {
+		if (this.racer < 0 || !this.connected) return;
+		const latest = this.world.tick;
+		const n = Math.min(INPUT_REDUNDANCY, latest);
+		if (n <= 0) return;
+		const inputs: Input[] = [];
+		for (let t = latest - n + 1; t <= latest; t++)
+			inputs.push(this.localInputs[t & MASK] ?? NEUTRAL_INPUT);
+		this.conn.send(
+			encodeClient({
+				type: Msg.Input,
+				raceId: this.raceId,
+				latestTick: latest,
+				inputs,
+			}),
+			false,
+		);
+	}
+
+	private updateFollow(): void {
+		if (this.racer >= 0) return;
+		const count = this.world.karts.length;
+		const followIsHuman = this.follow < count && !this.isBot(this.follow);
+		if (followIsHuman) return;
+		for (let k = 0; k < count; k++)
+			if (!this.isBot(k)) {
+				this.follow = k;
+				return;
+			}
+		if (this.follow >= count) this.follow = 0;
+	}
+
+	/** Copy `src` into `out` with render offsets applied. */
+	private render(src: World, out: World | null): World {
+		if (!out || out.karts.length !== src.karts.length) out = cloneWorld(src);
+		const karts = out.karts;
+		Object.assign(out, src);
+		out.karts = karts;
+		for (let k = 0; k < src.karts.length; k++) {
+			const s = src.karts[k];
+			const d = out.karts[k];
+			if (!s || !d) continue;
+			Object.assign(d, s);
+			const o = this.offsets[k];
+			if (o) {
+				d.x += o.x;
+				d.y += o.y;
+				d.z += o.z;
+				d.yaw += o.yaw;
+			}
+		}
+		return out;
+	}
+}
+
+function wrapAngle(a: number): number {
+	const TAU = Math.PI * 2;
+	let d = a % TAU;
+	if (d > Math.PI) d -= TAU;
+	if (d < -Math.PI) d += TAU;
+	return d;
+}
+
+function sameFields(a: object, b: object): boolean {
+	const x = a as Record<string, unknown>;
+	const y = b as Record<string, unknown>;
+	for (const key of Object.keys(y)) {
+		const u = x[key];
+		const v = y[key];
+		if (u === v) continue;
+		if (typeof u !== "object" || JSON.stringify(u) !== JSON.stringify(v))
+			return false;
+	}
+	return true;
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+	return true;
+}

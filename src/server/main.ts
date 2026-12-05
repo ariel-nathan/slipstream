@@ -1,0 +1,233 @@
+/**
+ * Online game server: hosts Rooms by invite code over WebSocket and (when
+ * the optional native addon loads) WebTransport, and serves the production
+ * build (dist/) when present.
+ *
+ *   ws(s)://host:PORT/ws?room=CODE[&seed=N&karts=K]   seed/karts apply to new rooms
+ *   https://host:PORT/wt  (HTTP/3 over UDP, same port number; room in-band)
+ *   GET /transport        -> { webtransport: { port, path, certHash } | null }
+ *
+ * Every room is advanced by one shared 60 Hz-or-better timer; empty rooms are
+ * dropped after a grace period.
+ */
+import { existsSync } from "node:fs";
+import { join, normalize, resolve } from "node:path";
+import type { ServerWebSocket } from "bun";
+import type { TransportHello } from "../net/framing.ts";
+import type { Connection } from "../net/transport.ts";
+import { MAX_KARTS } from "../sim/index.ts";
+import { ensureDevCert } from "./certs.ts";
+import { Room } from "./room.ts";
+import {
+	startWebTransport,
+	WEBTRANSPORT_PATH,
+	type WebTransportServer,
+} from "./webtransport.ts";
+
+export interface ServerOptions {
+	port?: number;
+	hostname?: string;
+	/** Static files to serve at / (default: ./dist if it exists). */
+	staticDir?: string | null;
+	/**
+	 * Also serve WebTransport on UDP `port` with a self-signed dev cert from
+	 * .certs/ (default true). Falls back to WebSocket-only if unavailable.
+	 */
+	webtransport?: boolean;
+}
+
+/** Response of GET /transport. */
+export interface TransportInfo {
+	webtransport: { port: number; path: string; certHash: string } | null;
+}
+
+interface SocketData {
+	code: string;
+	seed: number;
+	karts: number;
+	onMessage: (data: Uint8Array, reliable: boolean) => void;
+	onClose: () => void;
+}
+
+interface RoomEntry {
+	room: Room;
+	emptySince: number;
+}
+
+const EMPTY_ROOM_TTL_MS = 60_000;
+const TIMER_MS = 4;
+
+export function startServer(opts: ServerOptions = {}) {
+	const rooms = new Map<string, RoomEntry>();
+	const staticDir =
+		opts.staticDir === undefined
+			? existsSync("dist")
+				? resolve("dist")
+				: null
+			: opts.staticDir && resolve(opts.staticDir);
+
+	const timer = setInterval(() => {
+		const now = performance.now();
+		for (const [code, entry] of rooms) {
+			entry.room.advance(now);
+			if (entry.room.playerCount > 0) entry.emptySince = now;
+			else if (now - entry.emptySince > EMPTY_ROOM_TTL_MS) {
+				entry.room.close();
+				rooms.delete(code);
+			}
+		}
+	}, TIMER_MS);
+
+	const getRoom = (code: string, seed: number, karts: number): Room => {
+		karts = Math.min(MAX_KARTS, Math.max(1, Math.floor(karts) || MAX_KARTS));
+		let entry = rooms.get(code);
+		if (!entry) {
+			entry = {
+				room: new Room({ seed, karts, restart: "alone" }),
+				emptySince: performance.now(),
+			};
+			entry.room.advance(performance.now());
+			rooms.set(code, entry);
+		}
+		return entry.room;
+	};
+
+	const server = Bun.serve<SocketData>({
+		port: opts.port ?? 8787,
+		hostname: opts.hostname,
+		fetch(req, srv) {
+			const url = new URL(req.url);
+			if (url.pathname === "/ws") {
+				const code = roomCode(url.searchParams.get("room"));
+				if (!code) return new Response("bad room code", { status: 400 });
+				const seed = Number(url.searchParams.get("seed") ?? 1) >>> 0;
+				const karts = Number(url.searchParams.get("karts"));
+				const ok = srv.upgrade(req, {
+					data: { code, seed, karts, onMessage: () => {}, onClose: () => {} },
+				});
+				return ok ? undefined : new Response("upgrade failed", { status: 400 });
+			}
+			if (url.pathname === "/health")
+				return Response.json({ rooms: rooms.size });
+			if (url.pathname === "/transport")
+				return Response.json(transportInfo, {
+					headers: { "access-control-allow-origin": "*" },
+				});
+			return serveStatic(staticDir, url.pathname);
+		},
+		websocket: {
+			open(ws) {
+				const { code, seed, karts } = ws.data;
+				getRoom(code, seed, karts).join(socketConnection(ws));
+			},
+			message(ws, message) {
+				const bytes =
+					typeof message === "string"
+						? new TextEncoder().encode(message)
+						: new Uint8Array(
+								message.buffer,
+								message.byteOffset,
+								message.byteLength,
+							);
+				ws.data.onMessage(bytes, true);
+			},
+			close(ws) {
+				ws.data.onClose();
+			},
+		},
+	});
+
+	const transportInfo: TransportInfo = { webtransport: null };
+	let wt: WebTransportServer | null = null;
+	const port = server.port ?? opts.port ?? 8787;
+	const wtReady =
+		opts.webtransport === false
+			? Promise.resolve(null)
+			: (async () => {
+					try {
+						const cert = await ensureDevCert();
+						wt = await startWebTransport({
+							port,
+							host: opts.hostname ?? "0.0.0.0",
+							cert: cert.cert,
+							key: cert.key,
+							onSession(hello: TransportHello, conn: Connection) {
+								const code = roomCode(hello.room);
+								if (!code) return conn.close();
+								getRoom(
+									code,
+									Number(hello.seed) >>> 0,
+									Number(hello.karts),
+								).join(conn);
+							},
+						});
+						transportInfo.webtransport = {
+							port,
+							path: WEBTRANSPORT_PATH,
+							certHash: Buffer.from(cert.hash).toString("hex"),
+						};
+						return transportInfo.webtransport;
+					} catch (e) {
+						console.warn(
+							`webtransport unavailable, WebSocket only: ${e instanceof Error ? e.message : e}`,
+						);
+						return null;
+					}
+				})();
+
+	return {
+		server,
+		rooms,
+		/** Resolves once WebTransport is up (or null if it is not available). */
+		webtransport: wtReady,
+		stop() {
+			clearInterval(timer);
+			wt?.stop();
+			for (const e of rooms.values()) e.room.close();
+			rooms.clear();
+			server.stop(true);
+		},
+	};
+}
+
+function roomCode(raw: unknown): string | null {
+	const code = String(raw ?? "").toUpperCase();
+	return /^[A-Z0-9]{1,12}$/.test(code) ? code : null;
+}
+
+function socketConnection(ws: ServerWebSocket<SocketData>): Connection {
+	let open = true;
+	return {
+		send(data) {
+			if (open) ws.sendBinary(data);
+		},
+		onMessage(fn) {
+			ws.data.onMessage = fn;
+		},
+		onClose(fn) {
+			ws.data.onClose = () => {
+				if (!open) return;
+				open = false;
+				fn();
+			};
+		},
+		close() {
+			if (!open) return;
+			ws.close();
+		},
+	};
+}
+
+async function serveStatic(
+	dir: string | null,
+	pathname: string,
+): Promise<Response> {
+	if (!dir) return new Response("not found", { status: 404 });
+	const rel = normalize(decodeURIComponent(pathname)).replace(/^([/\\])+/, "");
+	const path = join(dir, rel);
+	if (!path.startsWith(dir)) return new Response("forbidden", { status: 403 });
+	const file = Bun.file(path);
+	if (rel && (await file.exists())) return new Response(file);
+	// SPA fallback (e.g. /t/<seed>).
+	return new Response(Bun.file(join(dir, "index.html")));
+}
