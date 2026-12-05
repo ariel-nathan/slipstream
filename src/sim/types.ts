@@ -153,21 +153,32 @@ export interface KartState {
 	buttons: number;
 	/** Seconds of drift charge accumulated (driftLevel thresholds: 0.6 / 1.3 / 2.2). */
 	driftCharge: number;
-	/** Ticks left in which steering will turn a Drift press into a drift. */
+	/**
+	 * Ticks left in which steering will turn a Drift press into a drift. Only
+	 * counts down while a drift could start, so presses in the air or below
+	 * drift speed are buffered (see DRIFT_ARM_TICKS / DRIFT_BUFFER_TICKS).
+	 */
 	driftArm: number;
 	/** 1 after a drift was cancelled (brake/wall) until Drift is released. */
 	driftLock: number;
+	/** Ticks Drift has been released while drifting (the drift ends, with its boost, past DRIFT_RELEASE_COYOTE_TICKS). */
+	driftGap: number;
+	/** Consecutive ticks Brake has been held (a tap up to DRIFT_BRAKE_TAP_TICKS doesn't cancel a drift). */
+	brakeHold: number;
 	/** Ticks of post-respawn grace: no kart collisions, no boosts/draft. */
 	grace: number;
 	/** Ticks spent stuck / going the wrong way (auto-respawn at 3 s). */
 	stuck: number;
-	/** Ticks Accel has been held during the countdown (start boost if pressed in the last 0.4 s). */
+	/** Ticks Accel has been held during the countdown (start boost tiers: see startTier in tuning.ts). */
 	startHold: number;
+	/** Engine stall ticks left after jumping the start (Accel does nothing while > 0). */
+	stall: number;
 }
 
 /**
- * countdown: karts frozen on the grid for COUNTDOWN_TICKS (holding Accel only
- * in the final 0.4 s earns a start boost). racing: the race. finished: all
+ * countdown: karts frozen on the grid for COUNTDOWN_TICKS (pressing Accel in
+ * the final 0.6 s earns a start boost, best 0.15-0.45 s before GO; holding it
+ * for more than 1 s before GO stalls the engine briefly). racing: the race. finished: all
  * karts finished, or 30 s passed since the first finisher. Karts keep
  * simulating in every phase after the countdown (feed finished karts bot
  * inputs); results (lap, progress, finishTick, place) are frozen.

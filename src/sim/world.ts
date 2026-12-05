@@ -13,17 +13,27 @@ import {
 	BOOST_MULT,
 	BRAKE,
 	COAST,
+	COYOTE_AIR_TICKS,
 	DRAG2,
+	DRIFT_ARM_TICKS,
 	DRIFT_BASE,
 	DRIFT_BOOST_TICKS,
+	DRIFT_BRAKE_TAP_TICKS,
+	DRIFT_BUFFER_TICKS,
+	DRIFT_CANCEL_IMPACT,
 	DRIFT_GRIP,
 	DRIFT_MIN_SPEED,
 	DRIFT_MOD,
+	DRIFT_RELEASE_COYOTE_TICKS,
 	DRIFT_TIERS,
 	GRIP,
 	maxYawRate,
 	REVERSE_ACCEL,
 	REVERSE_MAX,
+	START_GOOD_BOOST_TICKS,
+	START_PERFECT_BOOST_TICKS,
+	START_STALL_TICKS,
+	startTier,
 	VMAX,
 } from "./tuning.ts";
 import {
@@ -50,14 +60,9 @@ const STEER_RATE = 7;
 const STEER_RETURN = 10;
 /** Ticks airborne after which steering authority is lost (hops stay steerable). */
 const CONTROL_AIR = 16;
-/** Ticks airborne during which grip and engine still act (absorbs tiny crest flickers). */
-const CONTACT_AIR = 3;
 const AIR_YAW = 0.9;
 const HOP_SPEED = 1.7;
-/** Ticks after pressing Drift during which steering starts the drift. */
-const DRIFT_ARM_TICKS = 14;
 const DRIFT_STEER_MIN = 0.3;
-const DRIFT_CANCEL_IMPACT = 4.5;
 /** Speed scrub (fraction/s) from sliding: gentle while drifting, heavy when sideways. */
 const SLIDE_SCRUB = 0.18;
 const SIDEWAYS_SCRUB = 5;
@@ -68,8 +73,6 @@ const DRAFT_CHARGE_TIME = 1.2;
 const DRAFT_DECAY_TIME = 0.5;
 const DRAFT_TOP_SPEED_BONUS = 0.07;
 const DRAFT_BOOST_TICKS = Math.round(0.6 * TICK_RATE);
-const START_BOOST_WINDOW = Math.round(0.4 * TICK_RATE);
-const START_BOOST_TICKS = Math.round(1.0 * TICK_RATE);
 const GRACE_TICKS = Math.round(1.5 * TICK_RATE);
 const STUCK_SPEED = 1.5;
 const STUCK_TICKS = 3 * TICK_RATE;
@@ -119,9 +122,12 @@ function newKart(id: number): KartState {
 		driftCharge: 0,
 		driftArm: 0,
 		driftLock: 0,
+		driftGap: 0,
+		brakeHold: 0,
 		grace: 0,
 		stuck: 0,
 		startHold: 0,
+		stall: 0,
 	};
 }
 
@@ -184,8 +190,10 @@ export function stepWorld(
 			world.phaseTick = world.tick;
 			for (let i = 0; i < n; i++) {
 				const k = karts[i] as KartState;
-				if (k.startHold > 0 && k.startHold <= START_BOOST_WINDOW)
-					k.boost = START_BOOST_TICKS;
+				const tier = startTier(k.startHold);
+				if (tier === 2) k.boost = START_PERFECT_BOOST_TICKS;
+				else if (tier === 1) k.boost = START_GOOD_BOOST_TICKS;
+				else if (tier === -1) k.stall = START_STALL_TICKS;
 				k.startHold = 0;
 			}
 		}
@@ -239,8 +247,13 @@ function drive(k: KartState, input: Input, track: Track): void {
 		respawn(k, track, (b & Button.Drift) !== 0);
 		return;
 	}
-	const accel = (b & Button.Accel) !== 0;
+	let accel = (b & Button.Accel) !== 0;
+	if (k.stall > 0) {
+		k.stall--;
+		accel = false;
+	}
 	const brake = (b & Button.Brake) !== 0;
+	k.brakeHold = brake ? Math.min(k.brakeHold + 1, 255) : 0;
 	const driftHeld = (b & Button.Drift) !== 0;
 	const steerIn = clamp(input.steer, -127, 127) / 127;
 	slewSteer(k, input);
@@ -272,35 +285,47 @@ function drive(k: KartState, input: Input, track: Track): void {
 	let vf = px * fx + py * fy + pz * fz;
 	let vs = px * rx + py * ry + pz * rz;
 
-	const contact = k.air < CONTACT_AIR;
+	// Crest coyote: a few ticks off the ground still count as grounded.
+	const contact = k.air <= COYOTE_AIR_TICKS;
 	const steerable = k.air < CONTROL_AIR;
 
 	// Drift state machine.
 	if (!driftHeld) {
-		if (k.drift !== 0) releaseDrift(k);
+		// A release shorter than the coyote window (key chatter) keeps the drift.
+		if (k.drift !== 0) {
+			k.driftGap++;
+			if (k.driftGap > DRIFT_RELEASE_COYOTE_TICKS) releaseDrift(k);
+		}
 		k.driftLock = 0;
 		k.driftArm = 0;
 	} else {
-		if (pressed & Button.Drift) {
+		k.driftGap = 0;
+		// Re-pressing during a release gap just carries on with the drift.
+		if (pressed & Button.Drift && k.drift === 0) {
 			k.driftArm = DRIFT_ARM_TICKS;
+			// The hop needs real ground contact: hopping off a crest would only
+			// stretch the flight past CONTROL_AIR (the drift itself still starts).
 			if (k.air === 0 && vf > 3 && k.driftLock === 0) vn += HOP_SPEED;
 		}
-		if (
-			k.drift === 0 &&
-			k.driftArm > 0 &&
-			k.driftLock === 0 &&
-			steerable &&
-			vf > DRIFT_MIN_SPEED &&
-			Math.abs(steerIn) > DRIFT_STEER_MIN
-		) {
-			k.drift = steerIn > 0 ? 1 : -1;
-			k.driftCharge = 0;
-			k.driftLevel = 0;
-			k.driftArm = 0;
+		if (k.drift === 0 && k.driftArm > 0 && k.driftLock === 0) {
+			if (!steerable || vf <= DRIFT_MIN_SPEED) {
+				// Buffered: the window waits for landing / drift speed.
+				if (k.driftArm < DRIFT_BUFFER_TICKS) k.driftArm = DRIFT_BUFFER_TICKS;
+			} else if (Math.abs(steerIn) > DRIFT_STEER_MIN) {
+				k.drift = steerIn > 0 ? 1 : -1;
+				k.driftCharge = 0;
+				k.driftLevel = 0;
+				k.driftArm = 0;
+			} else {
+				k.driftArm--;
+			}
 		}
-		if (k.driftArm > 0) k.driftArm--;
 	}
-	if (k.drift !== 0 && (brake || vf < DRIFT_MIN_SPEED * 0.6)) cancelDrift(k);
+	if (
+		k.drift !== 0 &&
+		(k.brakeHold > DRIFT_BRAKE_TAP_TICKS || vf < DRIFT_MIN_SPEED * 0.6)
+	)
+		cancelDrift(k);
 
 	// Yaw.
 	let omega: number; // positive = turning right
@@ -411,6 +436,7 @@ function releaseDrift(k: KartState): void {
 	k.drift = 0;
 	k.driftLevel = 0;
 	k.driftCharge = 0;
+	k.driftGap = 0;
 }
 
 /** Drop the drift without a boost; Drift must be released before the next one. */
@@ -418,6 +444,7 @@ function cancelDrift(k: KartState): void {
 	k.drift = 0;
 	k.driftLevel = 0;
 	k.driftCharge = 0;
+	k.driftGap = 0;
 	k.driftLock = 1;
 }
 
@@ -643,6 +670,8 @@ function respawn(k: KartState, track: Track, driftHeld: boolean): void {
 	k.driftCharge = 0;
 	k.driftArm = 0;
 	k.driftLock = driftHeld ? 1 : 0;
+	k.driftGap = 0;
+	k.stall = 0;
 	k.boost = 0;
 	k.draft = 0;
 	k.air = 0;
@@ -680,7 +709,7 @@ function updatePlaces(world: World): void {
 const KART_FIELDS = Object.keys(newKart(0)) as (keyof KartState)[];
 const PHASES = ["countdown", "racing", "finished"] as const;
 const HEADER_BYTES = 4 + 8 + 8;
-const ENCODE_VERSION = 1;
+const ENCODE_VERSION = 2;
 
 export function cloneWorld(world: World): World {
 	const karts: KartState[] = new Array(world.karts.length);

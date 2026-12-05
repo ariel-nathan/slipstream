@@ -2,6 +2,7 @@
 export * from "./bot.ts";
 export * from "./constants.ts";
 export * from "./track.ts";
+export * from "./tuning.ts";
 export * from "./types.ts";
 export * from "./view.ts";
 export * from "./world.ts";

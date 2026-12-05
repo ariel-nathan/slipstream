@@ -10,6 +10,8 @@ import {
 	type Input,
 	type KartState,
 	MAX_KARTS,
+	START_GOOD_BOOST_TICKS,
+	START_PERFECT_BOOST_TICKS,
 	stepWorld,
 	TICK_RATE,
 } from "../src/sim/index.ts";
@@ -31,6 +33,8 @@ export interface RaceStats {
 	wallHits: number;
 	jumps: number;
 	fizzles: number;
+	/** Start results: perfect / good boosts and stalls. */
+	starts: [number, number, number];
 	usPerTickSim: number;
 	usPerTickBots: number;
 }
@@ -61,6 +65,7 @@ export function runRace(seed: number, verbose: boolean): RaceStats {
 	let wallHits = 0;
 	let jumps = 0;
 	let fizzles = 0;
+	const starts: [number, number, number] = [0, 0, 0];
 	let simTime = 0;
 	let botTime = 0;
 	const maxTicks = TICK_RATE * 60 * 8;
@@ -73,6 +78,12 @@ export function runRace(seed: number, verbose: boolean): RaceStats {
 		stepWorld(world, track, inputs);
 		simTime += performance.now() - b1;
 		botTime += b1 - b0;
+		if (world.phase === "racing" && world.tick === world.phaseTick)
+			for (const k of world.karts) {
+				if (k.boost === START_PERFECT_BOOST_TICKS) starts[0]++;
+				else if (k.boost === START_GOOD_BOOST_TICKS) starts[1]++;
+				else if (k.stall > 0) starts[2]++;
+			}
 		for (let i = 0; i < n; i++) {
 			const k = world.karts[i] as KartState;
 			if (k.lap !== lastLap[i]) {
@@ -138,6 +149,7 @@ export function runRace(seed: number, verbose: boolean): RaceStats {
 		wallHits,
 		jumps,
 		fizzles,
+		starts,
 		usPerTickSim: (simTime * 1000) / world.tick,
 		usPerTickBots: (botTime * 1000) / world.tick,
 	};
@@ -153,7 +165,7 @@ export function runRace(seed: number, verbose: boolean): RaceStats {
 			);
 		}
 		console.log(
-			`  best lap ${bestLap.toFixed(2)} s · place changes ${placeChanges} · drifts ${drifts} (boosts L1/L2/L3 ${driftBoosts.join("/")}) · draft boosts ${draftBoosts} · respawns ${respawns} · hard bumps ${wallHits} · jumps ${jumps} · fizzled drifts ${fizzles}`,
+			`  best lap ${bestLap.toFixed(2)} s · place changes ${placeChanges} · drifts ${drifts} (boosts L1/L2/L3 ${driftBoosts.join("/")}) · draft boosts ${draftBoosts} · respawns ${respawns} · hard bumps ${wallHits} · jumps ${jumps} · fizzled drifts ${fizzles} · starts perfect/good/stall ${starts.join("/")}`,
 		);
 		console.log(
 			`  sim ${stats.usPerTickSim.toFixed(1)} µs/tick · bots ${stats.usPerTickBots.toFixed(1)} µs/tick · ${world.tick} ticks`,
@@ -172,13 +184,13 @@ if (import.meta.main) {
 			const r = runRace(s, false);
 			all.push(r);
 			console.log(
-				`${String(s).padStart(3)} ${r.name.padEnd(28)} ${r.length.toFixed(0).padStart(5)} m  fin ${r.finished}/12  win ${r.winnerTime.toFixed(1)}s last ${r.lastTime.toFixed(1)}s best ${r.bestLap.toFixed(1)}s  pc ${r.placeChanges}  drifts ${r.drifts} (${r.driftBoosts.join("/")}) draft ${r.draftBoosts} resp ${r.respawns} bumps ${r.wallHits} jumps ${r.jumps} fizz ${r.fizzles}  ${r.usPerTickSim.toFixed(0)}+${r.usPerTickBots.toFixed(0)}µs`,
+				`${String(s).padStart(3)} ${r.name.padEnd(28)} ${r.length.toFixed(0).padStart(5)} m  fin ${r.finished}/12  win ${r.winnerTime.toFixed(1)}s last ${r.lastTime.toFixed(1)}s best ${r.bestLap.toFixed(1)}s  pc ${r.placeChanges}  drifts ${r.drifts} (${r.driftBoosts.join("/")}) draft ${r.draftBoosts} resp ${r.respawns} bumps ${r.wallHits} jumps ${r.jumps} fizz ${r.fizzles} start ${r.starts.join("/")}  ${r.usPerTickSim.toFixed(0)}+${r.usPerTickBots.toFixed(0)}µs`,
 			);
 		}
 		const avg = (f: (r: RaceStats) => number) =>
 			all.reduce((a, r) => a + f(r), 0) / all.length;
 		console.log(
-			`avg best lap ${avg((r) => r.bestLap).toFixed(1)} s, spread ${avg((r) => r.lastTime - r.winnerTime).toFixed(1)} s, respawns ${avg((r) => r.respawns).toFixed(2)}, sim ${avg((r) => r.usPerTickSim).toFixed(0)} µs/tick`,
+			`avg best lap ${avg((r) => r.bestLap).toFixed(1)} s, spread ${avg((r) => r.lastTime - r.winnerTime).toFixed(1)} s, respawns ${avg((r) => r.respawns).toFixed(2)}, drifts ${avg((r) => r.drifts).toFixed(0)}, boosts ${avg((r) => r.driftBoosts[0] + r.driftBoosts[1] + r.driftBoosts[2]).toFixed(0)}, fizz ${avg((r) => r.fizzles).toFixed(1)}, bumps ${avg((r) => r.wallHits).toFixed(0)}, sim ${avg((r) => r.usPerTickSim).toFixed(0)} µs/tick`,
 		);
 	} else {
 		runRace(Number(seedArg ?? 1), true);
