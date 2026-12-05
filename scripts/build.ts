@@ -38,7 +38,9 @@ const result = await Bun.build({
 	entrypoints: ["./index.html"],
 	outdir: "./dist",
 	minify: true,
-	sourcemap: "linked",
+	// Maps are written next to the chunks for debugging, but the chunks don't
+	// point at them, so browsers never download them (several MB).
+	sourcemap: "external",
 	target: "browser",
 	splitting: true,
 	define: {
