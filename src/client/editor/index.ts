@@ -200,6 +200,32 @@ function simplify(pts: [number, number][], eps: number): [number, number][] {
 	return pts.filter((_, i) => keep[i]);
 }
 
+/**
+ * RDP on a closed loop (the stroke ends back at its start): split at the
+ * point farthest from the start, simplify both halves, join them.
+ */
+function simplifyLoop(
+	stroke: [number, number][],
+	eps: number,
+): [number, number][] {
+	const [x0, z0] = stroke[0] as [number, number];
+	let far = 0;
+	let farD = -1;
+	stroke.forEach(([x, z], i) => {
+		const d = Math.hypot(x - x0, z - z0);
+		if (d > farD) {
+			farD = d;
+			far = i;
+		}
+	});
+	const a = simplify(stroke.slice(0, far + 1), eps);
+	const b = simplify(
+		[...stroke.slice(far), stroke[0] as [number, number]],
+		eps,
+	);
+	return [...a, ...b.slice(1, -1)];
+}
+
 /** A closed freehand stroke as SKETCH_MIN..SKETCH_MAX corners (null: too small). */
 export function sketchToCorners(
 	stroke: [number, number][],
@@ -211,14 +237,12 @@ export function sketchToCorners(
 		length += Math.hypot(bx - ax, bz - az);
 	}
 	if (length < 150 || stroke.length < 8) return null;
-	// Close the loop: the stroke ends back at its start.
-	const closed = [...stroke, stroke[0] as [number, number]];
 	let lo = 0.5;
 	let hi = 200;
 	let best: [number, number][] | null = null;
 	for (let it = 0; it < 24; it++) {
 		const eps = (lo + hi) / 2;
-		const s = simplify(closed, eps).slice(0, -1);
+		const s = simplifyLoop(stroke, eps);
 		if (s.length > SKETCH_MAX) lo = eps;
 		else {
 			best = s;
@@ -226,7 +250,7 @@ export function sketchToCorners(
 			else lo = eps;
 		}
 	}
-	let pts = best ?? simplify(closed, hi).slice(0, -1);
+	let pts = best ?? simplifyLoop(stroke, hi);
 	// Corners closer than 12 m merge (they'd fold the road).
 	pts = pts.filter((p, i) => {
 		const q = pts[(i + 1) % pts.length] as [number, number];
@@ -814,7 +838,7 @@ export class Editor extends Screen {
 		if (e.button !== 0 && e.pointerType === "mouse") return;
 		this.canvas.focus({ preventScroll: true });
 		if (this.tool === "features") {
-			if (this.featureDown(e)) this.canvas.setPointerCapture(e.pointerId);
+			if (this.featureDown(e)) this.capture(e);
 			return;
 		}
 		const target = this.tool === "sketch" ? null : this.hit(e);
@@ -843,7 +867,16 @@ export class Editor extends Screen {
 			this.select(-1);
 			return;
 		}
-		this.canvas.setPointerCapture(e.pointerId);
+		this.capture(e);
+	}
+
+	/** Keep getting the pointer's moves off the canvas (if it is still down). */
+	private capture(e: PointerEvent): void {
+		try {
+			this.canvas.setPointerCapture(e.pointerId);
+		} catch {
+			// Already lifted (or a synthetic pointer): nothing to capture.
+		}
 	}
 
 	private move(e: PointerEvent): void {
@@ -1504,14 +1537,16 @@ const CSS = `
 	font-size: 13px; pointer-events: none; white-space: nowrap; }
 .editor .ed-hint:empty { display: none; }
 .editor .ed-panel { display: flex; flex-direction: column; gap: 6px; padding: calc(14px + var(--st)) calc(16px + var(--sr)) calc(14px + var(--sb)) 16px;
-	overflow-y: auto; border-width: 0 0 0 1px; border-radius: 0; }
+	overflow-y: auto; overflow-x: hidden; min-width: 0; border-width: 0 0 0 1px; border-radius: 0; }
 .editor .ed-head { display: flex; align-items: center; gap: 10px; }
 .editor .ed-title { flex: 1; margin: 0; font-size: 20px; font-weight: 850; letter-spacing: -0.01em; transform: skewX(-8deg); }
 .editor .section { margin-top: 10px; font-size: 11px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--faint); }
 .editor .ed-note { font-size: 13px; color: var(--dim); }
-.editor .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 40px; }
+.editor .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 40px; flex-wrap: wrap; }
 .editor .row-label { font-size: 14px; font-weight: 600; }
-.editor .row-c { display: flex; align-items: center; gap: 8px; }
+.editor .row-c { display: flex; align-items: center; gap: 8px; flex-shrink: 1; min-width: 0; }
+.editor .ed-panel > * { flex-shrink: 0; }
+.editor .seg { flex-wrap: wrap; border-radius: 18px; }
 .editor .seg button { padding: 0 10px; font-size: 13px; }
 .editor input[type="range"] { width: 120px; }
 .editor .slider-v { width: 52px; }
