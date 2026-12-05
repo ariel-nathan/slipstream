@@ -2,14 +2,20 @@
  * The page's side of the cloud (cloud/, a Cloudflare Worker): where it is,
  * the guest-first account and its session, and the API calls.
  *
- * Cloud mode is on when a cloud URL is configured: `?cloud=host:port`, or
- * BUN_PUBLIC_SLIPSTREAM_CLOUD (set by `bun run dev:cloud`; a production
- * build bakes SLIPSTREAM_CLOUD in). Without one the page behaves exactly as
- * before: private rooms on the Bun room server, no accounts.
+ * Cloud mode is on when a cloud URL is configured: BUN_PUBLIC_SLIPSTREAM_CLOUD
+ * (set by `bun run dev:cloud`; a production build bakes SLIPSTREAM_CLOUD in),
+ * or `?cloud=host:port` on a page served from a development host (localhost,
+ * 127.0.0.1, [::1], *.localhost) only: on a real site a crafted link must
+ * not be able to point the page, and the account it holds, at another
+ * server. Without one the page behaves exactly as before: private rooms on
+ * the Bun room server, no accounts.
  *
  * The account is created silently on first use. Its id and secret stay in
- * localStorage (the secret signs this device in again); `?account=2` uses a
- * second slot, so two tabs can be two players while testing.
+ * localStorage under the cloud's origin, so credentials made for one server
+ * are never sent to another. The secret signs this device in again and is
+ * single-use: each sign-in with it returns its replacement (and signs out
+ * every other session). `?account=2` uses a second slot, so two tabs can be
+ * two players while testing.
  */
 import type {
 	GuestResponse,
@@ -21,23 +27,42 @@ import type {
 	TicketResponse,
 } from "../../net/cloud-api.ts";
 
-/** The configured cloud base URL (http(s)://host:port), or null. */
-export function cloudUrl(): string | null {
-	const q = new URLSearchParams(location.search).get("cloud")?.trim();
-	let raw = q || "";
-	if (!raw) {
-		try {
-			// Inlined at bundle time (bunfig.toml / scripts/build.ts).
-			raw = process.env.BUN_PUBLIC_SLIPSTREAM_CLOUD ?? "";
-		} catch {
-			raw = "";
-		}
-	}
+/** The page is served from a developer's machine. */
+function devHost(): boolean {
+	const h = location.hostname.toLowerCase();
+	return (
+		h === "localhost" ||
+		h === "127.0.0.1" ||
+		h === "[::1]" ||
+		h === "::1" ||
+		h.endsWith(".localhost")
+	);
+}
+
+function normalise(raw: string): string | null {
 	if (!raw || raw === "0") return null;
 	return (/^[a-z]+:\/\//i.test(raw) ? raw : `http://${raw}`).replace(
 		/\/+$/,
 		"",
 	);
+}
+
+/** The cloud URL baked into the bundle, or null. */
+function bakedCloud(): string | null {
+	try {
+		// Inlined at bundle time (bunfig.toml / scripts/build.ts).
+		return normalise(process.env.BUN_PUBLIC_SLIPSTREAM_CLOUD ?? "");
+	} catch {
+		return null;
+	}
+}
+
+/** The configured cloud base URL (http(s)://host:port), or null. */
+export function cloudUrl(): string | null {
+	const q = devHost()
+		? new URLSearchParams(location.search).get("cloud")?.trim()
+		: "";
+	return q ? normalise(q) : bakedCloud();
 }
 
 interface Stored {
@@ -84,8 +109,20 @@ export class Cloud {
 			.get("account")
 			?.replace(/[^a-z0-9]/gi, "")
 			.slice(0, 8);
-		this.key = `slipstream.account${slot ? `.${slot}` : ""}`;
+		const suffix = slot ? `.${slot}` : "";
+		// Credentials belong to one cloud: keyed by its origin.
+		this.key = `slipstream.account${suffix}@${new URL(base).origin}`;
 		this.stored = this.load();
+		// Older pages kept one account per slot whatever the cloud; adopt it
+		// only for the cloud baked into this build (the one it was made on).
+		const legacy = `slipstream.account${suffix}`;
+		if (base === bakedCloud()) {
+			const old = this.stored ? null : this.load(legacy);
+			if (old) this.save(old);
+			try {
+				localStorage.removeItem(legacy);
+			} catch {}
+		}
 	}
 
 	/** Called with every fresh profile (sign-in, edits, after a race). */
@@ -97,10 +134,19 @@ export class Cloud {
 
 	/** Signed in (creating a guest account the first time). */
 	ensure(name = ""): Promise<Profile> {
-		this.ensuring ??= this.signIn(name).finally(() => {
+		this.ensuring ??= this.exclusive(() => this.signIn(name)).finally(() => {
 			this.ensuring = null;
 		});
 		return this.ensuring;
+	}
+
+	/**
+	 * Run `fn` holding this account slot's lock across tabs (where the browser
+	 * has Web Locks), so two tabs never spend the single-use secret at once.
+	 */
+	private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+		const locks = "locks" in navigator ? navigator.locks : undefined;
+		return locks ? locks.request(this.key, fn) : fn();
 	}
 
 	async refreshProfile(): Promise<Profile> {
@@ -176,12 +222,18 @@ export class Cloud {
 				settle?.(null, { code: m.code, ticket: m.ticket });
 			else if (m.type === "error") settle?.(new CloudError(500, m.message));
 		});
-		ws.addEventListener("close", () =>
-			settle?.(new CloudError(0, "The ranked search was interrupted.")),
-		);
+		// Keep-alive: the queue drops searches that stop pinging.
+		const ping = setInterval(() => {
+			if (ws.readyState === WebSocket.OPEN) ws.send("ping");
+		}, 10_000);
+		ws.addEventListener("close", () => {
+			clearInterval(ping);
+			settle?.(new CloudError(0, "The ranked search was interrupted."));
+		});
 		return {
 			match,
 			cancel: () => {
+				clearInterval(ping);
 				settle?.(new CloudError(CANCELLED, "cancelled"));
 				ws.close();
 			},
@@ -233,6 +285,8 @@ export class Cloud {
 	// ---- internals
 
 	private async signIn(name: string): Promise<Profile> {
+		// Another tab may have signed in (and rotated the secret) meanwhile.
+		this.stored = this.load() ?? this.stored;
 		const st = this.stored;
 		if (st?.token && tokenExpiry(st.token) - Date.now() > REFRESH_MS) {
 			try {
@@ -253,18 +307,29 @@ export class Cloud {
 				if (!(e instanceof CloudError) || e.status !== 401) throw e;
 			}
 		}
-		if (st?.secret) {
+		// The secret is single-use: keep the replacement the reply carries. If
+		// it was refused, a tab without Web Locks may have just rotated it:
+		// retry once with what storage holds now.
+		let secret = st?.secret;
+		for (let tries = 0; st && secret && tries < 2; tries++) {
 			try {
 				const s = await this.call<SessionResponse>(
 					"POST",
 					"/api/session",
-					{ id: st.id, secret: st.secret },
+					{ id: st.id, secret },
 					false,
 				);
-				this.save({ ...st, token: s.token });
+				this.save({ id: st.id, secret: s.secret ?? secret, token: s.token });
 				return this.setProfile(s.profile);
 			} catch (e) {
 				if (!(e instanceof CloudError) || e.status !== 401) throw e;
+				const now = this.load();
+				if (now?.id !== st.id || now.secret === secret) break;
+				if (now.token && tokenExpiry(now.token) > Date.now()) {
+					this.stored = now;
+					return this.setProfile(await this.call<Profile>("GET", "/api/me"));
+				}
+				secret = now.secret;
 			}
 		}
 		const g = await this.call<GuestResponse>(
@@ -313,9 +378,9 @@ export class Cloud {
 		return data;
 	}
 
-	private load(): Stored | null {
+	private load(key = this.key): Stored | null {
 		try {
-			const s = JSON.parse(localStorage.getItem(this.key) ?? "null") as Stored;
+			const s = JSON.parse(localStorage.getItem(key) ?? "null") as Stored;
 			return s && typeof s.id === "string" ? s : null;
 		} catch {
 			return null;

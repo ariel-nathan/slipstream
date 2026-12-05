@@ -3,6 +3,9 @@
  * SESSION_SECRET. Stateless; every token carries its kind and expiry.
  *
  * - session ("s"): an account's API bearer token (30 days, refreshable).
+ *   It names the account's token generation (accounts.token_gen; absent =
+ *   0) and only counts while that still matches, so bumping the generation
+ *   revokes every session at once.
  * - ticket ("t"): a pass into one room (or the ranked queue) for 2 minutes;
  *   short-lived because WebSocket URLs carry it.
  * - challenge ("c"): a WebAuthn challenge the client hands back (5 minutes).
@@ -14,7 +17,7 @@ export const TICKET_TTL_MS = 2 * 60 * 1000;
 export const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 
 export type TokenBody =
-	| { k: "s"; a: string; exp: number }
+	| { k: "s"; a: string; g?: number; exp: number }
 	| { k: "t"; a: string; n: string; r: string; exp: number }
 	| { k: "c"; c: string; a: string | null; exp: number };
 
@@ -98,8 +101,17 @@ export async function verify<K extends TokenBody["k"]>(
 	}
 }
 
-export function sessionToken(env: Env, account: string): Promise<string> {
-	return sign(env, { k: "s", a: account, exp: Date.now() + SESSION_TTL_MS });
+export function sessionToken(
+	env: Env,
+	account: string,
+	gen: number,
+): Promise<string> {
+	return sign(env, {
+		k: "s",
+		a: account,
+		g: gen,
+		exp: Date.now() + SESSION_TTL_MS,
+	});
 }
 
 export function ticketToken(
@@ -117,10 +129,17 @@ export function ticketToken(
 	});
 }
 
-/** Account id from `Authorization: Bearer <session token>`. */
-export async function bearer(env: Env, req: Request): Promise<string | null> {
+/**
+ * Account id and token generation from `Authorization: Bearer <session
+ * token>` (signature and expiry checked; the caller checks the generation).
+ */
+export async function bearer(
+	env: Env,
+	req: Request,
+): Promise<{ account: string; gen: number } | null> {
 	const h = req.headers.get("authorization") ?? "";
 	const m = /^Bearer\s+(.+)$/i.exec(h);
 	const body = await verify(env, m?.[1], "s");
-	return body?.a ?? null;
+	if (!body) return null;
+	return { account: body.a, gen: typeof body.g === "number" ? body.g : 0 };
 }

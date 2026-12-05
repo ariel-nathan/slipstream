@@ -11,7 +11,7 @@ Press **Race**. Every track is a seed: `?t=1234` shares one. **Today's track** (
 
 ## Online
 
-Press **Online**, then **Create room**. You get a short invite code (`?room=K7QX` in the address bar) and land in the room's **lobby**, with bots racing a preview of the track behind it. **Copy link** (lobby or pause menu) shares the invite; opening it joins straight away. Friends can also type the code under **Join**.
+Press **Online**, then **Create room**. You get a short invite code (`?room=K7QX2M` in the address bar) and land in the room's **lobby**, with bots racing a preview of the track behind it. **Copy link** (lobby or pause menu) shares the invite; opening it joins straight away. Friends can also type the code under **Join**.
 
 - The lobby lists everyone with their colour, ping, ready state and the **Host** (whoever made the room; if they leave, whoever has been there longest).
 - The host sets up the next race: track (new random track, or today's track), laps, items, and how many bots fill the grid (Off, 3, 7 or Fill). Everyone else sees the changes live, and a change asks the others to ready up again.
@@ -32,11 +32,14 @@ bun install
 bun run dev:cloud   # page on http://localhost:5173, cloud Worker on http://127.0.0.1:8796
 ```
 
-The first run copies `cloud/.dev.vars.example` to `cloud/.dev.vars` (the dev secret that signs sessions; gitignored) and applies the D1 migrations locally. Local D1 and Durable Object data live in `cloud/.wrangler/` (gitignored; delete it to start over). `PORT` and `CLOUD_PORT` change the ports. The page is pointed at the Worker through `BUN_PUBLIC_SLIPSTREAM_CLOUD` (set by `dev:cloud`); any page also takes `?cloud=host:port`, and a build bakes one in with `SLIPSTREAM_CLOUD=https://… bun run build`. Without a cloud URL the game is unchanged: plain `bun dev` keeps private rooms on the Bun room server, without accounts.
+The first run copies `cloud/.dev.vars.example` to `cloud/.dev.vars` (the dev secret that signs sessions; gitignored) and applies the D1 migrations locally. Local D1 and Durable Object data live in `cloud/.wrangler/` (gitignored; delete it to start over). `PORT` and `CLOUD_PORT` change the ports. The page is pointed at the Worker through `BUN_PUBLIC_SLIPSTREAM_CLOUD` (set by `dev:cloud`), and a build bakes one in with `SLIPSTREAM_CLOUD=https://… bun run build`. A page served from localhost (or 127.0.0.1, [::1], \*.localhost) also takes `?cloud=host:port`; elsewhere that parameter is ignored, so a link can't send your account to another server. Without a cloud URL the game is unchanged: plain `bun dev` keeps private rooms on the Bun room server, without accounts.
 
-- **Accounts are guest-first.** The first visit quietly makes a guest account; its id and secret stay in `localStorage`. The profile chip (top right, and on the Online panel) opens your profile: name, rating and tier, stats and recent races. **Secure with a passkey** adds a passkey (works on localhost), and **Sign in with a passkey** signs another device or browser into the same account.
+- **Accounts are guest-first.** The first visit quietly makes a guest account; its id and secret stay in `localStorage`, filed under the cloud's address. The secret is single-use: signing in with it hands back a new one and signs out every other session of the account. The profile chip (top right, and on the Online panel) opens your profile: name, rating and tier, stats and recent races. **Secure with a passkey** adds a passkey (works on localhost), and **Sign in with a passkey** signs another device or browser into the same account.
 - **Quick play** puts you in the lobby of an open public casual room (bots fill the grid), or makes one. **Browse rooms** lists them. Private rooms (create / join by code) work as before, hosted by the Worker.
-- **Ranked** searches for other drivers near your rating. A match starts once enough are searching (2 locally, `RANKED_MIN_PLAYERS` in `cloud/wrangler.jsonc`; 4 is the intended production value). Ranked rooms have no bots and locked settings; everyone readies up (the race starts anyway after 30 s), and the room closes after its one race. Results come from the server's simulation, and ratings use OpenSkill (Plackett-Luce). Leaving mid-race scores last. Five placement races come before a tier.
+- **Ranked** searches for other drivers near your rating. A match starts once enough are searching (2 locally, `RANKED_MIN_PLAYERS` in `cloud/wrangler.jsonc`; 4 is the intended production value). Ranked rooms have no bots and locked settings; everyone readies up (the race starts anyway after 30 s), and the room closes after its one race. Results come from the server's simulation, and ratings use OpenSkill (Plackett-Luce). Leaving mid-race, or never turning up, scores last; a dropped player can rejoin the room (watching, once the race is on). You can't search again while your ranked race is running. Five placement races come before a tier.
+- **Strict ranked** (`RANKED_STRICT` in `cloud/wrangler.jsonc`, off locally; **turn it on for production**): ranked needs an account secured with a passkey, and a match never puts two accounts from the same address (IPv4, or IPv6 /64) together, so throwaway guests can't feed one account rating.
+- **Stats:** every race counts under Races; wins and podiums need at least two humans in the race, and a podium needs a field (top three, never last).
+- **Limits:** guest accounts per address (IPv6 by /64) per hour (`GUESTS_PER_HOUR`), a few quick plays per account per 10 s, and room lookups and room connections per address per minute (the `ROOM_LIMITER` rate limit), so invite codes (6 characters for new rooms; old 4-character ones still work) can't be enumerated.
 - **Two players on one machine:** open two tabs, and add `?account=2` to the second so it uses its own account (both tabs otherwise share the browser's storage).
 
 | Command                          | What it does                                                      |
@@ -108,7 +111,7 @@ See [DESIGN.md](DESIGN.md) for the full design.
 - `?debug`: exposes `window.slipstream` (session, world, tracker, startRace, goTitle; `openGarage`, `spin(angle)`, `looks`, `raceLooks()` for the garage)
 - `?autopilot`: the bot brain drives your kart
 - `?server=host:port`: online room server to use
-- `?cloud=host:port`: cloud Worker to use (accounts, quick play, ranked); `?account=2` picks a second local account
+- `?cloud=host:port`: cloud Worker to use (accounts, quick play, ranked; honoured on localhost pages only); `?account=2` picks a second local account
 - `?rdebug`: exposes renderer internals
 - `?webgl`: forces the WebGL 2 backend
 - `?theme=canyon`: shows any track in another environment (meadow, canyon, alpine, coast, or 0-3). Visual only: the track shape and the sim are unchanged

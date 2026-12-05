@@ -12,7 +12,39 @@ export interface Env {
 	RANKED_FILL_SECONDS?: string;
 	GUESTS_PER_HOUR?: string;
 	ALLOWED_ORIGINS?: string;
+	/**
+	 * "1": ranked needs a passkey-secured account, and one match never holds
+	 * two accounts from the same address (IPv4, or IPv6 /64). Off by default
+	 * so local testing with throwaway guests works; turn on in production.
+	 */
+	RANKED_STRICT?: string;
+	/** Rate limiter for room probes and room sockets, per address. */
+	ROOM_LIMITER?: RateLimit;
 }
+
+export function envFlag(raw: string | undefined): boolean {
+	return /^(1|true|on|yes)$/i.test(raw?.trim() ?? "");
+}
+
+/** Hosts that only exist on a developer's machine. */
+export function isLocalHost(hostname: string): boolean {
+	const h = hostname.toLowerCase();
+	return (
+		h === "localhost" ||
+		h === "127.0.0.1" ||
+		h === "[::1]" ||
+		h === "::1" ||
+		h.endsWith(".localhost")
+	);
+}
+
+/** The client's address (Cloudflare sets cf-connecting-ip at the edge). */
+export function clientIp(req: Request): string {
+	return req.headers.get("cf-connecting-ip") ?? "local";
+}
+
+/** Header the Worker sets (never the client) to pass the address bucket on. */
+export const IP_HEADER = "x-slipstream-ip";
 
 export function envInt(raw: string | undefined, fallback: number): number {
 	const n = Number(raw);
