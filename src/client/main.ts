@@ -57,6 +57,7 @@ import type { ImpactKind, Renderer } from "./render/index.ts";
 import { type ReplayFrame, ReplayViewer } from "./replay/index.ts";
 import { showroomKart, showroomShot } from "./showroom.ts";
 import { trackTitle } from "./theme.ts";
+import { type GhostChoice, TimeAttack } from "./timeattack/index.ts";
 import { ControlsPanel } from "./ui/controls.ts";
 import { formatTime, ordinal } from "./ui/dom.ts";
 import { GarageScreen } from "./ui/garage.ts";
@@ -319,7 +320,14 @@ graphics.attach(renderer, renderer.capabilities?.software === true);
 
 /** "lobby": an online room's waiting room, over its bots-only preview race. */
 type Mode = "title" | "race" | "results" | "replay" | "lobby";
-type Overlay = "pause" | "settings" | "online" | "lost" | "garage" | null;
+type Overlay =
+	| "pause"
+	| "settings"
+	| "online"
+	| "lost"
+	| "garage"
+	| "timeattack"
+	| null;
 let mode: Mode = "title";
 let overlay: Overlay = null;
 let settingsFrom: "title" | "pause" = "title";
@@ -452,13 +460,14 @@ function setSeed(next: number) {
 
 function activeScreen(): Screen | null {
 	if (overlay === "settings") return settingsScreen;
+	if (overlay === "timeattack") return timeAttack.hub;
 	if (overlay === "garage") return garage;
 	if (overlay === "pause") return pause;
 	if (overlay === "online") return onlineScreen;
 	if (overlay === "lost") return lostScreen;
 	if (mode === "lobby") return lobbyScreen;
 	if (mode === "title") return title;
-	if (mode === "results") return results;
+	if (mode === "results") return taActive ? timeAttack.results : results;
 	if (mode === "replay") return replayScreen;
 	return null;
 }
@@ -473,7 +482,8 @@ function startRace(newSeed?: number) {
 		return;
 	}
 	if (newSeed !== undefined) setSeed(newSeed);
-	session.restart(seed, settings.items);
+	// A time attack restarts as one: same track, no items.
+	session.restart(seed, taActive ? false : settings.items);
 	markRestart();
 	enterRace();
 }
@@ -504,6 +514,10 @@ function enterRace() {
 	settingsScreen.hide();
 	results.hide();
 	lobbyScreen.hide();
+	timeAttack.hub.hide();
+	timeAttack.results.hide();
+	timeAttack.ghost?.reset();
+	taFinished = -1;
 	hud.show(true);
 	root.classList.remove("paused");
 	controls.setDriving(true);
@@ -515,6 +529,8 @@ function goTitle(newSeed?: number) {
 		void leaveRoom();
 		return;
 	}
+	// The usual race comes back underneath the title in a moment.
+	if (taActive) void exitTimeAttack();
 	if (newSeed !== undefined) setSeed(newSeed);
 	dropReplay();
 	session.restart(seed, settings.items);
@@ -755,6 +771,153 @@ if (cloudApi) {
 		},
 	});
 }
+
+// ---- Daily Time Attack ------------------------------------------------------
+// The day's track alone: a one-kart, no-items solo session replaces the
+// usual one for the run and its results (src/client/timeattack/).
+
+const timeAttack = new TimeAttack(cloudApi, () => settings.name || "You");
+ui.append(timeAttack.hub.el, timeAttack.results.el, timeAttack.toasts.el);
+/** The running session is the time attack one (one kart, no items). */
+let taActive = false;
+/** Bumped on entering and leaving: a session that lands late is dropped. */
+let taSwap = 0;
+let taStarting = false;
+/** Race whose finish was already handed to timeAttack.finish. */
+let taFinished = -1;
+let taChoice: GhostChoice = "best";
+
+/** Title chip: the hub over the title (medals, your best, the board). */
+function openTimeAttack() {
+	if (mode !== "title" || overlay || room) return;
+	overlay = "timeattack";
+	timeAttack.fromResults = false;
+	title.hide();
+	const daily = dailySeed();
+	const t = track.seed === daily ? track : generateTrack(daily);
+	void timeAttack.open(daily, t, trackTitle(t), dailyLabel());
+	timeAttack.hub.show();
+}
+
+/** Results → the hub (Back comes back to the results). */
+function openTimeAttackBoard() {
+	if (mode !== "results" || !taActive || overlay) return;
+	overlay = "timeattack";
+	timeAttack.fromResults = true;
+	timeAttack.results.hide();
+	timeAttack.hub.show();
+	void timeAttack.refreshBoard();
+}
+
+function closeTimeAttackHub() {
+	if (overlay !== "timeattack") return;
+	overlay = null;
+	timeAttack.hub.hide();
+	if (timeAttack.fromResults && mode === "results") {
+		timeAttack.results.show(false);
+		timeAttack.results.focusOn(timeAttack.results.leaderboard);
+	} else {
+		title.show(false);
+		title.focusOn(title.timeAttack);
+	}
+}
+
+/** Start a run, racing your best ghost or the ladder's (the next time up). */
+async function startTimeAttack(choice: GhostChoice = taChoice) {
+	if (room || taStarting || !timeAttack.track) return;
+	taStarting = true;
+	taChoice = choice;
+	timeAttack.hub.setBusy(true);
+	const swap = ++taSwap;
+	try {
+		const g =
+			choice === "ladder" || settings.ghost
+				? timeAttack.makeGhost(choice)
+				: Promise.resolve(null);
+		if (!taActive) {
+			const { createLocalSession } = await import("../net/session.ts");
+			const s = await createLocalSession({
+				seed: timeAttack.seed,
+				karts: 1,
+				items: false,
+				name: settings.name,
+				looks: playerLooks,
+			});
+			if (swap !== taSwap) {
+				s.close();
+				return;
+			}
+			swapSession(s);
+			taActive = true;
+		}
+		const ghostRun = await g;
+		if (!ghostRun) {
+			timeAttack.ghost?.dispose();
+			timeAttack.ghost = null;
+		} else hud.el.querySelector(".hud-tr")?.append(ghostRun.el);
+	} catch (e) {
+		console.warn("slipstream: couldn't start the time attack", e);
+		return;
+	} finally {
+		taStarting = false;
+		timeAttack.hub.setBusy(false);
+	}
+	if (!taActive) return;
+	timeAttack.hub.hide();
+	timeAttack.results.hide();
+	overlay = null;
+	setSeed(timeAttack.seed);
+	session.restart(seed, false);
+	markRestart();
+	enterRace();
+}
+
+/** Back to the usual race (bots, items) after a time attack. */
+async function exitTimeAttack() {
+	if (!taActive) return;
+	taActive = false;
+	const swap = ++taSwap;
+	timeAttack.ghost?.dispose();
+	timeAttack.ghost = null;
+	timeAttack.hub.hide();
+	timeAttack.results.hide();
+	try {
+		const { createLocalSession } = await import("../net/session.ts");
+		const s = await createLocalSession({
+			seed,
+			karts: KARTS,
+			name: settings.name,
+			items: settings.items,
+			looks: playerLooks,
+		});
+		if (swap !== taSwap || taActive || room) s.close();
+		else swapSession(s);
+	} catch (e) {
+		console.warn("slipstream: couldn't start the solo race", e);
+	}
+}
+
+title.timeAttack.addEventListener("click", openTimeAttack);
+timeAttack.hub.start.addEventListener(
+	"click",
+	() => void startTimeAttack("best"),
+);
+timeAttack.hub.ladder.addEventListener(
+	"click",
+	() => void startTimeAttack("ladder"),
+);
+timeAttack.hub.back.addEventListener("click", closeTimeAttackHub);
+timeAttack.results.again.addEventListener(
+	"click",
+	() => void startTimeAttack(),
+);
+timeAttack.results.ladder.addEventListener(
+	"click",
+	() => void startTimeAttack("ladder"),
+);
+timeAttack.results.leaderboard.addEventListener("click", openTimeAttackBoard);
+timeAttack.results.title.addEventListener("click", () => goTitle());
+
 /** Invite links re-open a room that has emptied out, so they always work. */
 function joinLink(code: string) {
 	openOnline();
@@ -970,6 +1133,15 @@ function recordResults() {
 
 function showResults() {
 	recordResults();
+	if (taActive) {
+		// Time attack: its own results (the run is checked and sent meanwhile).
+		mode = "results";
+		hud.show(false);
+		controls.setDriving(false);
+		audio.setEngineMix(0.5);
+		timeAttack.results.show();
+		return;
+	}
 	mode = "results";
 	results.replay.hidden = !session.fetchReplay;
 	hud.show(false);
@@ -1204,6 +1376,7 @@ controls.onDeviceChange = () => {
  */
 function menuBack(): boolean {
 	if (overlay === "settings") closeSettings();
+	else if (overlay === "timeattack") closeTimeAttackHub();
 	else if (overlay === "garage") closeGarage();
 	else if (overlay === "pause") resume();
 	else if (overlay === "online") {
@@ -1477,6 +1650,11 @@ if (new URLSearchParams(location.search).has("debug"))
 			raceLooks: () => currentLooks(lastWorld?.karts.length ?? KARTS),
 			/** The replay being watched (or last watched), if any. */
 			replay: () => replay,
+			/** Daily Time Attack: its state, and the hub / run entry points. */
+			timeAttack,
+			openTimeAttack,
+			startTimeAttack,
+			taActive: () => taActive,
 			enterReplay,
 			exitReplay,
 			renderer,
@@ -1563,6 +1741,14 @@ function frame(now: number) {
 	const fresh = staleUntil === 0;
 	// Spectators get no lap/finish callouts for the kart they watch.
 	if (fresh) tracker.observe(curr, local, mode === "race" && !spectating);
+	// Time attack: over the line, read the run back, check it and send it.
+	const taFinish = curr.karts[local]?.finishTick ?? -1;
+	if (taActive && fresh && mode === "race" && taFinish >= 0) {
+		if (taFinished !== raceOf()) {
+			taFinished = raceOf();
+			void timeAttack.finish(session, raceOf(), taFinish);
+		}
+	}
 	let startResult: StartResult | null = null;
 	if (fresh && mode === "race" && !spectating && !localDone && !paused) {
 		startResult = judgeStart(curr, local);
@@ -1603,7 +1789,9 @@ function frame(now: number) {
 	}
 	const ghostView =
 		fresh && mode === "race" && !spectating
-			? ghost.frame(curr, track, local, alpha, settings.ghost)
+			? taActive
+				? (timeAttack.ghost?.frame(curr, local, alpha) ?? null)
+				: ghost.frame(curr, track, local, alpha, settings.ghost)
 			: null;
 	if (inGarage) {
 		// Garage: only the player's kart, parked and turning on the grid.
@@ -1719,6 +1907,7 @@ function frame(now: number) {
 			});
 		const status: string[] = [];
 		if (room) status.push(`Room ${room}`);
+		if (taActive) status.push(timeAttack.statusLine());
 		if (spectating)
 			status.push(
 				net?.lobby

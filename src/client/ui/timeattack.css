@@ -1,0 +1,245 @@
+/* Daily Time Attack: hub, results, toast (src/client/timeattack/). */
+
+:root {
+	--gold: #ffc53d;
+	--silver: #c9d3e6;
+	--bronze: #e49a5b;
+}
+
+.chip-ta {
+	color: var(--text);
+	border-color: rgba(255, 197, 61, 0.45);
+}
+
+.ta-panel {
+	gap: 14px;
+}
+.ta-panel .panel-title {
+	margin-bottom: 0;
+}
+.ta-sub {
+	color: var(--dim);
+	font-size: 14px;
+}
+
+.ta-medals {
+	display: grid;
+	grid-template-columns: repeat(3, 1fr);
+	gap: 8px;
+}
+.ta-medal {
+	display: grid;
+	grid-template-columns: auto 1fr;
+	align-items: center;
+	column-gap: 8px;
+	padding: 8px 12px;
+	border-radius: 14px;
+	border: 1px solid var(--line);
+	color: var(--faint);
+	transition:
+		color 0.2s,
+		border-color 0.2s,
+		background 0.2s;
+}
+.ta-medal-dot {
+	grid-row: span 2;
+	width: 16px;
+	height: 16px;
+	border-radius: 50%;
+	background: currentColor;
+	opacity: 0.35;
+}
+.ta-medal-name {
+	font-size: 11px;
+	font-weight: 700;
+	letter-spacing: 0.16em;
+	text-transform: uppercase;
+}
+.ta-medal-time {
+	font-size: 15px;
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+	color: var(--dim);
+}
+.ta-gold {
+	--m: var(--gold);
+}
+.ta-silver {
+	--m: var(--silver);
+}
+.ta-bronze {
+	--m: var(--bronze);
+}
+.ta-medal.earned {
+	color: var(--m);
+	border-color: color-mix(in srgb, var(--m) 55%, transparent);
+	background: color-mix(in srgb, var(--m) 10%, transparent);
+}
+.ta-medal.earned .ta-medal-dot {
+	opacity: 1;
+	box-shadow: 0 0 12px color-mix(in srgb, var(--m) 70%, transparent);
+}
+.ta-medal.earned .ta-medal-time {
+	color: var(--text);
+}
+
+.ta-best {
+	font-size: 14px;
+	font-weight: 650;
+	font-variant-numeric: tabular-nums;
+}
+
+.ta-board {
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+	border-top: 1px solid var(--line);
+	padding-top: 12px;
+}
+.ta-board-head {
+	display: flex;
+	justify-content: space-between;
+	align-items: baseline;
+	gap: 12px;
+	padding: 0 12px 8px;
+	font-size: 11px;
+	font-weight: 700;
+	letter-spacing: 0.2em;
+	text-transform: uppercase;
+	color: var(--faint);
+}
+.ta-board-foot {
+	letter-spacing: 0.04em;
+	text-transform: none;
+	font-size: 13px;
+	color: var(--dim);
+	font-variant-numeric: tabular-nums;
+}
+.ta-board-list {
+	overflow-y: auto;
+	max-height: min(40dvh, 340px);
+	scrollbar-width: thin;
+}
+.ta-row {
+	display: grid;
+	grid-template-columns: 36px 1fr 104px;
+	align-items: center;
+	gap: 8px;
+	height: 32px;
+	padding: 0 12px;
+	border-radius: 10px;
+	font-size: 14px;
+	font-variant-numeric: tabular-nums;
+}
+.ta-row .num {
+	text-align: right;
+}
+.ta-row.me {
+	background: rgba(77, 232, 255, 0.12);
+	color: var(--cyan);
+	font-weight: 700;
+}
+.ta-rank {
+	color: var(--faint);
+	font-weight: 700;
+}
+.ta-name {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.ta-gap {
+	text-align: center;
+	color: var(--faint);
+	line-height: 1;
+}
+.ta-board-status {
+	padding: 8px 12px 0;
+	color: var(--dim);
+	font-size: 13px;
+}
+
+/* Results */
+.ta-head-text {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.ta-time {
+	font-size: 56px;
+	font-weight: 900;
+	line-height: 0.95;
+	letter-spacing: -0.03em;
+	font-variant-numeric: tabular-nums;
+	transform: skewX(-8deg);
+	transform-origin: left bottom;
+}
+.ta-badge {
+	align-self: center;
+	min-width: 76px;
+	padding: 10px 14px;
+	border-radius: 16px;
+	border: 1px solid var(--line);
+	color: var(--faint);
+	font-size: 13px;
+	font-weight: 800;
+	letter-spacing: 0.12em;
+	text-align: center;
+	text-transform: uppercase;
+}
+.ta-badge:empty {
+	display: none;
+}
+.ta-badge.ta-gold,
+.ta-badge.ta-silver,
+.ta-badge.ta-bronze {
+	color: var(--ink);
+	border-color: transparent;
+	background: linear-gradient(
+		160deg,
+		#fff,
+		var(--m) 55%,
+		color-mix(in srgb, var(--m) 70%, #000)
+	);
+	box-shadow: 0 6px 22px color-mix(in srgb, var(--m) 45%, transparent);
+}
+.ta-next,
+.ta-rank-line,
+.ta-status {
+	font-size: 15px;
+	font-variant-numeric: tabular-nums;
+}
+.ta-next,
+.ta-status {
+	color: var(--dim);
+}
+.ta-rank-line {
+	font-size: 18px;
+	font-weight: 750;
+}
+.ta-rank-line:empty,
+.ta-next:empty,
+.ta-status:empty {
+	display: none;
+}
+.timeattack-results .panel-foot .btn {
+	padding: 0 20px;
+	white-space: nowrap;
+}
+
+.ta-toast {
+	color: var(--ink);
+	background: linear-gradient(100deg, #fff1c2, var(--gold));
+	font-size: 15px;
+	font-weight: 800;
+	padding: 9px 18px;
+}
+
+@media (max-width: 560px) {
+	.ta-medals {
+		grid-template-columns: 1fr;
+	}
+	.ta-time {
+		font-size: 44px;
+	}
+}

@@ -246,6 +246,20 @@ export class Cloud {
 		};
 	}
 
+	/**
+	 * Any other JSON API call (Daily Time Attack: src/client/timeattack/),
+	 * signed in first when `auth`.
+	 */
+	async request<T>(
+		method: string,
+		path: string,
+		body?: unknown,
+		auth = true,
+	): Promise<T> {
+		if (auth) await this.ensure();
+		return this.call<T>(method, path, body, auth);
+	}
+
 	// ---- passkeys
 
 	async passkeyRegisterOptions(): Promise<
