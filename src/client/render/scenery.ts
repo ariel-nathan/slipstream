@@ -246,12 +246,13 @@ const _p = new THREE.Vector3();
 const _s = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
 
-export function createScenery(
+/** Builds the scenery in steps (see buildTerrain). */
+export function* buildScenery(
 	info: TrackInfo,
 	terrain: Terrain,
 	mats: Materials,
 	quality: Quality,
-): Scenery {
+): Generator<void, Scenery, void> {
 	const sh = getShapes();
 	const t = info.track;
 	const seed = t.seed;
@@ -313,6 +314,7 @@ export function createScenery(
 		keepOut.push({ x, z, r: 12 });
 	}
 
+	yield;
 	// --- Skyline: coarse grid of the tallest thing in each cell (camera clearance).
 	const SKY_CELL = 4;
 	const skyX0 = terrain.minX;
@@ -404,6 +406,7 @@ export function createScenery(
 			if (kind === "round" || kind === "pine")
 				block(jx, jz, 2.4 * scale + 1, y + 7.2 * scale);
 		}
+		yield;
 	}
 	// One instanced mesh per tile and group (trees / small stuff). The shared
 	// base attributes are referenced, not copied; only "kind" is per tile.
@@ -460,8 +463,10 @@ export function createScenery(
 			im.name = `scatter-${name}`;
 			group.add(im);
 		}
+		yield;
 	}
 
+	yield;
 	// --- Grandstand with crowd.
 	const stand = new GeoBuilder();
 	const standLen = 34;
@@ -570,6 +575,7 @@ export function createScenery(
 	crowd.name = "crowd";
 	group.add(crowd);
 
+	yield;
 	// --- Flag row on the other side of the start straight.
 	const poles: { x: number; y: number; z: number }[] = [];
 	const fpos: number[] = [];
@@ -654,6 +660,7 @@ export function createScenery(
 	flags.name = "flags";
 	group.add(flags);
 
+	yield;
 	// --- Static landmark props (poles, windmill tower).
 	const props = new GeoBuilder();
 	for (const p of poles) {
@@ -740,6 +747,7 @@ export function createScenery(
 	propMesh.name = "landmarks";
 	group.add(propMesh);
 
+	yield;
 	// --- Hot-air balloons drifting over the course.
 	const BAL = 3;
 	const balGeo = sh.balloon.clone();

@@ -3,6 +3,7 @@
 //
 // Layout:
 //   index.ts      contract + orchestration (this file)
+//   compile.ts    async pipeline compilation (no shader hitches)
 //   post.ts       scene pass (MRT) -> ink outline -> bloom -> speed lines ->
 //                 impact frame -> AA
 //   impact.ts     impact frames + hitstop (render-only "punch" on big moments)
@@ -20,6 +21,7 @@
 import * as THREE from "three/webgpu";
 import type { KartView, Track } from "../../sim/index.ts";
 import { ChaseCamera } from "./camera.ts";
+import { asyncPipelines } from "./compile.ts";
 import { type ImpactKind, Impacts } from "./impact.ts";
 import { createKarts, type KartEffect } from "./karts.ts";
 import { createMaterials } from "./materials.ts";
@@ -27,17 +29,17 @@ import { createPalette, fillPalette, themeFromHue } from "./palette.ts";
 import { Particles } from "./particles.ts";
 import { createPost, type Post, type PostUniforms } from "./post.ts";
 import { hash2 } from "./rng.ts";
-import { createScenery, type Scenery } from "./scenery.ts";
+import { buildScenery, type Scenery } from "./scenery.ts";
 import { createSky, SKY_RADIUS } from "./sky.ts";
 import {
-	createTerrain,
+	buildTerrain,
 	createTerrainMaterials,
 	type Terrain,
 } from "./terrain.ts";
 import { TrackInfo } from "./trackinfo.ts";
 import {
+	buildTrackMeshes,
 	createRoadMaterial,
-	createTrackMeshes,
 	type TrackMeshes,
 } from "./trackmesh.ts";
 
@@ -94,6 +96,7 @@ export interface Renderer {
 export { kartColor } from "./colors.ts";
 
 interface World {
+	track: Track;
 	info: TrackInfo;
 	terrain: Terrain;
 	trackMeshes: TrackMeshes;
@@ -119,6 +122,7 @@ export async function createRenderer(
 		forceWebGL: params.has("webgl"),
 	});
 	await renderer.init();
+	const pipelines = asyncPipelines(renderer);
 	renderer.toneMapping = THREE.ACESFilmicToneMapping;
 	renderer.toneMappingExposure = 1.0;
 	renderer.shadowMap.enabled = true;
@@ -231,37 +235,64 @@ export async function createRenderer(
 		w.terrain.dispose();
 		w.scenery.dispose();
 	};
-	const buildWorld = (t: Track) => {
+	/**
+	 * The world is built in small steps (~100 ms of work in all): the frame
+	 * shown before the switch stays up meanwhile, but no single frame blocks.
+	 */
+	function* buildWorld(t: Track): Generator<void, World, void> {
+		const times = { terrain: 0, track: 0, scenery: 0 };
+		buildTimes = times;
+		const info = new TrackInfo(t);
+		const terrain = yield* timed(
+			buildTerrain(info, terrainMats, options.quality),
+			(ms) => {
+				times.terrain += ms;
+			},
+		);
+		const trackMeshes = yield* timed(
+			buildTrackMeshes(info, roadMat, mats.world, terrain.heightAt),
+			(ms) => {
+				times.track += ms;
+			},
+		);
+		const scenery = yield* timed(
+			buildScenery(info, terrain, mats, options.quality),
+			(ms) => {
+				times.scenery += ms;
+			},
+		);
+		const group = new THREE.Group();
+		group.name = "world";
+		group.add(terrain.group, trackMeshes.group, scenery.group);
+		return { track: t, info, terrain, trackMeshes, scenery, group };
+	}
+	/** World under construction (replaces the shown one once built). */
+	let building: Generator<void, World, void> | null = null;
+	/** Runs the build for up to `budget` ms; returns the world once done. */
+	const stepBuild = (budget: number): World | null => {
+		const end = performance.now() + budget;
+		while (building) {
+			const r = building.next();
+			if (r.done) {
+				building = null;
+				return r.value;
+			}
+			if (performance.now() >= end) break;
+		}
+		return null;
+	};
+	const showWorld = (w: World) => {
 		if (retired) disposeWorld(retired.world);
 		retired = null;
 		if (world) {
 			scene.remove(world.group);
 			retired = { world, frames: 2 };
 		}
-		applyTheme(t);
-		const b0 = performance.now();
-		const info = new TrackInfo(t);
-		const terrain = createTerrain(info, terrainMats, options.quality);
-		const b1 = performance.now();
-		const trackMeshes = createTrackMeshes(
-			info,
-			roadMat,
-			mats.world,
-			terrain.heightAt,
-		);
-		const b2 = performance.now();
-		const scenery = createScenery(info, terrain, mats, options.quality);
-		buildTimes = {
-			terrain: b1 - b0,
-			track: b2 - b1,
-			scenery: performance.now() - b2,
-		};
-		const group = new THREE.Group();
-		group.name = "world";
-		group.add(terrain.group, trackMeshes.group, scenery.group);
-		scene.add(group);
-		world = { info, terrain, trackMeshes, scenery, group };
-		ChaseCamera.startOf(t, orbitAt);
+		applyTheme(w.track);
+		roadMat.setTrack(w.track.length, w.track.gates[0] ?? 0);
+		scene.add(w.group);
+		world = w;
+		ChaseCamera.startOf(w.track, orbitAt);
 		particles.clear();
 	};
 
@@ -284,7 +315,16 @@ export async function createRenderer(
 		c.updateProjectionMatrix();
 	};
 	applyShadowQuality();
-	buildWorld(track);
+	// Boot: build between macrotasks so the title screen stays responsive.
+	building = buildWorld(track);
+	for (;;) {
+		const w = stepBuild(12);
+		if (w) {
+			showWorld(w);
+			break;
+		}
+		await yieldTask();
+	}
 
 	// Shadow texel snapping: keeps shadows from shimmering as the camera moves.
 	const lightBasis = new THREE.Matrix4();
@@ -311,13 +351,19 @@ export async function createRenderer(
 		const px = height * pixelRatio;
 		uniforms.thickness.value = Math.max(1, (px / 1080) * 1.4);
 	};
+	/** Off-screen target for warm-up frames once the canvas is visible. */
+	let warmTarget: THREE.RenderTarget | null = null;
 	/**
-	 * Build every pipeline up front. compileAsync only builds what the camera
-	 * can see, so frustum culling is lifted meanwhile: otherwise props that come
-	 * into view later (windmill, far tiles) or effects that first appear
-	 * mid-race would compile then and hitch.
+	 * Build every pipeline before it is needed: compileAsync() for the scene
+	 * pass, then whole frames (shadow pass + post chain) until a frame starts
+	 * no new pipeline; they all compile asynchronously (compile.ts). Frustum
+	 * culling is lifted meanwhile, so props that come into view later
+	 * (windmill, far tiles) or effects that first appear mid-race are covered.
+	 * `offscreen` renders the frames into a target instead of the canvas (the
+	 * canvas is still hidden at boot, but not on a new track); the canvas
+	 * output pass is then the only pipeline left, see `syncFrame`.
 	 */
-	const precompile = async () => {
+	const warm = async (offscreen: boolean) => {
 		particles.primeForCompile();
 		const culled: THREE.Object3D[] = [];
 		scene.traverse((o) => {
@@ -328,17 +374,46 @@ export async function createRenderer(
 		});
 		try {
 			await post.compile();
+			if (offscreen) warmTarget ??= new THREE.RenderTarget(16, 16);
+			for (let i = 0; i < 6; i++) {
+				const started = pipelines.started;
+				if (offscreen) renderer.setRenderTarget(warmTarget);
+				post.pipeline.render();
+				if (offscreen) renderer.setRenderTarget(null);
+				await pipelines.settled();
+				if (pipelines.started === started) break;
+			}
 		} catch (e) {
 			console.warn("[render] precompile failed", e);
 		}
 		for (const o of culled) o.frustumCulled = true;
 		particles.clear();
 	};
+	/** Pending warm-up after a world / quality switch (frames hold meanwhile). */
+	let warming: Promise<void> | null = null;
+	/** Stop holding frames after this time even if a compile is still out. */
+	let holdUntil = 0;
+	/**
+	 * The first frame after an off-screen warm-up creates its (small) canvas
+	 * output pipeline synchronously: drawn asynchronously, that frame would
+	 * come out blank.
+	 */
+	let syncFrame = false;
+	const startWarm = () => {
+		holdUntil = performance.now() + 2000;
+		const w = warm(true).finally(() => {
+			if (warming === w) {
+				warming = null;
+				syncFrame = true;
+			}
+		});
+		warming = w;
+	};
 	karts.update([], 0, 0, null);
 	camera.position.set(orbitAt.x + 30, orbitAt.y + 12, orbitAt.z + 30);
 	camera.lookAt(orbitAt);
 	placeSun(orbitAt);
-	await precompile();
+	await warm(false);
 
 	// Dev-only inspection hook (?rdebug): renderer.info, scene, a camera
 	// override { pos: [x,y,z], look: [x,y,z] } and `freeze` for screenshots.
@@ -403,6 +478,15 @@ export async function createRenderer(
 		render(frame) {
 			const dt = Math.max(0, Math.min(frame.dt, 0.1));
 			time += dt;
+			// New world or quality: hold the last frame until it is built
+			// (a slice per frame) and its pipelines are compiled.
+			if (building) {
+				const built = stepBuild(10);
+				if (!built) return;
+				showWorld(built);
+				startWarm();
+			}
+			if (warming && performance.now() < holdUntil) return;
 			const w = world;
 			if (!w) return;
 			if (debug?.freeze) {
@@ -456,7 +540,10 @@ export async function createRenderer(
 			uniforms.speedLines.value = options.calm ? 0 : chase.boostAmount;
 			uniforms.boil.value = options.calm ? 0 : 1;
 			impacts.applyPost(uniforms);
+			pipelines.sync = syncFrame;
 			post.pipeline.render();
+			pipelines.sync = false;
+			syncFrame = false;
 			if (retired && --retired.frames <= 0) {
 				disposeWorld(retired.world);
 				retired = null;
@@ -472,7 +559,7 @@ export async function createRenderer(
 		setTrack(t) {
 			currentTrack = t;
 			impacts.clear();
-			buildWorld(t);
+			building = buildWorld(t);
 		},
 		setOptions(o) {
 			const prevQ = options.quality;
@@ -483,8 +570,7 @@ export async function createRenderer(
 				updateThickness();
 				applyShadowQuality();
 				makeParticles();
-				buildWorld(currentTrack);
-				void precompile();
+				building = buildWorld(currentTrack);
 			}
 		},
 		resize(wd, ht, pr) {
@@ -498,6 +584,8 @@ export async function createRenderer(
 			updateThickness();
 		},
 		dispose() {
+			building = null;
+			warmTarget?.dispose();
 			if (world) disposeWorld(world);
 			if (retired) disposeWorld(retired.world);
 			post.dispose();
@@ -559,3 +647,32 @@ let packPrev = -1;
 const _pk = new THREE.Vector3();
 const _zero = new THREE.Vector3();
 const _yUp = new THREE.Vector3(0, 1, 0);
+
+/** Passes a generator through, adding up the time spent in each step. */
+function* timed<T>(
+	gen: Generator<void, T, void>,
+	add: (ms: number) => void,
+): Generator<void, T, void> {
+	for (;;) {
+		const t0 = performance.now();
+		const r = gen.next();
+		add(performance.now() - t0);
+		if (r.done) return r.value;
+		yield;
+	}
+}
+
+/**
+ * Yields to the event loop for a moment (a message, not a timer: timers are
+ * throttled to 1/s in a background tab, which would stretch the boot build).
+ */
+function yieldTask(): Promise<void> {
+	return new Promise((resolve) => {
+		const ch = new MessageChannel();
+		ch.port1.onmessage = () => {
+			ch.port1.close();
+			resolve();
+		};
+		ch.port2.postMessage(null);
+	});
+}

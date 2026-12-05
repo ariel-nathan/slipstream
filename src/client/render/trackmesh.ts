@@ -117,12 +117,13 @@ export interface TrackMeshes {
 
 const v = () => new THREE.Vector3();
 
-export function createTrackMeshes(
+/** Builds the track meshes in steps (see buildTerrain). */
+export function* buildTrackMeshes(
 	info: TrackInfo,
 	road: RoadMaterial,
 	world: THREE.Material,
 	heightAt: (x: number, z: number) => number,
-): TrackMeshes {
+): Generator<void, TrackMeshes, void> {
 	const t = info.track;
 	const n = t.count;
 	const step = Math.max(1, Math.round(1 / t.spacing));
@@ -205,6 +206,7 @@ export function createTrackMeshes(
 	roadMesh.receiveShadow = true;
 	roadMesh.name = "road";
 
+	yield;
 	// ---- Barriers along both edges + a skirt down into the terrain.
 	const gb = new GeoBuilder();
 	const H = 0.75;
@@ -276,6 +278,7 @@ export function createTrackMeshes(
 		}
 	}
 
+	yield;
 	// ---- Start gantry over gates[0].
 	const s0 = t.gates[0] ?? 0;
 	const g0 = Math.round(s0 / t.spacing) % n;
@@ -340,6 +343,7 @@ export function createTrackMeshes(
 		}
 	}
 
+	yield;
 	// ---- Pillars under elevated road.
 	const pStep = Math.max(1, Math.round(16 / t.spacing));
 	for (let i = 0; i < n; i += pStep) {
@@ -396,13 +400,12 @@ export function createTrackMeshes(
 		);
 	}
 
+	yield;
 	const propGeo = gb.build();
 	const props = new THREE.Mesh(propGeo, world);
 	props.castShadow = true;
 	props.receiveShadow = true;
 	props.name = "track-props";
-
-	road.setTrack(t.length, s0);
 
 	const group = new THREE.Group();
 	group.name = "track";
