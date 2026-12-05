@@ -48,10 +48,23 @@ A track is a closed 3D curve that carries width, banking and elevation. It is ge
 
 ## Feel and controls
 
-- Steer, hold to drift and release to boost, and an item button (once items exist).
+- Steer, hold to drift and release to boost, and an item button.
 - Keyboard, gamepad and touch, with a finger-follow touch option.
 - Rebindable keys and pad buttons, per-pad glyphs (Xbox, PlayStation, Switch Pro, generic), and short one-shot rumble with its own setting.
 - Instant reset. Calm mode turns off flashing and camera shake.
+
+## Items
+
+Three original items, all in the deterministic sim (src/sim/items.ts), encoded in the snapshot and predicted like everything else. One held item at a time; the Item button is an input edge, and holding Brake flips the direction.
+
+- **Gust** (projectile): a ball of air fired forward (backward with Brake) at 48 m/s along the track frame. It reflects off the walls up to 3 times and lasts 4 s. A gust cancels another gust or an eddy it meets.
+- **Eddy** (hazard): a whirl dropped 2.6 m behind (tossed 14 m ahead with Brake). It stays 20 s. Up to 16 gusts and eddies live at once; the oldest eddy makes room.
+- **Tailwind** (boost): 1.3 s on the existing boost system, plus a small kick.
+- **Knock** (gust or eddy hit): 0.9 s with no throttle or drift, 35% steering and a gentle scrub (about 40% of speed). The kart then gets 0.8 s of immunity. Airborne, finished and respawning karts can't be hit, and the thrower is safe from their own item for a moment.
+- **Pods**: a row of 4 across the road at 2 places per lap (3 on long tracks), placed away from hairpins and crests. A pod comes back 2 s after it is taken. Picking one up starts a 0.7 s roll, then the item is ready.
+- **Roll**: deterministic, from a hash of the seed, tick and kart. It is weighted by position: the leader mostly gets eddies, the back of the pack more tailwinds and gusts. Over 40 races the catch-up stays gentle: place changes go from 148 to 195 per race, skill still decides results (correlation 0.85 → 0.82), and there are about 21 knocks per race.
+- **Bots**: they steer for pods and around eddies, fire gusts at karts lined up ahead (backward at a chaser), drop eddies in front of a close chaser, and use tailwinds on straights. Higher skill reacts faster and aims tighter.
+- **Setting**: Settings → Items (on by default) reaches the room for solo and new online rooms from the next race. The flag rides in race info (protocol v3).
 
 ## Art (locked): toon shading with an ink outline
 
@@ -78,7 +91,7 @@ Desktop first (keyboard and gamepad). Mobile works from day one on the Low prese
 1. ✅ Solo time trial on one seeded track: kart feel, drift boost, toon look, 120 fps.
 2. ✅ Bots, the full race loop (countdown, laps, results), and ghost racers (your best flying lap per track, stored locally, with live splits).
 3. ✅ 12-kart online rooms over WebTransport (WebSocket fallback), with invite codes and links. Runs against a local room server; public hosting is still undecided. No pre-race lobby yet: joiners spectate until the next race.
-4. A small set of original items (projectile, hazard, boost), more tracks, broadcast-camera replays, and maybe a track editor.
+4. ✅ A small set of original items (Gust, Eddy, Tailwind, see Items). Still to come: more tracks, broadcast-camera replays, and maybe a track editor.
 
 ### Later (backlog, not scheduled)
 

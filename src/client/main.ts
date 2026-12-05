@@ -901,6 +901,7 @@ if (new URLSearchParams(location.search).has("debug"))
 			/** Show a first-race tip now (does not mark it seen). */
 			tip: (id: TipId = "drift") => tips.force(id, controls.device),
 			tipIds: TIP_IDS,
+			hud,
 			tips,
 			controls,
 			rumble,
