@@ -7,11 +7,16 @@
  * tells races apart so stale packets from a previous race are ignored.
  */
 import {
+	cleanRules,
+	DEFAULT_RULES,
 	type Input,
 	LAPS,
 	MAX_KARTS,
 	MAX_LAPS,
+	type RaceRules,
 	type ReplayChunk,
+	ruleFlags,
+	rulesFromBytes,
 	TICK_RATE,
 } from "../sim/index.ts";
 import { decodeLooks, encodeLooks, LOOKS_BYTES, type Looks } from "./looks.ts";
@@ -22,8 +27,11 @@ import { decodeLooks, encodeLooks, LOOKS_BYTES, type Looks } from "./looks.ts";
  * v7: world encoding v6 (per-kart lapTick and gateTick).
  * v8: world encoding v7 (per-kart slip and trick) and track features (pads, mud,
  *     oil, sweepers, ramps) that change the race, so older peers must not mix in.
+ * v8: race rules (speed class, time of day, mechanic toggles) in RoomSettings,
+ *     RaceInfo and Restart; world encoding v7.
+ * v9: both of the above together (world encoding v8).
  */
-export const PROTOCOL_VERSION = 8;
+export const PROTOCOL_VERSION = 9;
 
 /** Server sends a snapshot every this many ticks (60 Hz / 2 = 30 Hz). */
 export const SNAPSHOT_INTERVAL = 2;
@@ -112,19 +120,28 @@ export interface RoomSettings {
 	items: boolean;
 	/** Bots to add to the grid (MAX_BOTS = fill every empty seat). */
 	bots: number;
+	/**
+	 * Optional mechanics (v8; absent = defaults). cleanSettings always fills
+	 * it in; ranked rooms always race the defaults.
+	 */
+	rules?: RaceRules;
 }
 
 export const MAX_BOTS = MAX_KARTS - 1;
 /** The lobby counts down this long once everyone is ready. */
 export const LOBBY_COUNTDOWN_TICKS = 3 * TICK_RATE;
 
-/** Settings made safe for a room of `kind` (clamped; ranked has no bots). */
+/**
+ * Settings made safe for a room of `kind` (clamped; ranked has no bots and
+ * races the default rules, so ratings stay comparable).
+ */
 export function cleanSettings(s: RoomSettings, kind: RoomKind): RoomSettings {
 	return {
 		seed: s.seed >>> 0,
 		laps: clampInt(s.laps, 1, MAX_LAPS, LAPS),
 		items: s.items,
 		bots: roomRules(kind).bots ? clampInt(s.bots, 0, MAX_BOTS, 0) : 0,
+		rules: kind === "ranked" ? cleanRules(DEFAULT_RULES) : cleanRules(s.rules),
 	};
 }
 
@@ -183,6 +200,8 @@ export interface RaceInfo {
 	spectators: string[];
 	/** Laps this race (World.laps). */
 	laps: number;
+	/** Race rules this race (World.rules; v8). */
+	rules: RaceRules;
 	/**
 	 * Per kart index: the looks of the player who has (or had) the seat this
 	 * race, null for a bot seat (clients derive bot looks from the seed).
@@ -218,6 +237,8 @@ export type ClientMsg =
 			seed: number | null;
 			/** Turn items on/off from this race on (null = keep). */
 			items?: boolean | null;
+			/** Race rules from this race on (null = keep; v8). */
+			rules?: RaceRules | null;
 	  }
 	| { type: typeof Msg.Pause; paused: boolean }
 	| {
@@ -492,6 +513,20 @@ function writeRace(w: Writer, r: RaceInfo): void {
 	for (const name of spectators) w.str(name);
 	w.u8(r.laps);
 	writeLooksList(w, r.looks.slice(0, r.kartCount));
+	writeRules(w, r.rules);
+}
+
+/** v8: u8 speed class, u8 time of day, u8 toggle flags. */
+function writeRules(w: Writer, r: RaceRules): void {
+	w.u8(r.speedClass).u8(r.time).u8(ruleFlags(r));
+}
+
+/** Missing (older peer) = the defaults. */
+function readRules(r: Reader): RaceRules {
+	if (!r.more()) return cleanRules(DEFAULT_RULES);
+	const speedClass = r.u8();
+	const time = r.u8();
+	return rulesFromBytes(speedClass, time, r.u8());
 }
 
 /** v6: a looks list: u8 count, then per entry 0 (none) or 1 + LOOKS_BYTES. */
@@ -527,6 +562,7 @@ function readRace(r: Reader): RaceInfo {
 	for (let n = r.u8(); n > 0; n--) spectators.push(r.str());
 	const laps = r.more() ? r.u8() : LAPS;
 	const looks = readLooksList(r, kartCount);
+	const rules = readRules(r);
 	return {
 		raceId,
 		seed,
@@ -538,6 +574,7 @@ function readRace(r: Reader): RaceInfo {
 		spectators,
 		laps,
 		looks,
+		rules,
 	};
 }
 
@@ -546,13 +583,15 @@ function writeSettings(w: Writer, s: RoomSettings): void {
 		.u8(s.laps)
 		.u8(s.items ? 1 : 0)
 		.u8(s.bots);
+	writeRules(w, s.rules ?? DEFAULT_RULES);
 }
 
 function readSettings(r: Reader): RoomSettings {
 	const seed = r.u32();
 	const laps = r.u8();
 	const items = r.u8() !== 0;
-	return { seed, laps, items, bots: r.u8() };
+	const bots = r.u8();
+	return { seed, laps, items, bots, rules: readRules(r) };
 }
 
 function writeLobby(w: Writer, l: LobbyState): void {
@@ -679,6 +718,8 @@ export function encodeClient(m: ClientMsg): Uint8Array {
 			w.u8(m.seed === null ? 0 : 1)
 				.u32(m.seed ?? 0)
 				.u8(m.items == null ? 0 : m.items ? 2 : 1);
+			w.u8(m.rules ? 1 : 0);
+			if (m.rules) writeRules(w, m.rules);
 			break;
 		case Msg.Pause:
 			w.u8(m.paused ? 1 : 0);
@@ -728,10 +769,12 @@ export function decodeClient(data: Uint8Array): ClientMsg | null {
 				const has = r.u8();
 				const seed = r.u32();
 				const items = r.more() ? r.u8() : 0;
+				const rules = r.more() && r.u8() ? readRules(r) : null;
 				return {
 					type,
 					seed: has ? seed : null,
 					items: items === 0 ? null : items === 2,
+					rules,
 				};
 			}
 			case Msg.Pause:

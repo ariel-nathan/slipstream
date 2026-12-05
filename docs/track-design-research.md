@@ -20,32 +20,32 @@ What makes kart-racer tracks memorable and fun, according to public design write
 
 ## Rules adopted
 
-| Rule | Value | Where |
-| --- | --- | --- |
-| Lap time (bots, best lap) | 40 to 49 s, mean 45 s (44.8 s before features) | measured over seeds 1 to 12 |
-| Spacing between features | at least 35 m (about 1.2 s at top speed) | `FEATURE_GAP` |
-| Start straight kept clear | 90 m behind the line, 70 m after it | `START_CLEAR_*` |
-| Item pod rows kept clear | ±18 m | `POD_CLEAR` |
-| Jump run-up and landing kept clear | 20 m before the run-up, 55 m after the lip | `JUMP_CLEAR_*` |
-| Jumps per track | crests where the road allows, plus one ramp (90% of seeds, always if no crest); 60 of 60 test seeds have a jump | `track.ts` |
-| Ramp shape | run 15 ±4 m, lip slope 0.2 ±0.05, full road width, at least 140 m from a crest | `RAMP_*` |
-| Air trick | Drift + steer (≥30% lock) after 12 ticks in the air; 22 ticks per spin; hold Drift to chain | `TRICK_*` |
-| Trick pay-out | 30 boost ticks per spin landed square, up to 3 spins; landing mid-spin keeps 85% of the speed | `landTrick` |
-| Pads per lap | 2, or 3 on tracks of 1150 m and more; never none | `placeFeatures` |
-| Pad position | corner exits onto at least 70 m of straight (then 40 m, then 25 m), 65% on the track-out side; 60% of ramps get a pad on the run-up | `PAD_FITS` |
-| Pad effect | 0.8 s boost plus a +3 m/s kick | `PAD_BOOST_TICKS` |
-| Mud per lap | 1, or 2 on technical layouts | `placeFeatures` |
-| Mud position | inside of a medium corner (over 0.7 rad, peak curvature over 1/48 m), 14 to 30 m long, across 40% of the road from the inside wall | `MUD_DEPTH` |
-| Mud effect | speed capped at 38% of top speed, acceleration ×0.4; a boost ignores it | `MUD_*` |
-| Mud as a shortcut | with a boost the cut is 0.2 to 0.4 s faster; without, 0 to 0.45 s slower (inside the 1 s / 2 s rule) | measured |
-| Oil per lap | 1, or 2 on tracks of 1250 m and more | `placeFeatures` |
-| Oil position | gentle road (curvature under 1/90 m for ±15 m), within ±40% of the half width | `placeFeatures` |
-| Oil effect | 0.9 s slide: grip 2.5, steering 45%, a fishtail out and back; costs 0.6 to 1.15 s | `OIL_*` |
-| Sweeper gate | tracks of 1050 m and more, on a 70 m straight (else 50 m): two drums 20 m apart on a 4 s cycle | `SWEEP_*` |
-| Sweeper fairness | 4.2 m to the wall at full swing (a lane is always open); the second drum lags by the travel time between them | `SWEEP_EDGE`, `SWEEP_LAG` |
-| Sweeper hit | keeps 70% of forward speed, +5 m/s sideways, a short slide; costs 0.4 to 1 s | `stepSweepers` |
-| Telegraphing | yellow warning sign on the barrier 40 m (1.3 s) ahead of mud, oil, sweepers and jumps; bright decals; flags and a hazard band at ramp lips; arrows on the run-up | `render/features.ts` |
-| Readability for 12 karts | every hazard leaves at least 60% of the road clear | placement rules |
+| Rule                               | Value                                                                                                                                                            | Where                       |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| Lap time (bots, best lap)          | 40 to 49 s, mean 45 s (44.8 s before features)                                                                                                                   | measured over seeds 1 to 12 |
+| Spacing between features           | at least 35 m (about 1.2 s at top speed)                                                                                                                         | `FEATURE_GAP`               |
+| Start straight kept clear          | 90 m behind the line, 70 m after it                                                                                                                              | `START_CLEAR_*`             |
+| Item pod rows kept clear           | ±18 m                                                                                                                                                            | `POD_CLEAR`                 |
+| Jump run-up and landing kept clear | 20 m before the run-up, 55 m after the lip                                                                                                                       | `JUMP_CLEAR_*`              |
+| Jumps per track                    | crests where the road allows, plus one ramp (90% of seeds, always if no crest); 60 of 60 test seeds have a jump                                                  | `track.ts`                  |
+| Ramp shape                         | run 15 ±4 m, lip slope 0.2 ±0.05, full road width, at least 140 m from a crest                                                                                   | `RAMP_*`                    |
+| Air trick                          | Drift + steer (≥30% lock) after 12 ticks in the air; 22 ticks per spin; hold Drift to chain                                                                      | `TRICK_*`                   |
+| Trick pay-out                      | 30 boost ticks per spin landed square, up to 3 spins; landing mid-spin keeps 85% of the speed                                                                    | `landTrick`                 |
+| Pads per lap                       | 2, or 3 on tracks of 1150 m and more; never none                                                                                                                 | `placeFeatures`             |
+| Pad position                       | corner exits onto at least 70 m of straight (then 40 m, then 25 m), 65% on the track-out side; 60% of ramps get a pad on the run-up                              | `PAD_FITS`                  |
+| Pad effect                         | 0.8 s boost plus a +3 m/s kick                                                                                                                                   | `PAD_BOOST_TICKS`           |
+| Mud per lap                        | 1, or 2 on technical layouts                                                                                                                                     | `placeFeatures`             |
+| Mud position                       | inside of a medium corner (over 0.7 rad, peak curvature over 1/48 m), 14 to 30 m long, across 40% of the road from the inside wall                               | `MUD_DEPTH`                 |
+| Mud effect                         | speed capped at 38% of top speed, acceleration ×0.4; a boost ignores it                                                                                          | `MUD_*`                     |
+| Mud as a shortcut                  | with a boost the cut is 0.2 to 0.4 s faster; without, 0 to 0.45 s slower (inside the 1 s / 2 s rule)                                                             | measured                    |
+| Oil per lap                        | 1, or 2 on tracks of 1250 m and more                                                                                                                             | `placeFeatures`             |
+| Oil position                       | gentle road (curvature under 1/90 m for ±15 m), within ±40% of the half width                                                                                    | `placeFeatures`             |
+| Oil effect                         | 0.9 s slide: grip 2.5, steering 45%, a fishtail out and back; costs 0.6 to 1.15 s                                                                                | `OIL_*`                     |
+| Sweeper gate                       | tracks of 1050 m and more, on a 70 m straight (else 50 m): two drums 20 m apart on a 4 s cycle                                                                   | `SWEEP_*`                   |
+| Sweeper fairness                   | 4.2 m to the wall at full swing (a lane is always open); the second drum lags by the travel time between them                                                    | `SWEEP_EDGE`, `SWEEP_LAG`   |
+| Sweeper hit                        | keeps 70% of forward speed, +5 m/s sideways, a short slide; costs 0.4 to 1 s                                                                                     | `stepSweepers`              |
+| Telegraphing                       | yellow warning sign on the barrier 40 m (1.3 s) ahead of mud, oil, sweepers and jumps; bright decals; flags and a hazard band at ramp lips; arrows on the run-up | `render/features.ts`        |
+| Readability for 12 karts           | every hazard leaves at least 60% of the road clear                                                                                                               | placement rules             |
 
 ## Bots
 
@@ -58,8 +58,8 @@ Bots aim for pads within 45 m, keep off mud and oil (their racing line is pushed
 
 ## References
 
-1. SuperTuxKart wiki, "Making Tracks: Gameplay Fundamentals". https://supertuxkart.net/Making_Tracks:_Gameplay_Fundamentals
-2. SuperTuxKart wiki, "Making Tracks: Advanced Gameplay Design". https://supertuxkart.net/Making_Tracks:_Advanced_Gameplay_Design
+1. SuperTuxKart wiki, "Making Tracks: Gameplay Fundamentals". https://supertuxkart.net/Making_Tracks:\_Gameplay_Fundamentals
+2. SuperTuxKart wiki, "Making Tracks: Advanced Gameplay Design". https://supertuxkart.net/Making_Tracks:\_Advanced_Gameplay_Design
 3. Mario Kart Wii TAS wiki, "Miniturbo". https://wiki.mkwtas.com/wiki/Miniturbo
 4. Mario Kart Wii TAS wiki, "Trick". https://wiki.mkwtas.com/wiki/Trick
 5. Mario Kart Wii TAS wiki, "Boost". https://wiki.mkwtas.com/wiki/Boost
