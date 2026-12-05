@@ -106,6 +106,8 @@ export class GhostRacer {
 	private ahead: Flag;
 	private hasSplit = false;
 
+	/** Track code of the track being raced (saved with its ghost), null for a seed's. */
+	code: Uint8Array | null = null;
 	private seed = -1;
 	private length = 0;
 	private best: GhostLap | null = null;
@@ -239,6 +241,7 @@ export class GhostRacer {
 		if (standard && (!this.best || lap.ticks < this.best.ticks)) {
 			this.best = lap;
 			this.improved = true;
+			lap.code = this.code;
 			saveGhost(this.seed, lap);
 		}
 	}

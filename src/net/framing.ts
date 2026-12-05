@@ -46,4 +46,6 @@ export interface TransportHello {
 	karts?: number;
 	/** Items on for a new room (default true). */
 	items?: boolean;
+	/** Track code (base64url) for a new room, raced instead of the seed if valid. */
+	track?: string;
 }

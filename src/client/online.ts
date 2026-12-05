@@ -152,6 +152,8 @@ export interface JoinOptions {
 	name: string;
 	/** Items on, used only if the room is new. */
 	items: boolean;
+	/** Track code to race instead of the seed, used only if the room is new. */
+	code?: Uint8Array | null;
 	/** Cosmetic looks, shown to everyone in the room. */
 	looks?: Looks;
 }

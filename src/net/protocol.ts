@@ -17,6 +17,7 @@ import {
 	type ReplayChunk,
 	ruleFlags,
 	rulesFromBytes,
+	SPEC_MAX_BYTES,
 	TICK_RATE,
 } from "../sim/index.ts";
 import { decodeLooks, encodeLooks, LOOKS_BYTES, type Looks } from "./looks.ts";
@@ -31,8 +32,10 @@ import { decodeLooks, encodeLooks, LOOKS_BYTES, type Looks } from "./looks.ts";
  *     RaceInfo and Restart; world encoding v7.
  * v9: both of the above together (world encoding v8).
  * v10: Looks gain finish, accentFinish, pattern and paint2 (LOOKS_BYTES 11 -> 15).
+ * v11: track codes: settings, race info, Restart and replay chunks carry an
+ *     optional code (a hand-made track; the seed is then derived from it).
  */
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
 
 /** Server sends a snapshot every this many ticks (60 Hz / 2 = 30 Hz). */
 export const SNAPSHOT_INTERVAL = 2;
@@ -122,10 +125,16 @@ export interface RoomSettings {
 	/** Bots to add to the grid (MAX_BOTS = fill every empty seat). */
 	bots: number;
 	/**
+	/**
 	 * Optional mechanics (v8; absent = defaults). cleanSettings always fills
 	 * it in; ranked rooms always race the defaults.
 	 */
 	rules?: RaceRules;
+	/**
+	 * v11: a track code (trackcode.ts) to race instead of the seed's track;
+	 * the room checks it and sets `seed` to customSeed(code). Private rooms only.
+	 */
+	code?: Uint8Array | null;
 }
 
 export const MAX_BOTS = MAX_KARTS - 1;
@@ -143,8 +152,24 @@ export function cleanSettings(s: RoomSettings, kind: RoomKind): RoomSettings {
 		items: s.items,
 		bots: roomRules(kind).bots ? clampInt(s.bots, 0, MAX_BOTS, 0) : 0,
 		rules: kind === "ranked" ? cleanRules(DEFAULT_RULES) : cleanRules(s.rules),
+		// Ranked and casual rooms race seeds only.
+		code:
+			kind === "private" && s.code && s.code.length <= SPEC_MAX_BYTES
+				? s.code
+				: null,
 	};
 }
+
+/** Same bytes (null and empty count as the same). */
+export function sameCode(
+	a: Uint8Array | null | undefined,
+	b: Uint8Array | null | undefined,
+): boolean {
+	const x = a ?? EMPTY;
+	const y = b ?? EMPTY;
+	return x.length === y.length && x.every((v, i) => v === y[i]);
+}
+const EMPTY = new Uint8Array(0);
 
 /** floor(v) clamped to [min, max]; `fallback` if v isn't a finite number. */
 function clampInt(v: number, min: number, max: number, fallback: number) {
@@ -208,6 +233,8 @@ export interface RaceInfo {
 	 * race, null for a bot seat (clients derive bot looks from the seed).
 	 */
 	looks: (Looks | null)[];
+	/** v8: the race's track code (null: the seed's generated track). */
+	code?: Uint8Array | null;
 }
 
 export type ClientMsg =
@@ -240,6 +267,8 @@ export type ClientMsg =
 			items?: boolean | null;
 			/** Race rules from this race on (null = keep; v8). */
 			rules?: RaceRules | null;
+			/** v11: race this track code instead (the seed is derived from it). */
+			code?: Uint8Array | null;
 	  }
 	| { type: typeof Msg.Pause; paused: boolean }
 	| {
@@ -515,6 +544,7 @@ function writeRace(w: Writer, r: RaceInfo): void {
 	w.u8(r.laps);
 	writeLooksList(w, r.looks.slice(0, r.kartCount));
 	writeRules(w, r.rules);
+	writeCode(w, r.code);
 }
 
 /** v8: u8 speed class, u8 time of day, u8 toggle flags. */
@@ -528,6 +558,18 @@ function readRules(r: Reader): RaceRules {
 	const speedClass = r.u8();
 	const time = r.u8();
 	return rulesFromBytes(speedClass, time, r.u8());
+}
+
+/** v11: u8 length (0 = none), then the code's bytes. */
+function writeCode(w: Writer, code: Uint8Array | null | undefined): void {
+	const c = code && code.length <= SPEC_MAX_BYTES ? code : null;
+	w.u8(c?.length ?? 0);
+	if (c) w.bytes(c);
+}
+
+function readCode(r: Reader): Uint8Array | null {
+	const n = r.u8();
+	return n > 0 ? r.take(n).slice() : null;
 }
 
 /** v6: a looks list: u8 count, then per entry 0 (none) or 1 + LOOKS_BYTES. */
@@ -564,6 +606,7 @@ function readRace(r: Reader): RaceInfo {
 	const laps = r.more() ? r.u8() : LAPS;
 	const looks = readLooksList(r, kartCount);
 	const rules = readRules(r);
+	const code = r.more() ? readCode(r) : null;
 	return {
 		raceId,
 		seed,
@@ -576,6 +619,7 @@ function readRace(r: Reader): RaceInfo {
 		laps,
 		looks,
 		rules,
+		code,
 	};
 }
 
@@ -585,6 +629,7 @@ function writeSettings(w: Writer, s: RoomSettings): void {
 		.u8(s.items ? 1 : 0)
 		.u8(s.bots);
 	writeRules(w, s.rules ?? DEFAULT_RULES);
+	writeCode(w, s.code);
 }
 
 function readSettings(r: Reader): RoomSettings {
@@ -592,7 +637,9 @@ function readSettings(r: Reader): RoomSettings {
 	const laps = r.u8();
 	const items = r.u8() !== 0;
 	const bots = r.u8();
-	return { seed, laps, items, bots, rules: readRules(r) };
+	const rules = readRules(r);
+	const code = r.more() ? readCode(r) : null;
+	return { seed, laps, items, bots, rules, code };
 }
 
 function writeLobby(w: Writer, l: LobbyState): void {
@@ -654,6 +701,7 @@ function writeReplay(w: Writer, c: ReplayChunk | null): void {
 	w.u8(c.complete ? 2 : 1)
 		.u32(c.seed)
 		.u8(c.kartCount);
+	writeCode(w, c.code);
 	w.u32(c.from).u32(c.to).u32(c.end);
 	const n = (c.to - c.from) * c.kartCount;
 	w.bytes(new Uint8Array(c.steer.buffer, c.steer.byteOffset, n));
@@ -667,6 +715,7 @@ function readReplay(r: Reader): ReplayChunk | null {
 	if (status === 0) return null;
 	const seed = r.u32();
 	const kartCount = r.u8();
+	const code = readCode(r);
 	const from = r.u32();
 	const to = r.u32();
 	const end = r.u32();
@@ -680,6 +729,7 @@ function readReplay(r: Reader): ReplayChunk | null {
 	}
 	return {
 		seed,
+		code,
 		kartCount,
 		from,
 		to,
@@ -721,6 +771,7 @@ export function encodeClient(m: ClientMsg): Uint8Array {
 				.u8(m.items == null ? 0 : m.items ? 2 : 1);
 			w.u8(m.rules ? 1 : 0);
 			if (m.rules) writeRules(w, m.rules);
+			writeCode(w, m.code);
 			break;
 		case Msg.Pause:
 			w.u8(m.paused ? 1 : 0);
@@ -771,11 +822,13 @@ export function decodeClient(data: Uint8Array): ClientMsg | null {
 				const seed = r.u32();
 				const items = r.more() ? r.u8() : 0;
 				const rules = r.more() && r.u8() ? readRules(r) : null;
+				const code = r.more() ? readCode(r) : null;
 				return {
 					type,
 					seed: has ? seed : null,
 					items: items === 0 ? null : items === 2,
 					rules,
+					code,
 				};
 			}
 			case Msg.Pause:

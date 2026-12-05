@@ -309,6 +309,9 @@ export class RoomMenus {
 		if (this.pauseTitle) this.pauseTitle.hidden = on;
 		setLabel(this.pause.quit, on ? "Leave room" : "Quit to title");
 		setLabel(this.results.title, on ? "Leave room" : "Title");
+		// The editor is solo only (the room owns the track).
+		this.pause.remix.hidden = on;
+		this.results.remix.hidden = on;
 		if (!on) {
 			setLabel(this.pause.restart, "Restart race");
 			this.pause.restart.hidden = false;

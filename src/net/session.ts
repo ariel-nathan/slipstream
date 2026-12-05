@@ -17,7 +17,12 @@ import type {
 	Track,
 	World,
 } from "../sim/index.ts";
-import { MAX_KARTS } from "../sim/index.ts";
+import {
+	botLapTicks,
+	MAX_KARTS,
+	TICK_RATE,
+	toBase64Url,
+} from "../sim/index.ts";
 import { NetClient, type RosterEntry } from "./client.ts";
 import {
 	createPipe,
@@ -36,6 +41,8 @@ export type { RosterEntry } from "./client.ts";
 
 export interface SessionOptions {
 	seed: number;
+	/** A track code to race instead of the seed's track (online: new rooms only). */
+	code?: Uint8Array | null;
 	/** Total karts including the local player (bots fill the rest). */
 	karts?: number;
 	/** Display name for the local player. */
@@ -77,10 +84,18 @@ export interface Session {
 	 * Ask the server for a new race (same or new seed). Asynchronous: the new
 	 * race (raceId + 1, maybe a new `track`) shows up a few ms later. Online
 	 * rooms only honour it when nobody else is racing (spectators don't count).
-	 * `items` turns items on or off from that race on (omit to keep), and
-	 * `rules` sets the race rules (solo rooms; online the lobby host does).
+	 * `items` turns items on or off from that race on (omit to keep),
+	 * `rules` sets the race rules (solo rooms; online the lobby host does),
+	 * and `code` races a hand-made track instead of the seed's (trackcode.ts).
 	 */
-	restart(seed?: number, items?: boolean, rules?: RaceRules): void;
+	restart(
+		seed?: number,
+		items?: boolean,
+		rules?: RaceRules,
+		code?: Uint8Array | null,
+	): void;
+	/** The current race's track code (null: the seed's generated track). */
+	readonly code?: Uint8Array | null;
 	close(): void;
 
 	// ---- optional additions (net agent); always present on NetSession ----
@@ -153,6 +168,9 @@ function wrap(client: NetClient, dispose: () => void): NetSession {
 		get localKart() {
 			return client.localKart;
 		},
+		get code() {
+			return client.code;
+		},
 		get spectating() {
 			return client.spectating;
 		},
@@ -188,7 +206,8 @@ function wrap(client: NetClient, dispose: () => void): NetSession {
 		startNow: () => client.startNow(),
 		setInput: (input) => client.setInput(input),
 		update: (now) => client.update(now),
-		restart: (seed, items, rules) => client.restart(seed, items, rules),
+		restart: (seed, items, rules, code) =>
+			client.restart(seed, items, rules, code),
 		setPaused: (paused) => client.setPaused(paused),
 		fetchReplay: (raceId, from) => client.fetchReplay(raceId, from),
 		close() {
@@ -222,13 +241,14 @@ async function startWorker(
 	items: boolean,
 	looks: Looks | undefined,
 	rules: RaceRules | undefined,
+	code: Uint8Array | null,
 ): Promise<NetSession> {
 	const worker = new Worker(workerUrl(), { type: "module", name: "room" });
 	const channel = new MessageChannel();
 	const conn = portConnection(channel.port1);
 	const client = new NetClient(conn, { name, looks });
 	worker.postMessage(
-		{ type: "init", seed, karts, items, rules, port: channel.port2 },
+		{ type: "init", seed, karts, items, rules, code, port: channel.port2 },
 		[channel.port2],
 	);
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -267,10 +287,12 @@ async function startInline(
 	items: boolean,
 	looks: Looks | undefined,
 	rules: RaceRules | undefined,
+	code: Uint8Array | null,
 ): Promise<NetSession> {
 	const { Room } = await import("../server/room.ts");
 	const room = new Room({
 		seed,
+		code,
 		karts,
 		items,
 		rules,
@@ -289,6 +311,36 @@ async function startInline(
 	});
 }
 
+/**
+ * Seconds a quick bot needs for a flying lap of a track code (the editor's
+ * estimate), -1 if it can't get round. Runs in the solo worker, else here.
+ */
+export async function estimateLap(code: Uint8Array): Promise<number> {
+	if (typeof Worker !== "undefined") {
+		const worker = new Worker(workerUrl(), { type: "module", name: "lap" });
+		try {
+			const ticks = await new Promise<number>((resolve, reject) => {
+				worker.addEventListener("message", (e) =>
+					resolve(Number((e.data as { ticks?: number }).ticks ?? -1)),
+				);
+				worker.addEventListener("error", (e) => {
+					e.preventDefault();
+					reject(new Error("lap worker failed"));
+				});
+				setTimeout(() => reject(new Error("lap worker timed out")), 20000);
+				worker.postMessage({ type: "laptime", code });
+			});
+			return ticks < 0 ? -1 : ticks / TICK_RATE;
+		} catch (e) {
+			console.warn("slipstream: lap estimate in a worker failed", e);
+		} finally {
+			worker.terminate();
+		}
+	}
+	const ticks = botLapTicks(code);
+	return ticks < 0 ? -1 : ticks / TICK_RATE;
+}
+
 /** Solo race against bots; the authoritative Room runs in a Web Worker. */
 export async function createLocalSession(
 	opts: SessionOptions,
@@ -304,6 +356,7 @@ export async function createLocalSession(
 				items,
 				opts.looks,
 				opts.rules,
+				opts.code ?? null,
 			);
 		} catch (e) {
 			console.warn("slipstream: solo worker unavailable, running inline", e);
@@ -316,6 +369,7 @@ export async function createLocalSession(
 		items,
 		opts.looks,
 		opts.rules,
+		opts.code ?? null,
 	);
 }
 
@@ -339,6 +393,7 @@ export async function createOnlineSession(
 		seed: opts.seed >>> 0,
 		karts: opts.karts,
 		items: opts.items ?? true,
+		track: opts.code ? toBase64Url(opts.code) : undefined,
 	};
 	if (base.protocol === "http:" || base.protocol === "https:") {
 		if (webTransportSupported()) {
@@ -374,6 +429,7 @@ export async function createOnlineSession(
 	base.searchParams.set("seed", String(hello.seed));
 	if (opts.karts) base.searchParams.set("karts", String(opts.karts));
 	if (!hello.items) base.searchParams.set("items", "0");
+	if (hello.track) base.searchParams.set("track", hello.track);
 	return connectSession(webSocketConnection(base.href), opts.name, opts.looks);
 }
 

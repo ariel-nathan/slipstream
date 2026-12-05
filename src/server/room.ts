@@ -71,16 +71,18 @@ import {
 	type RoomSettings,
 	roomRules,
 	SNAPSHOT_INTERVAL,
+	sameCode,
 } from "../net/protocol.ts";
 import type { Connection } from "../net/transport.ts";
 import {
 	botInput,
 	cleanRules,
 	createWorld,
+	customSeed,
 	encodeWorld,
-	generateTrack,
 	type Input,
 	LAPS,
+	loadTrack,
 	MAX_KARTS,
 	NEUTRAL_INPUT,
 	type RaceRules,
@@ -89,6 +91,7 @@ import {
 	stepWorld,
 	TICK_RATE,
 	type Track,
+	validCode,
 	type World,
 } from "../sim/index.ts";
 
@@ -132,6 +135,11 @@ export const MAX_PLAYERS = MAX_KARTS;
 
 export interface RoomOptions {
 	seed: number;
+	/**
+	 * A track code (private rooms) raced instead of the seed's track. An
+	 * invalid code is refused: the room races the seed.
+	 */
+	code?: Uint8Array | null;
 	/** Karts per race including bots (default MAX_KARTS). Lobby rooms: the initial bot count is karts - 1. */
 	karts?: number;
 	/**
@@ -231,6 +239,8 @@ interface Player {
 
 export class Room {
 	private track: Track;
+	/** The track code `track` was built from (null: the seed's track). */
+	private trackCode: Uint8Array | null = null;
 	private world: World;
 	private raceId = 0;
 	private kartCount: number;
@@ -299,18 +309,22 @@ export class Room {
 		this.kartCount = Number.isFinite(karts)
 			? Math.max(1, Math.min(karts, MAX_KARTS))
 			: MAX_KARTS;
-		this.settings = cleanSettings(
-			{
-				seed: opts.seed,
-				laps: opts.laps ?? LAPS,
-				items: opts.items ?? true,
-				bots: this.kartCount - 1,
-				rules: cleanRules(opts.rules),
-			},
-			this.kind,
+		this.settings = withCode(
+			cleanSettings(
+				{
+					seed: opts.seed,
+					laps: opts.laps ?? LAPS,
+					items: opts.items ?? true,
+					bots: this.kartCount - 1,
+					rules: cleanRules(opts.rules),
+					code: opts.code ?? null,
+				},
+				this.kind,
+			),
 		);
 		this.phase = this.lobbyOn ? "lobby" : "race";
-		this.track = generateTrack(this.settings.seed);
+		this.trackCode = this.settings.code ?? null;
+		this.track = loadTrack(this.settings.seed, this.trackCode);
 		this.world = this.freshWorld();
 		this.raceId = -1;
 		this.newRace(); // raceId 0
@@ -414,7 +428,12 @@ export class Room {
 						if (this.phase === "race" && (!othersRacing || this.isHost(me)))
 							this.endRace();
 					} else if (this.opts.restart === "anyone" || !othersRacing) {
-						if (m.seed !== null) this.settings.seed = m.seed >>> 0;
+						if (m.code) {
+							// A track code nobody could race is refused outright.
+							if (!checkCode(m.code)) break;
+							this.settings.code = m.code;
+							this.settings.seed = customSeed(m.code);
+						} else if (m.seed !== null) this.setSeed(m.seed);
 						if (m.items != null) this.settings.items = m.items;
 						if (m.rules)
 							this.settings = cleanSettings(
@@ -506,7 +525,7 @@ export class Room {
 
 	/** Start a new race now (optionally on a new seed). */
 	restart(seed?: number): void {
-		if (seed !== undefined) this.settings.seed = seed >>> 0;
+		if (seed !== undefined) this.setSeed(seed);
 		if (this.lobbyOn) this.startRace();
 		else this.newRace();
 	}
@@ -521,6 +540,13 @@ export class Room {
 	}
 
 	// ------------------------------------------------------------ internals
+
+	/** Race `seed` from now on (its track code goes unless it is the same track). */
+	private setSeed(seed: number): void {
+		if (seed >>> 0 === this.settings.seed) return;
+		this.settings.seed = seed >>> 0;
+		this.settings.code = null;
+	}
 
 	private addPlayer(
 		conn: Connection,
@@ -660,7 +686,10 @@ export class Room {
 
 	private onSettings(p: Player, next: RoomSettings): void {
 		if (!this.lobbyOn || this.phase !== "lobby" || !this.isHost(p)) return;
-		const s = cleanSettings(next, this.kind);
+		const clean = cleanSettings(next, this.kind);
+		const s = withCode(clean);
+		// A track code that doesn't decode or isn't drivable is refused.
+		if (clean.code && !s.code) return;
 		if (sameSettings(s, this.nextSettings ?? this.settings)) return;
 		// Applied (new preview, maybe a new track) by lobbyStep, rate-limited.
 		this.nextSettings = sameSettings(s, this.settings) ? null : s;
@@ -963,6 +992,7 @@ export class Room {
 			spectators: this.players.filter((o) => o.kart < 0).map((o) => o.name),
 			laps: this.world.laps,
 			looks: [...this.looks],
+			code: this.trackCode,
 			rules: { ...this.world.rules },
 		};
 	}
@@ -1020,7 +1050,10 @@ export class Room {
 	 */
 	private newRace(readyOnly = false): void {
 		const s = this.settings;
-		if (s.seed !== this.track.seed) this.track = generateTrack(s.seed);
+		if (s.seed !== this.track.seed) {
+			this.trackCode = s.code ?? null;
+			this.track = loadTrack(s.seed, this.trackCode);
+		}
 		// Keep the race that just ran for replays (previews aren't recorded).
 		if (this.replay) {
 			this.replay.complete = true;
@@ -1037,7 +1070,9 @@ export class Room {
 		this.paused = false;
 		this.world = this.freshWorld();
 		const live = this.phase === "race";
-		this.replay = live ? Replay.start(this.world, s.seed) : null;
+		this.replay = live
+			? Replay.start(this.world, this.track.seed, this.trackCode)
+			: null;
 		this.seats = new Array(this.kartCount).fill(null);
 		this.starters = new Array(this.kartCount).fill(null);
 		this.leftEarly = new Array(this.kartCount).fill(false);
@@ -1073,6 +1108,30 @@ function sameSettings(a: RoomSettings, b: RoomSettings): boolean {
 		a.laps === b.laps &&
 		a.items === b.items &&
 		a.bots === b.bots &&
-		sameRules(cleanRules(a.rules), cleanRules(b.rules))
+		sameRules(cleanRules(a.rules), cleanRules(b.rules)) &&
+		sameCode(a.code, b.code)
 	);
+}
+
+/** Recent track code checks (a check builds the track: a few ms). */
+const codeChecks = new Map<string, boolean>();
+
+/** The code decodes and its track passes every check (trackspec.ts). */
+function checkCode(code: Uint8Array): boolean {
+	const key = code.join(",");
+	let ok = codeChecks.get(key);
+	if (ok === undefined) {
+		ok = validCode(code);
+		if (codeChecks.size >= 32) codeChecks.clear();
+		codeChecks.set(key, ok);
+	}
+	return ok;
+}
+
+/** Settings with a valid code race it (seed derived from it); an invalid code is dropped. */
+function withCode(s: RoomSettings): RoomSettings {
+	if (!s.code) return { ...s, code: null };
+	return checkCode(s.code)
+		? { ...s, seed: customSeed(s.code) }
+		: { ...s, code: null };
 }

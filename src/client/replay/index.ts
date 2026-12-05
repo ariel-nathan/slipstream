@@ -5,10 +5,10 @@
  */
 import {
 	emptyKartView,
-	generateTrack,
 	interpolateKart,
 	type KartState,
 	type KartView,
+	loadTrack,
 	Replay,
 	type ReplayChunk,
 	ReplayPlayer,
@@ -196,10 +196,10 @@ export class ReplayViewer {
 				continue;
 			}
 			fails = 0;
-			this.replay ??= new Replay(c.seed, c.kartCount);
+			this.replay ??= new Replay(c.seed, c.kartCount, c.code ?? null);
 			this.replay.append(c);
 			if (!this.player && this.replay.keyframe(0)) {
-				if (this.track.seed !== c.seed) this.track = generateTrack(c.seed);
+				if (this.track.seed !== c.seed) this.track = loadTrack(c.seed, c.code);
 				const track = this.track;
 				this.player = new ReplayPlayer(this.replay, track);
 				this.director = new Director(track, (x, z) =>
