@@ -5,9 +5,14 @@
  *
  * The room is driven by a self-scheduling timer that wakes up when the next
  * tick is due, so the worker idles between ticks.
+ *
+ * The same bundle also answers { type: "medals", seed } (Daily Time Attack
+ * staff times: a few headless bot runs) with { type: "medals", seed, medals,
+ * version }, so that work stays off the page's thread.
  */
 import { portConnection } from "../net/connections.ts";
-import type { RaceRules } from "../sim/index.ts";
+import { medalTimes, simVersion } from "../net/time-attack.ts";
+import { generateTrack, type RaceRules } from "../sim/index.ts";
 import { Room } from "./room.ts";
 
 export interface WorkerInit {
@@ -21,6 +26,11 @@ export interface WorkerInit {
 	port: MessagePort;
 }
 
+export interface MedalsRequest {
+	type: "medals";
+	seed: number;
+}
+
 let room: Room | null = null;
 
 function loop(): void {
@@ -30,7 +40,20 @@ function loop(): void {
 }
 
 globalThis.addEventListener("message", (e: Event) => {
-	const msg = (e as MessageEvent).data as WorkerInit | undefined;
+	const msg = (e as MessageEvent).data as
+		| WorkerInit
+		| MedalsRequest
+		| undefined;
+	if (msg?.type === "medals") {
+		const seed = msg.seed >>> 0;
+		postMessage({
+			type: "medals",
+			seed,
+			medals: medalTimes(generateTrack(seed)),
+			version: simVersion(),
+		});
+		return;
+	}
 	if (msg?.type !== "init" || room) return;
 	room = new Room({
 		seed: msg.seed,

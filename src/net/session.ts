@@ -207,7 +207,7 @@ declare const __SLIPSTREAM_WORKER__: string | undefined;
  * serves the worker at /worker.js; there import.meta.url is the source file's
  * file:// path (or a /_bun/ URL), so resolve against the page origin instead.
  */
-function workerUrl(): URL {
+export function workerUrl(): URL {
 	if (typeof __SLIPSTREAM_WORKER__ === "string")
 		return new URL(`./${__SLIPSTREAM_WORKER__}`, import.meta.url);
 	return new URL("/worker.js", location.href);

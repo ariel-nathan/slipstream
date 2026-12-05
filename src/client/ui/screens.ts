@@ -79,6 +79,12 @@ export class TitleScreen extends Screen {
 		{ class: "chip-btn", type: "button" },
 		"Today's track",
 	);
+	/** Daily Time Attack on today's track (src/client/timeattack/). */
+	readonly timeAttack = h(
+		"button",
+		{ class: "chip-btn chip-ta", type: "button" },
+		"Daily time attack",
+	);
 	private trackName = h("div", "track-name", "…");
 	private seed = h("span", "track-seed", "");
 	private hint = h("div", "hint");
@@ -100,7 +106,7 @@ export class TitleScreen extends Screen {
 					"track-card glass",
 					h("div", "track-label", h("span", "", "Track"), this.seed),
 					this.trackName,
-					h("div", "track-actions", this.share, this.daily),
+					h("div", "track-actions", this.share, this.daily, this.timeAttack),
 				),
 				h(
 					"div",
