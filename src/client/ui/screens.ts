@@ -1,4 +1,6 @@
 /** Title, pause, settings, results and error screens. */
+import type { Action } from "../input/bindings.ts";
+import { actionGlyph, keyGlyph, menuGlyph } from "../input/glyphs.ts";
 import type { Device } from "../input/index.ts";
 import { formatGap, formatTime, h, ordinal } from "./dom.ts";
 import { kartColor } from "./minimap.ts";
@@ -47,8 +49,6 @@ function button(
 		h("span", "btn-label", label),
 	);
 }
-
-const kbd = (k: string) => h("kbd", "", k);
 
 export class TitleScreen extends Screen {
 	readonly race = button("Race", "btn btn-primary", true);
@@ -141,33 +141,45 @@ export class TitleScreen extends Screen {
 				sep(),
 				"Hold Drift, release to boost",
 			);
-		else if (d === "gamepad")
+		else {
+			const g = (a: Action) => actionGlyph(a, d);
+			const item = (label: string, ...glyphs: HTMLElement[]) =>
+				h("span", "", ...glyphs, ` ${label}`);
+			const items =
+				d === "gamepad"
+					? [
+							item("race", menuGlyph("confirm", d)),
+							item("go", g("accel")),
+							item("brake", g("brake")),
+							item("drift", g("drift")),
+							item("reset", g("reset")),
+						]
+					: [
+							item("race", menuGlyph("confirm", d)),
+							item("steer", keyGlyph("ArrowLeft"), keyGlyph("ArrowRight")),
+							item("go / brake", g("accel"), g("brake")),
+							item("drift", g("drift")),
+							item("reset", g("reset")),
+							item("pause", menuGlyph("pause", d)),
+						];
 			this.hint.replaceChildren(
-				h("span", "", kbd("A"), " race"),
-				sep(),
-				h("span", "", kbd("RT"), " go"),
-				sep(),
-				h("span", "", kbd("LT"), " brake"),
-				sep(),
-				h("span", "", kbd("RB"), " drift"),
-				sep(),
-				h("span", "", kbd("Y"), " reset"),
+				...items.flatMap((el, i) => (i ? [sep(), el] : [el])),
 			);
-		else
-			this.hint.replaceChildren(
-				h("span", "", kbd("Enter"), " race"),
-				sep(),
-				h("span", "", kbd("←"), kbd("→"), " steer"),
-				sep(),
-				h("span", "", kbd("↑"), kbd("↓"), " go / brake"),
-				sep(),
-				h("span", "", kbd("Space"), " drift"),
-				sep(),
-				h("span", "", kbd("R"), " reset"),
-				sep(),
-				h("span", "", kbd("Esc"), " pause"),
-			);
+		}
 	}
+}
+
+/** "(A) select · (B) back" under a menu, in the active device's glyphs. */
+export function setMenuHint(el: HTMLElement, d: Device, back: string): void {
+	if (d === "touch") {
+		el.replaceChildren();
+		return;
+	}
+	el.replaceChildren(
+		h("span", "", menuGlyph("confirm", d), " select"),
+		h("i", "sep", "·"),
+		h("span", "", menuGlyph(d === "gamepad" ? "back" : "pause", d), ` ${back}`),
+	);
 }
 
 export class PauseScreen extends Screen {
@@ -175,6 +187,7 @@ export class PauseScreen extends Screen {
 	readonly restart = button("Restart race");
 	readonly settings = button("Settings");
 	readonly quit = button("Quit to title");
+	readonly hint = h("div", "menu-hint");
 	constructor() {
 		super("pause modal", "pause");
 		this.el.append(
@@ -183,6 +196,7 @@ export class PauseScreen extends Screen {
 				"panel glass",
 				h("h2", "panel-title", "Paused"),
 				h("div", "stack", this.resume, this.restart, this.settings, this.quit),
+				this.hint,
 			),
 		);
 	}
@@ -190,6 +204,9 @@ export class PauseScreen extends Screen {
 
 export class SettingsScreen extends Screen {
 	readonly done = button("Done", "btn btn-primary", true);
+	readonly hint = h("div", "menu-hint");
+	/** Rebinding rows (ui/controls.ts) mount here, in the Controls section. */
+	readonly controlsSlot = h("div", "controls-slot");
 	onChange: (s: Settings, key: keyof Settings) => void = () => {};
 
 	constructor(private s: Settings) {
@@ -224,6 +241,8 @@ export class SettingsScreen extends Screen {
 				]),
 			),
 		);
+		section("Controls");
+		rows.append(this.controlsSlot);
 		section("Sound");
 		rows.append(
 			this.row("Volume", this.slider()),
@@ -245,7 +264,7 @@ export class SettingsScreen extends Screen {
 				"panel panel-wide glass",
 				h("h2", "panel-title", "Settings"),
 				rows,
-				h("div", "panel-foot", this.done),
+				h("div", "panel-foot", this.hint, this.done),
 			),
 		);
 	}

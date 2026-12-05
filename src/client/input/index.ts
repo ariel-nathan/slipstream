@@ -4,6 +4,19 @@
  */
 import { Button, type Input } from "../../sim/index.ts";
 import type { TouchSteer } from "../ui/settings.ts";
+import {
+	type Action,
+	type Bindings,
+	bindableKey,
+	bindablePad,
+	defaultBindings,
+	GP,
+	PAUSE_KEY,
+	PAUSE_PAD,
+	type Resolved,
+	resolve,
+} from "./bindings.ts";
+import { padFamily, setPadFamily } from "./glyphs.ts";
 import { TouchControls } from "./touch.ts";
 
 export type Device = "keyboard" | "gamepad" | "touch";
@@ -20,17 +33,25 @@ export type MenuAction =
 const KB_RAMP = 1 / 0.16;
 const KB_RETURN = 1 / 0.1;
 const KB_REVERSE = 1 / 0.07;
-const PAD_DEADZONE = 0.14;
-const PAD_CURVE = 1.6;
-const PAD_SMOOTH = 0.035;
+/**
+ * Stick steering: an axial deadzone (only x steers), an outer deadzone so
+ * worn or generic sticks still reach full lock (exactly +-127), and a curve
+ * that blends linear and quadratic: precise near centre without a dead spot,
+ * and still a smooth, continuous range for shaping the drift arc.
+ */
+const PAD_DEADZONE = 0.12;
+const PAD_OUTER = 0.94;
+const PAD_LINEAR = 0.45;
+const PAD_SMOOTH = 0.03;
+/** Analog triggers (LT / RT) count as held above ON and release below OFF. */
 const TRIGGER_ON = 0.15;
+const TRIGGER_OFF = 0.08;
 const RESET_HOLD_MS = 120;
+/** A rebind waiting for input gives up after this long. */
+const CAPTURE_MS = 8000;
 
 const STEER_LEFT = ["ArrowLeft", "KeyA"];
 const STEER_RIGHT = ["ArrowRight", "KeyD"];
-const ACCEL = ["ArrowUp", "KeyW"];
-const BRAKE = ["ArrowDown", "KeyS"];
-const DRIFT = ["Space", "ShiftLeft", "ShiftRight"];
 
 const KEY_ACTIONS: Record<string, MenuAction> = {
 	ArrowUp: "up",
@@ -44,28 +65,24 @@ const KEY_ACTIONS: Record<string, MenuAction> = {
 	Enter: "confirm",
 	NumpadEnter: "confirm",
 	Space: "confirm",
-	Escape: "pause",
+	[PAUSE_KEY]: "pause",
 	Backspace: "back",
-	KeyP: "pause",
 };
 
-/** Standard gamepad button indices. */
-const GP = {
-	A: 0,
-	B: 1,
-	X: 2,
-	Y: 3,
-	LB: 4,
-	RB: 5,
-	LT: 6,
-	RT: 7,
-	Back: 8,
-	Start: 9,
-	Up: 12,
-	Down: 13,
-	Left: 14,
-	Right: 15,
-} as const;
+/** Stick x (-1..1) to steer (-1..1): see PAD_DEADZONE. */
+export function stickCurve(x: number): number {
+	const m = Math.min(
+		1,
+		Math.max(0, (Math.abs(x) - PAD_DEADZONE) / (PAD_OUTER - PAD_DEADZONE)),
+	);
+	return Math.sign(x) * (PAD_LINEAR * m + (1 - PAD_LINEAR) * m * m);
+}
+
+interface Capture {
+	kind: "key" | "pad";
+	done: (value: string | number | null) => void;
+	until: number;
+}
 
 function approach(v: number, target: number, rate: number, dt: number) {
 	const d = target - v;
@@ -101,6 +118,11 @@ export class Controls {
 	private prevPad: boolean[] = [];
 	private navRepeat = { dir: "", next: 0 };
 	private padIndex = -1;
+	private padId = "";
+	private bound: Resolved = resolve(defaultBindings());
+	private capturing: Capture | null = null;
+	/** The keyup of a key consumed by a rebind (Space would click the button). */
+	private swallowUp = "";
 	private readonly out: Input = { steer: 0, buttons: 0 };
 
 	constructor(uiRoot: HTMLElement) {
@@ -108,6 +130,10 @@ export class Controls {
 		this.touch.onPause = () => this.onAction("pause", "touch");
 
 		window.addEventListener("keydown", (e) => {
+			if (this.capturing) {
+				this.captureKey(e);
+				return;
+			}
 			if (isTextField(e.target)) {
 				if (e.code === "Escape" || e.code === "Enter") {
 					(e.target as HTMLInputElement).blur();
@@ -118,9 +144,12 @@ export class Controls {
 			if (e.metaKey || e.ctrlKey || e.altKey) return;
 			this.setDevice("keyboard");
 			this.keys.add(e.code);
-			if (e.code === "KeyR" && !e.repeat)
+			if (this.bound.key.reset.includes(e.code) && !e.repeat)
 				this.resetUntil = performance.now() + RESET_HOLD_MS;
-			const a = KEY_ACTIONS[e.code];
+			// A bound Pause key pauses while driving; in menus the menu keys win.
+			const menu = KEY_ACTIONS[e.code];
+			const pauseKey = this.bound.key.pause.includes(e.code);
+			const a = pauseKey && (this.driving || !menu) ? "pause" : menu;
 			if (a) {
 				// Never let arrows/space scroll or double-activate buttons.
 				if (e.code !== "Enter" && e.code !== "Space") e.preventDefault();
@@ -135,7 +164,13 @@ export class Controls {
 			}
 			if (e.code === "Tab") this.setDevice("keyboard");
 		});
-		window.addEventListener("keyup", (e) => this.keys.delete(e.code));
+		window.addEventListener("keyup", (e) => {
+			this.keys.delete(e.code);
+			if (e.code === this.swallowUp) {
+				this.swallowUp = "";
+				e.preventDefault();
+			}
+		});
 		window.addEventListener("blur", () => {
 			this.keys.clear();
 			this.touch.clear();
@@ -159,6 +194,44 @@ export class Controls {
 
 	setTouchMode(mode: TouchSteer) {
 		this.touch.setMode(mode);
+	}
+
+	/** Use these bindings (call again after changing them in place). */
+	setBindings(b: Bindings) {
+		this.bound = resolve(b);
+	}
+
+	/**
+	 * Wait for the next key (kind "key") or gamepad button ("pad") to bind.
+	 * `done` gets it, or null if cancelled (Esc, Start, timeout, or a newer
+	 * capture). Menu actions are suspended meanwhile.
+	 */
+	capture(kind: "key" | "pad", done: (value: string | number | null) => void) {
+		this.cancelCapture();
+		this.capturing = { kind, done, until: performance.now() + CAPTURE_MS };
+	}
+
+	cancelCapture() {
+		this.endCapture(null);
+	}
+
+	private endCapture(value: string | number | null) {
+		const c = this.capturing;
+		if (!c) return;
+		this.capturing = null;
+		c.done(value);
+	}
+
+	private captureKey(e: KeyboardEvent) {
+		e.preventDefault();
+		e.stopPropagation();
+		if (e.repeat) return;
+		if (e.code === PAUSE_KEY) this.endCapture(null);
+		else if (this.capturing?.kind === "key" && bindableKey(e.code)) {
+			this.setDevice("keyboard");
+			this.swallowUp = e.code;
+			this.endCapture(e.code);
+		}
 	}
 
 	/** Show on-screen controls (only while driving on a touch device). */
@@ -188,7 +261,8 @@ export class Controls {
 		return false;
 	}
 
-	private gamepad(): Gamepad | null {
+	/** The gamepad in use (last connected, else the first one present). */
+	pad(): Gamepad | null {
 		const pads = navigator.getGamepads?.() ?? [];
 		const preferred = this.padIndex >= 0 ? pads[this.padIndex] : null;
 		if (preferred?.connected) return preferred;
@@ -196,13 +270,28 @@ export class Controls {
 		return null;
 	}
 
+	/**
+	 * Which buttons are held. Analog triggers use hysteresis, so a resting or
+	 * half-pulled trigger never chatters (Drift bound to a trigger included).
+	 */
+	private padHeld(pad: Gamepad): boolean[] {
+		return pad.buttons.map((bt, i) =>
+			i === GP.LT || i === GP.RT
+				? bt.value > (this.prevPad[i] ? TRIGGER_OFF : TRIGGER_ON) ||
+					(bt.pressed && bt.value === 0)
+				: bt.pressed,
+		);
+	}
+
 	/** Sample every device. Call once per frame; returns a reused object. */
 	poll(dt: number): Input {
 		const now = performance.now();
+		const bound = this.bound;
 		let buttons = 0;
 		let accelHeld = false;
 		let brakeHeld = false;
 		let steer = 0;
+		if (this.capturing && now > this.capturing.until) this.cancelCapture();
 
 		// Keyboard
 		const kl = this.down(STEER_LEFT);
@@ -210,41 +299,48 @@ export class Controls {
 		const kTarget = (kr ? 1 : 0) - (kl ? 1 : 0);
 		this.kbSteer = this.rampDigital(this.kbSteer, kTarget, dt);
 		steer += this.kbSteer;
-		if (this.down(ACCEL)) accelHeld = true;
-		if (this.down(BRAKE)) brakeHeld = true;
-		if (this.down(DRIFT)) buttons |= Button.Drift;
+		if (this.down(bound.key.accel)) accelHeld = true;
+		if (this.down(bound.key.brake)) brakeHeld = true;
+		if (this.down(bound.key.drift)) buttons |= Button.Drift;
+		if (this.down(bound.key.reset) || now < this.resetUntil)
+			buttons |= Button.Reset;
 
 		// Gamepad
-		const pad = this.gamepad();
+		const pad = this.pad();
+		let padAccel = false;
 		if (pad) {
-			const b = (i: number) => pad.buttons[i]?.pressed === true;
-			const v = (i: number) => pad.buttons[i]?.value ?? 0;
+			if (pad.id !== this.padId) {
+				this.padId = pad.id;
+				setPadFamily(padFamily(pad.id));
+			}
+			const held = this.padHeld(pad);
+			const any = (a: Action) => bound.pad[a].some((i) => held[i] === true);
 			const x = pad.axes[0] ?? 0;
 			const y = pad.axes[1] ?? 0;
-			const mag = Math.max(
-				0,
-				(Math.abs(x) - PAD_DEADZONE) / (1 - PAD_DEADZONE),
-			);
-			let target = Math.sign(x) * Math.min(1, mag) ** PAD_CURVE;
-			if (b(GP.Left)) target = -1;
-			if (b(GP.Right)) target = 1;
-			const k = 1 - Math.exp(-dt / PAD_SMOOTH);
-			this.padSteer += (target - this.padSteer) * k;
-			if (Math.abs(this.padSteer) < 0.002) this.padSteer = 0;
+			const dl = held[GP.Left] === true;
+			const dr = held[GP.Right] === true;
+			if (dl !== dr) {
+				// D-pad steers like the keyboard (same ramps).
+				this.padSteer = this.rampDigital(this.padSteer, dr ? 1 : -1, dt);
+			} else {
+				const target = stickCurve(x);
+				const k = 1 - Math.exp(-dt / PAD_SMOOTH);
+				this.padSteer += (target - this.padSteer) * k;
+				if (Math.abs(target - this.padSteer) < 0.004) this.padSteer = target;
+			}
 			steer += this.padSteer;
-			const accel = v(GP.RT) > TRIGGER_ON || b(GP.A);
-			const brake = v(GP.LT) > TRIGGER_ON || b(GP.B);
-			if (accel) accelHeld = true;
-			if (brake) brakeHeld = true;
-			if (b(GP.RB) || b(GP.X) || b(GP.LB)) buttons |= Button.Drift;
-			if (b(GP.Y)) buttons |= Button.Reset;
+			padAccel = any("accel");
+			if (padAccel) accelHeld = true;
+			if (any("brake")) brakeHeld = true;
+			if (any("drift")) buttons |= Button.Drift;
+			if (any("reset")) buttons |= Button.Reset;
 
 			const anyActive =
-				mag > 0.3 ||
+				Math.abs(x) > 0.4 ||
 				Math.abs(y) > 0.5 ||
 				pad.buttons.some((bt) => bt.pressed || bt.value > 0.3);
 			if (anyActive) this.setDevice("gamepad");
-			this.padEdges(pad, now, x, y);
+			this.padEdges(held, now, x, y);
 		}
 
 		// Touch
@@ -264,15 +360,9 @@ export class Controls {
 		if (brakeHeld) {
 			buttons |= Button.Brake;
 			// Explicit brake overrides automatic throttle.
-			const explicitAccel =
-				this.down(ACCEL) ||
-				(pad !== null &&
-					((pad.buttons[GP.RT]?.value ?? 0) > TRIGGER_ON ||
-						pad.buttons[GP.A]?.pressed === true));
-			accelHeld = explicitAccel;
+			accelHeld = this.down(bound.key.accel) || padAccel;
 		}
 		if (accelHeld) buttons |= Button.Accel;
-		if (this.keys.has("KeyR") || now < this.resetUntil) buttons |= Button.Reset;
 
 		const s = Math.max(-1, Math.min(1, steer));
 		this.out.steer = Math.round(s * 127);
@@ -287,21 +377,39 @@ export class Controls {
 		return approach(v, target, KB_RAMP, dt);
 	}
 
-	private padEdges(pad: Gamepad, now: number, x: number, y: number) {
-		const pressed = pad.buttons.map((b) => b.pressed);
-		const edge = (i: number) => pressed[i] === true && this.prevPad[i] !== true;
+	private padEdges(held: boolean[], now: number, x: number, y: number) {
+		const prev = this.prevPad;
+		this.prevPad = held;
+		const edge = (i: number) => held[i] === true && prev[i] !== true;
+		const c = this.capturing;
+		if (c) {
+			// Rebinding: the next fresh button is the answer; Start cancels.
+			this.navRepeat.dir = "";
+			for (let i = 0; i < held.length; i++) {
+				if (!edge(i)) continue;
+				if (i === PAUSE_PAD) this.endCapture(null);
+				else if (c.kind === "pad" && bindablePad(i)) this.endCapture(i);
+				else continue;
+				return;
+			}
+			return;
+		}
+		const bound = this.bound;
 		if (edge(GP.A)) this.onAction("confirm", "gamepad");
 		if (edge(GP.B)) this.onAction("back", "gamepad");
-		if (edge(GP.Start) || edge(GP.Back)) this.onAction("pause", "gamepad");
-		if (edge(GP.Y)) this.resetUntil = now + RESET_HOLD_MS;
-		this.prevPad = pressed;
+		// Start always pauses; a bound Pause button too (in menus, A / B win).
+		const pauseEdge = bound.pad.pause.some(
+			(i) => edge(i) && (this.driving || (i !== GP.A && i !== GP.B)),
+		);
+		if (edge(PAUSE_PAD) || pauseEdge) this.onAction("pause", "gamepad");
+		if (bound.pad.reset.some(edge)) this.resetUntil = now + RESET_HOLD_MS;
 
 		// Directional navigation with key-repeat from dpad or left stick.
 		let dir = "";
-		if (pressed[GP.Up] || y < -0.6) dir = "up";
-		else if (pressed[GP.Down] || y > 0.6) dir = "down";
-		else if (pressed[GP.Left] || x < -0.6) dir = "left";
-		else if (pressed[GP.Right] || x > 0.6) dir = "right";
+		if (held[GP.Up] || y < -0.6) dir = "up";
+		else if (held[GP.Down] || y > 0.6) dir = "down";
+		else if (held[GP.Left] || x < -0.6) dir = "left";
+		else if (held[GP.Right] || x > 0.6) dir = "right";
 		if (!dir) {
 			this.navRepeat.dir = "";
 			return;

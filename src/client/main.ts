@@ -18,8 +18,15 @@ import {
 	type World,
 } from "../sim/index.ts";
 import { GameAudio } from "./audio/index.ts";
+import {
+	loadKeyboardLayout,
+	onGlyphsChange,
+	setGlyphBindings,
+} from "./input/glyphs.ts";
 import { Controls, type MenuAction } from "./input/index.ts";
+import { Rumble } from "./input/rumble.ts";
 import type { ImpactKind, Renderer } from "./render/index.ts";
+import { ControlsPanel } from "./ui/controls.ts";
 import { formatTime, ordinal } from "./ui/dom.ts";
 import { Hud, type StartResult } from "./ui/hud.ts";
 import { driverNames } from "./ui/names.ts";
@@ -32,6 +39,7 @@ import {
 	ResultsScreen,
 	type Screen,
 	SettingsScreen,
+	setMenuHint,
 	TitleScreen,
 } from "./ui/screens.ts";
 import { loadSettings, type Settings, saveSettings } from "./ui/settings.ts";
@@ -72,6 +80,14 @@ root.classList.toggle("calm", settings.calm);
 const controls = new Controls(ui);
 controls.autoAccel = settings.autoAccel;
 controls.setTouchMode(settings.touchSteer);
+controls.setBindings(settings.bindings);
+setGlyphBindings(settings.bindings);
+loadKeyboardLayout();
+/** Rumble only the pad the player is actually using. */
+const rumble = new Rumble(() =>
+	controls.device === "gamepad" ? controls.pad() : null,
+);
+rumble.enabled = settings.vibration;
 const audio = new GameAudio();
 audio.setVolume(settings.volume, settings.muted);
 audio.calm = settings.calm;
@@ -90,7 +106,29 @@ const title = new TitleScreen();
 const pause = new PauseScreen();
 const settingsScreen = new SettingsScreen(settings);
 const results = new ResultsScreen();
+const controlsPanel = new ControlsPanel(settings, controls);
+settingsScreen.controlsSlot.append(controlsPanel.el);
+controlsPanel.onChange = (key) => {
+	saveSettings(settings);
+	if (key === "vibration") {
+		rumble.enabled = settings.vibration;
+		rumble.test();
+		return;
+	}
+	controls.setBindings(settings.bindings);
+	setGlyphBindings(settings.bindings);
+};
 ui.append(title.el, results.el, pause.el, settingsScreen.el);
+/** Every glyph on screen follows the device, pad family, bindings and layout. */
+function refreshGlyphs() {
+	const d = controls.device;
+	title.setDevice(d);
+	setMenuHint(pause.hint, d, "resume");
+	setMenuHint(settingsScreen.hint, d, "back");
+	controlsPanel.refresh();
+}
+onGlyphsChange(refreshGlyphs);
+refreshGlyphs();
 title.setReady(false);
 title.show();
 
@@ -209,6 +247,7 @@ const tracker = new RaceTracker({
 	finish(place) {
 		hud.banner("Finish", `${place}${ordinal(place)} place`, "finish");
 		audio.finish(place);
+		rumble.finish(place);
 		finishAt = performance.now();
 		impact("finish");
 	},
@@ -306,6 +345,7 @@ function openPause() {
 	root.classList.add("paused");
 	controls.setDriving(false);
 	audio.setEngineMix(0);
+	rumble.stop();
 	pause.show();
 }
 
@@ -329,6 +369,7 @@ function openSettings() {
 }
 
 function closeSettings() {
+	controlsPanel.cancel();
 	settingsScreen.hide();
 	if (settingsFrom === "pause") {
 		overlay = "pause";
@@ -431,7 +472,7 @@ const unlock = () => audio.unlock();
 window.addEventListener("pointerdown", unlock, { capture: true });
 window.addEventListener("keydown", unlock, { capture: true });
 
-controls.onDeviceChange = (d) => title.setDevice(d);
+controls.onDeviceChange = refreshGlyphs;
 
 controls.onAction = (a: MenuAction, device) => {
 	if (device !== "keyboard") audio.unlock();
@@ -547,10 +588,13 @@ function judgeStart(curr: World, local: number): StartResult | null {
 function launch(result: StartResult, local: number) {
 	hud.start(result);
 	audio.start(result);
-	if (result === "stall") renderer.effect?.("stall", local);
-	else if (result === "perfect") {
+	if (result === "stall") {
+		renderer.effect?.("stall", local);
+		rumble.stall();
+	} else if (result === "perfect") {
 		renderer.effect?.("perfectStart", local);
 		impact("start");
+		rumble.perfectStart();
 	}
 }
 
@@ -567,9 +611,15 @@ function detectImpacts(prev: World, curr: World, local: number) {
 		const released =
 			feelDrift !== 0 && k.drift === 0 && k.driftLock === 0 && k.boost > 0;
 		const pb = prev.tick > feelTick ? (prev.karts[local]?.bump ?? 0) : 0;
+		const bump = Math.max(k.bump, pb);
+		// Rumble ignores calm mode (it has its own setting) and the impact gaps.
+		if (released && feelLevel >= 1) rumble.boost(feelLevel);
+		else if (k.drift !== 0 && k.driftLevel > feelLevel)
+			rumble.tier(k.driftLevel);
+		if (bump >= IMPACT_BUMP) rumble.bump(bump, IMPACT_BUMP);
 		if (released && feelLevel >= 2)
 			impact(feelLevel >= 3 ? "drift3" : "drift2");
-		else if (Math.max(k.bump, pb) >= IMPACT_BUMP) impact("bump");
+		else if (bump >= IMPACT_BUMP) impact("bump");
 	}
 	feelTick = curr.tick;
 	feelDrift = k.drift;
@@ -608,6 +658,8 @@ if (new URLSearchParams(location.search).has("debug"))
 			tip: (id: TipId = "drift") => tips.force(id, controls.device),
 			tipIds: TIP_IDS,
 			tips,
+			controls,
+			rumble,
 		},
 	});
 
