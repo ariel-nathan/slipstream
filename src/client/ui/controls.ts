@@ -4,6 +4,7 @@
  * new key / button; Esc or Start cancels. Taking an input another action
  * uses swaps the two, so every action always stays bound. Vibration (pad
  * rumble) lives here too, independent of calm mode since it isn't visual.
+ * Above the bindings: keyboard steering preset and mouse steering.
  */
 import {
 	ACTION_LABEL,
@@ -19,20 +20,41 @@ import {
 import {
 	keyGlyph,
 	keyLabel,
+	mouseGlyph,
 	padGlyph,
 	padLabel,
 	stickGlyph,
 } from "../input/glyphs.ts";
 import type { Controls } from "../input/index.ts";
 import { h } from "./dom.ts";
-import type { Settings } from "./settings.ts";
+import {
+	type KeyboardSteer,
+	MOUSE_SENS_MAX,
+	MOUSE_SENS_MIN,
+	type Settings,
+} from "./settings.ts";
 
 type Kind = "key" | "pad";
+export type ControlsChange =
+	| "bindings"
+	| "vibration"
+	| "keyboardSteer"
+	| "mouseSteer"
+	| "mouseSens";
+
+/** Sensitivity slider: 0..100, log scale, 50 = 1×. */
+const sensToPos = (m: number) =>
+	Math.round(
+		(100 * Math.log(m / MOUSE_SENS_MIN)) /
+			Math.log(MOUSE_SENS_MAX / MOUSE_SENS_MIN),
+	);
+const posToSens = (p: number) =>
+	MOUSE_SENS_MIN * (MOUSE_SENS_MAX / MOUSE_SENS_MIN) ** (p / 100);
 
 export class ControlsPanel {
 	readonly el: HTMLElement;
-	/** Bindings or vibration changed (persist and apply). */
-	onChange: (key: "bindings" | "vibration") => void = () => {};
+	/** A control setting changed (persist and apply). */
+	onChange: (key: ControlsChange) => void = () => {};
 
 	private chips: { action: Action; kind: Kind; el: HTMLButtonElement }[] = [];
 	private listening: HTMLButtonElement | null = null;
@@ -53,6 +75,7 @@ export class ControlsPanel {
 		this.el = h(
 			"div",
 			"binds",
+			...this.steering(),
 			h(
 				"div",
 				{ class: "bind-head", "aria-hidden": "true" },
@@ -162,6 +185,117 @@ export class ControlsPanel {
 			" always pause",
 		);
 		this.reset.disabled = isDefault(this.b);
+	}
+
+	/** Keyboard steering preset, mouse steering and its sensitivity. */
+	private steering(): HTMLElement[] {
+		const row = (
+			label: string,
+			control: HTMLElement,
+			...note: (Node | string)[]
+		) =>
+			h(
+				"div",
+				"row",
+				h(
+					"div",
+					"row-l",
+					h("div", "row-label", label),
+					...(note.length ? [h("div", "row-note", ...note)] : []),
+				),
+				h("div", "row-c", control),
+			);
+
+		const seg = h("div", {
+			class: "seg",
+			role: "radiogroup",
+			"aria-label": "Keyboard steering",
+		});
+		const opts: [KeyboardSteer, string][] = [
+			["smooth", "Smooth"],
+			["classic", "Classic"],
+		];
+		for (const [value, label] of opts) {
+			const b = h(
+				"button",
+				{
+					type: "button",
+					role: "radio",
+					"aria-checked": String(this.s.keyboardSteer === value),
+				},
+				label,
+			);
+			b.addEventListener("click", () => {
+				if (this.s.keyboardSteer === value) return;
+				this.s.keyboardSteer = value;
+				for (const o of seg.children)
+					o.setAttribute("aria-checked", String(o === b));
+				this.onChange("keyboardSteer");
+			});
+			seg.append(b);
+		}
+
+		const sw = h(
+			"button",
+			{
+				class: "switch",
+				type: "button",
+				role: "switch",
+				"aria-label": "Mouse steering",
+				"aria-checked": String(this.s.mouseSteer),
+			},
+			h("span", "knob"),
+		);
+		const pos = sensToPos(this.s.mouseSens);
+		const out = h("span", "slider-v wide", "");
+		const input = h("input", {
+			type: "range",
+			min: 0,
+			max: 100,
+			step: 1,
+			value: pos,
+			"aria-label": "Mouse sensitivity",
+		});
+		const sync = () => {
+			input.style.setProperty("--v", `${input.value}%`);
+			const m = posToSens(Number(input.value));
+			out.textContent = `${m.toFixed(m < 1 ? 2 : 1)}×`;
+		};
+		sync();
+		input.addEventListener("input", () => {
+			this.s.mouseSens = posToSens(Number(input.value));
+			sync();
+			this.onChange("mouseSens");
+		});
+		const sensRow = row("Mouse sensitivity", h("div", "slider", input, out));
+		sensRow.hidden = !this.s.mouseSteer;
+		sw.addEventListener("click", () => {
+			this.s.mouseSteer = !this.s.mouseSteer;
+			sw.setAttribute("aria-checked", String(this.s.mouseSteer));
+			sensRow.hidden = !this.s.mouseSteer;
+			this.onChange("mouseSteer");
+		});
+
+		return [
+			row(
+				"Keyboard steering",
+				seg,
+				"Keys and d-pad. Smooth: gentle taps, less lock at speed.",
+			),
+			row(
+				"Mouse steering",
+				sw,
+				mouseGlyph("move"),
+				" steer · ",
+				mouseGlyph("left"),
+				" go · ",
+				mouseGlyph("right"),
+				" drift · ",
+				mouseGlyph("middle"),
+				" centre",
+			),
+			sensRow,
+		];
 	}
 
 	private vibration(): HTMLElement {
