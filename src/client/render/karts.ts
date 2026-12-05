@@ -478,7 +478,7 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 				const pc = paintOf(i);
 				while (s.trailAcc >= 1) {
 					s.trailAcc -= 1;
-					for (const side of [-1, 1]) {
+					for (let side = -1; side <= 1; side += 2) {
 						const p = local(_body, side * 0.55, 0.86, -1.05);
 						fx.spawnGlow({
 							x: p.x,

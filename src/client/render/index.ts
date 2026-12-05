@@ -90,10 +90,16 @@ export async function createRenderer(
 	opts: RenderOptions,
 ): Promise<Renderer> {
 	const options: RenderOptions = { ...opts };
+	const params =
+		typeof location !== "undefined"
+			? new URLSearchParams(location.search)
+			: new URLSearchParams();
 	const renderer = new THREE.WebGPURenderer({
 		canvas,
 		antialias: false,
 		powerPreference: "high-performance",
+		// ?webgl forces the WebGL2 fallback backend (for testing it).
+		forceWebGL: params.has("webgl"),
 	});
 	await renderer.init();
 	renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -192,12 +198,23 @@ export async function createRenderer(
 		sky.sunDir.copy(sunDir);
 	};
 
+	/**
+	 * The previous world is freed a couple of frames after the new one has
+	 * drawn: disposing it first would release shader programs that the new
+	 * world needs straight away, recompiling them (a hitch on every new track).
+	 */
+	let retired: { world: World; frames: number } | null = null;
+	const disposeWorld = (w: World) => {
+		w.trackMeshes.dispose();
+		w.terrain.dispose();
+		w.scenery.dispose();
+	};
 	const buildWorld = (t: Track) => {
+		if (retired) disposeWorld(retired.world);
+		retired = null;
 		if (world) {
 			scene.remove(world.group);
-			world.trackMeshes.dispose();
-			world.terrain.dispose();
-			world.scenery.dispose();
+			retired = { world, frames: 2 };
 		}
 		applyTheme(t);
 		const b0 = performance.now();
@@ -272,17 +289,34 @@ export async function createRenderer(
 		const px = height * pixelRatio;
 		uniforms.thickness.value = Math.max(1, (px / 1080) * 1.4);
 	};
+	/**
+	 * Build every pipeline up front. compileAsync only builds what the camera
+	 * can see, so frustum culling is lifted meanwhile: otherwise props that come
+	 * into view later (windmill, far tiles) or effects that first appear
+	 * mid-race would compile then and hitch.
+	 */
+	const precompile = async () => {
+		particles.primeForCompile();
+		const culled: THREE.Object3D[] = [];
+		scene.traverse((o) => {
+			if (o.frustumCulled) {
+				o.frustumCulled = false;
+				culled.push(o);
+			}
+		});
+		try {
+			await post.compile();
+		} catch (e) {
+			console.warn("[render] precompile failed", e);
+		}
+		for (const o of culled) o.frustumCulled = true;
+		particles.clear();
+	};
 	karts.update([], 0, 0, null);
-	particles.primeForCompile();
 	camera.position.set(orbitAt.x + 30, orbitAt.y + 12, orbitAt.z + 30);
 	camera.lookAt(orbitAt);
 	placeSun(orbitAt);
-	try {
-		await post.compile();
-	} catch (e) {
-		console.warn("[render] precompile failed", e);
-	}
-	particles.clear();
+	await precompile();
 
 	// Dev-only inspection hook (?rdebug): renderer.info, scene, a camera
 	// override { pos: [x,y,z], look: [x,y,z] } and `freeze` for screenshots.
@@ -389,6 +423,10 @@ export async function createRenderer(
 			uniforms.speedLines.value = options.calm ? 0 : chase.boostAmount;
 			uniforms.boil.value = options.calm ? 0 : 1;
 			post.pipeline.render();
+			if (retired && --retired.frames <= 0) {
+				disposeWorld(retired.world);
+				retired = null;
+			}
 		},
 		setTrack(t) {
 			currentTrack = t;
@@ -404,6 +442,7 @@ export async function createRenderer(
 				applyShadowQuality();
 				makeParticles();
 				buildWorld(currentTrack);
+				void precompile();
 			}
 		},
 		resize(wd, ht, pr) {
@@ -417,11 +456,8 @@ export async function createRenderer(
 			updateThickness();
 		},
 		dispose() {
-			if (world) {
-				world.trackMeshes.dispose();
-				world.terrain.dispose();
-				world.scenery.dispose();
-			}
+			if (world) disposeWorld(world);
+			if (retired) disposeWorld(retired.world);
 			post.dispose();
 			karts.dispose();
 			particles.dispose();

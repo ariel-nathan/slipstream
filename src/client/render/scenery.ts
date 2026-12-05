@@ -231,6 +231,15 @@ function combine(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
 	return out;
 }
 
+/**
+ * Instanced capacity floor. Below the uniform-buffer limit (64 KB = 1024
+ * matrices) three bakes the instance count into the shader, so every tile
+ * with a different count became its own program (and new tracks compiled
+ * fresh ones). Past it, instance matrices are vertex attributes and one
+ * program serves every count; `mesh.count` limits what is drawn.
+ */
+const INSTANCE_CAPACITY = 1025;
+
 const _m = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
 const _p = new THREE.Vector3();
@@ -429,17 +438,18 @@ export function createScenery(
 				}
 			}
 			if (mats4.length === 0) continue;
+			const cap = Math.max(mats4.length, INSTANCE_CAPACITY);
 			const g = new THREE.BufferGeometry();
 			for (const a of ["position", "normal", "uv", "variant"]) {
 				g.setAttribute(a, base.getAttribute(a));
 			}
-			g.setAttribute(
-				"kind",
-				new THREE.InstancedBufferAttribute(new Float32Array(kindVals), 1),
-			);
+			const kindArr = new Float32Array(cap);
+			kindArr.set(kindVals);
+			g.setAttribute("kind", new THREE.InstancedBufferAttribute(kindArr, 1));
 			g.boundingSphere = base.boundingSphere;
 			tileGeos.push(g);
-			const im = new THREE.InstancedMesh(g, mats.foliage, mats4.length);
+			const im = new THREE.InstancedMesh(g, mats.foliage, cap);
+			im.count = mats4.length;
 			mats4.forEach((m, k) => {
 				im.setMatrixAt(k, m);
 			});
@@ -548,7 +558,7 @@ export function createScenery(
 	const crowd = new THREE.InstancedMesh(
 		sh.person,
 		mats.crowd,
-		Math.max(1, people.length),
+		Math.max(INSTANCE_CAPACITY, people.length),
 	);
 	people.forEach((m, k) => {
 		crowd.setMatrixAt(k, m);
@@ -640,6 +650,7 @@ export function createScenery(
 	disposables.push(flagGeo);
 	const flags = new THREE.Mesh(flagGeo, mats.flag);
 	flags.castShadow = true;
+	flags.receiveShadow = true;
 	flags.name = "flags";
 	group.add(flags);
 
@@ -716,6 +727,8 @@ export function createScenery(
 		blades.position.copy(hub);
 		blades.rotation.set(0, mill.face, 0, "YXZ");
 		blades.castShadow = true;
+		// Same shader variant as the other world props (no extra pipeline).
+		blades.receiveShadow = true;
 		blades.name = "windmill-blades";
 		group.add(blades);
 	}
@@ -759,6 +772,7 @@ export function createScenery(
 	disposables.push(balGeo);
 	const balloonMesh = new THREE.InstancedMesh(balGeo, mats.paint, BAL);
 	balloonMesh.castShadow = true;
+	balloonMesh.receiveShadow = true;
 	balloonMesh.frustumCulled = false;
 	balloonMesh.name = "balloons";
 	group.add(balloonMesh);

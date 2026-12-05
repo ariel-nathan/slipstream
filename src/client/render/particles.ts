@@ -108,6 +108,8 @@ export class Particles {
 	private gCol: THREE.InstancedBufferAttribute;
 	private pPos: THREE.InstancedBufferAttribute;
 	private pCol: THREE.InstancedBufferAttribute;
+	private glowAttrs: THREE.InstancedBufferAttribute[];
+	private puffAttrs: THREE.InstancedBufferAttribute[];
 	readonly materials: THREE.Material[];
 	/** Emission multiplier (quality). */
 	rate = 1;
@@ -213,7 +215,7 @@ export class Particles {
 			// Two flat tones: a bright top and a cool underside (toon look), then
 			// a soft rim so the silhouette dissolves instead of reading as solid.
 			const lit = step(0.1, dot(normalGeometry, PUFF_LIGHT));
-			const tone = mix(vec3(0.72, 0.78, 0.94), vec3(1), lit);
+			const tone = mix(vec3(0.8, 0.85, 0.97), vec3(1), lit);
 			const facing = dot(normalView, positionViewDirection).max(0);
 			const rim = smoothstep(0.04, 0.3, facing);
 			// Self-lit and a little over 1 so tone mapping keeps it white.
@@ -228,6 +230,8 @@ export class Particles {
 		puffMesh.renderOrder = 9;
 		puffMesh.name = "puff-particles";
 
+		this.glowAttrs = [this.gPos, this.gVel, this.gCol];
+		this.puffAttrs = [this.pPos, this.pCol];
 		this.group.add(puffMesh, glowMesh);
 		this.materials = [gm, pm];
 	}
@@ -313,7 +317,7 @@ export class Particles {
 		this.glowCount = w;
 		this.glowGeo.instanceCount = w;
 		if (w > 0) {
-			for (const a of [this.gPos, this.gVel, this.gCol]) {
+			for (const a of this.glowAttrs) {
 				a.clearUpdateRanges();
 				a.addUpdateRange(0, w * 4);
 				a.needsUpdate = true;
@@ -367,7 +371,7 @@ export class Particles {
 		this.puffCount = w;
 		this.puffGeo.instanceCount = w;
 		if (w > 0) {
-			for (const a of [this.pPos, this.pCol]) {
+			for (const a of this.puffAttrs) {
 				a.clearUpdateRanges();
 				a.addUpdateRange(0, w * 4);
 				a.needsUpdate = true;
