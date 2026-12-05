@@ -37,11 +37,24 @@
 		"RANKED_MIN_PLAYERS": "2",
 		"RANKED_MAX_PLAYERS": "8",
 		"RANKED_FILL_SECONDS": "3",
-		// Guest accounts one IP may create per hour.
+		// "1" (turn on for production): ranked needs a passkey-secured
+		// account, and a match never holds two accounts from one address
+		// (IPv4, or IPv6 /64). Off here so ?account=2 guests can play ranked.
+		"RANKED_STRICT": "0",
+		// Guest accounts one address (IPv4, or IPv6 /64) may create per hour.
 		"GUESTS_PER_HOUR": "30",
-		// Page origins allowed to call the API (comma separated). Any
-		// http://localhost:* or 127.0.0.1:* origin is always allowed.
+		// Page origins allowed to call the API (comma separated). Under
+		// wrangler dev any localhost / 127.0.0.1 page is allowed as well.
 		"ALLOWED_ORIGINS": ""
 	},
+	// Room lookups (GET /room/CODE) and room sockets (/ws), per address and
+	// minute: plenty for players, too slow to enumerate invite codes.
+	"ratelimits": [
+		{
+			"name": "ROOM_LIMITER",
+			"namespace_id": "1001",
+			"simple": { "limit": 30, "period": 60 }
+		}
+	],
 	"observability": { "enabled": true }
 }

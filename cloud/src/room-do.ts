@@ -8,8 +8,14 @@
  * DO runs a self-scheduling timer (like the solo worker) and is billed for
  * that wall-clock time. In the lobby the room only wakes for its refreshes
  * and countdown (the bots' preview race runs in each client). With nobody
- * left it waits a grace period, then stops the timer and forgets the room,
- * so an idle room costs nothing.
+ * left (and no race still to finish) it waits a grace period, then stops the
+ * timer and forgets the room, so an idle room costs nothing.
+ *
+ * A storage alarm backs that up: /init (and the first connection) set it,
+ * the running loop keeps pushing it back, and when it fires on a room nobody
+ * is in (never joined, or the DO was evicted mid-room) the room is
+ * forgotten. So rooms the matchmaker made for players who never came don't
+ * linger.
  *
  * Every room has the pre-race lobby; its kind sets the rules (roomRules):
  * - private: created by the first connection to a code (?seed&karts&items);
@@ -19,14 +25,23 @@
  * - ranked: created by the matchmaker for a fixed set of accounts. Nobody
  *   else may enter, no bots, settings locked, no restarts. The lobby opens
  *   once everyone is in; the race starts when all are ready (or after
- *   RANKED_READY_MS anyway), and the room closes after that one race.
+ *   RANKED_READY_MS anyway), and the room closes after that one race. A
+ *   matched player who drops can come back with a fresh ticket (as a
+ *   spectator once the race is on).
+ *
+ * One connection per account: a second one with the same identity replaces
+ * the first (so a reconnect works, and one account never holds two seats).
  *
  * Results come from the authoritative sim (Room.onResult), never from
- * clients, and go to D1.
+ * clients, and go to D1, also when every human has already left.
  */
 import { DurableObject } from "cloudflare:workers";
 import type { RoomKind } from "../../src/net/cloud-api.ts";
-import { INTERMISSION_TICKS } from "../../src/net/protocol.ts";
+import {
+	decodeClient,
+	INTERMISSION_TICKS,
+	Msg,
+} from "../../src/net/protocol.ts";
 import type { Connection } from "../../src/net/transport.ts";
 import {
 	MAX_PLAYERS,
@@ -46,12 +61,14 @@ export interface RoomInit {
 	seed: number;
 	karts: number;
 	items: boolean;
-	/** Ranked: the matched accounts. */
+	/** Ranked: who gets a seat (narrowed to who turned up when the race is made). */
 	expected?: { id: string; name: string }[];
+	/** Ranked: everyone matched (never narrowed): may enter, and is scored. */
+	matched?: { id: string; name: string }[];
 }
 
 interface Pending {
-	conn: Connection;
+	conn: SocketConnection;
 	identity: PlayerIdentity;
 }
 
@@ -61,12 +78,21 @@ const EMPTY_TTL_MS: Record<RoomKind, number> = {
 	casual: 30_000,
 	ranked: 5_000,
 };
+/** A room made by /init that nobody has entered is dropped after this long. */
+const INIT_TTL_MS = 60_000;
+/** The loop pushes the watchdog alarm this far ahead... */
+const WATCHDOG_MS = 120_000;
+/** ...about this often. */
+const WATCHDOG_EVERY_MS = 30_000;
 /** Ranked: start with whoever is in after this long (if still enough). */
 const RANKED_GATHER_MS = 20_000;
 /** Ranked: the race starts after this long in the lobby, ready or not. */
 const RANKED_READY_MS = 30_000;
-/** Ranked: a race nobody finishes (everyone idle) is called off after this. */
-const RANKED_MAX_RACE_MS = 10 * 60_000;
+/**
+ * A race is called off after this long when it is ranked, or when nobody is
+ * left watching it (bots finishing an abandoned race).
+ */
+const MAX_RACE_MS = 10 * 60_000;
 /**
  * A lobby that hasn't raced for this long closes: an idle tab must not keep
  * a Durable Object (and its duration bill) alive forever.
@@ -82,9 +108,12 @@ export class RoomDO extends DurableObject<Env> {
 	private emptySince = 0;
 	private lastReport = "";
 	private lastHeartbeat = 0;
+	private lastWatchdog = 0;
 	private closing = false;
 	/** Ranked: connections waiting for the race to be created. */
 	private pending: Pending[] = [];
+	/** The live connection of each account in the room. */
+	private byIdentity = new Map<string, SocketConnection>();
 	private gatherUntil = 0;
 	/** "lobby", or the race's sim phase (for the room list). */
 	private phase = "lobby";
@@ -112,6 +141,8 @@ export class RoomDO extends DurableObject<Env> {
 				this.init = init;
 				this.gatherUntil = Date.now() + RANKED_GATHER_MS;
 				await this.ctx.storage.put("init", init);
+				// Nobody may ever come: the alarm forgets the room then.
+				await this.ctx.storage.setAlarm(Date.now() + INIT_TTL_MS);
 				return json({ ok: true });
 			}
 			case "/status":
@@ -127,9 +158,33 @@ export class RoomDO extends DurableObject<Env> {
 		return error(404, "not found");
 	}
 
+	/**
+	 * The watchdog: fires only if the loop stopped pushing it back (nobody
+	 * ever came, or the DO lost its memory). An empty room is forgotten.
+	 */
+	override async alarm(): Promise<void> {
+		if (this.closing) return;
+		if (this.active()) {
+			await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_MS);
+			return;
+		}
+		if (!this.init) {
+			await this.ctx.storage.deleteAll();
+			return;
+		}
+		this.shutdown();
+	}
+
+	private active(): boolean {
+		return (
+			this.timer !== undefined || this.room !== null || this.pending.length > 0
+		);
+	}
+
 	private async accept(req: Request, url: URL): Promise<Response> {
 		if (req.headers.get("upgrade")?.toLowerCase() !== "websocket")
 			return error(426, "expected a WebSocket");
+		if (this.closing) return error(503, "room closing");
 		const code = url.searchParams.get("room") ?? "";
 		const ticket = await verify(this.env, url.searchParams.get("ticket"), "t");
 		const identity: PlayerIdentity | undefined =
@@ -148,27 +203,39 @@ export class RoomDO extends DurableObject<Env> {
 				items: url.searchParams.get("items") !== "0",
 			};
 			await this.ctx.storage.put("init", this.init);
+			await this.ctx.storage.setAlarm(Date.now() + WATCHDOG_MS);
 		}
 		const init = this.init;
-		if (init.kind === "ranked") {
-			const ok =
-				identity &&
-				init.expected?.some((e) => e.id === identity.id) &&
-				!this.pending.some((p) => p.identity.id === identity.id);
-			if (!ok || this.room) return error(403, "not in this match");
+		const ranked = init.kind === "ranked";
+		if (ranked) {
+			const matched = init.matched ?? init.expected ?? [];
+			if (!identity || !matched.some((e) => e.id === identity.id))
+				return error(403, "not in this match");
 		}
 
 		const pair = new WebSocketPair();
 		const [client, server] = [pair[0], pair[1]];
 		server.accept();
-		const conn = socketConnection(server);
-		if (init.kind === "ranked" && identity) {
+		// Ranked players wait in `pending`: hold their messages until the race
+		// exists and everyone is in it (see maybeStartRanked).
+		const conn = socketConnection(server, ranked && !this.room);
+		if (identity) {
+			// One connection per account: the newer one wins (a reconnect).
+			this.byIdentity.get(identity.id)?.closeWith(4000, "replaced");
+			this.byIdentity.set(identity.id, conn);
+			conn.onClose(() => {
+				if (this.byIdentity.get(identity.id) === conn)
+					this.byIdentity.delete(identity.id);
+			});
+		}
+		if (ranked && identity && !this.room) {
 			this.pending.push({ conn, identity });
 			conn.onClose(() => {
 				this.pending = this.pending.filter((p) => p.conn !== conn);
 			});
 			this.maybeStartRanked();
 		} else {
+			// Ranked and the race exists: a matched player coming back.
 			this.ensureRoom().join(conn, identity);
 		}
 		this.schedule();
@@ -217,18 +284,27 @@ export class RoomDO extends DurableObject<Env> {
 		const late = Date.now() >= this.gatherUntil && this.pending.length >= 2;
 		if (!all && !late) return;
 		// Seats go in join order; karts = players who made it, so no bots.
+		// Everyone matched (no-shows too) stays in `matched` and is scored.
+		init.matched ??= init.expected;
 		init.expected = init.expected?.filter((e) =>
 			this.pending.some((p) => p.identity.id === e.id),
 		);
 		const room = this.ensureRoom();
-		for (const p of this.pending.splice(0)) room.join(p.conn, p.identity);
+		const joining = this.pending.splice(0);
+		for (const p of joining) room.join(p.conn, p.identity);
+		// Every Join before anyone's Ready (or anything else): nobody's
+		// buffered messages run while they are alone in the room.
+		for (const p of joining) p.conn.release(true);
+		for (const p of joining) p.conn.release(false);
 	}
 
 	private onResult(result: RaceResult): void {
 		const init = this.init;
 		if (!init) return;
 		const ranked =
-			init.kind === "ranked" ? (init.expected ?? []).map((e) => e.id) : [];
+			init.kind === "ranked"
+				? (init.matched ?? init.expected ?? []).map((e) => e.id)
+				: [];
 		this.ctx.waitUntil(
 			recordResult(this.env, init.code, init.kind, result, ranked).catch((e) =>
 				console.error("recordResult failed", e),
@@ -247,31 +323,41 @@ export class RoomDO extends DurableObject<Env> {
 		this.timer = undefined;
 		if (this.closing) return;
 		const now = Date.now();
+		if (now - this.lastWatchdog > WATCHDOG_EVERY_MS) {
+			this.lastWatchdog = now;
+			this.ctx.waitUntil(this.ctx.storage.setAlarm(now + WATCHDOG_MS));
+		}
+		let unfinished = false;
 		if (this.room) {
 			this.room.advance(performance.now());
-			if (this.room.playerCount > 0) this.emptySince = now;
+			// The race may have closed the room (ranked, after its one race).
+			if (this.closing || !this.room) return;
+			const room = this.room;
+			if (room.playerCount > 0) this.emptySince = now;
 			// Ranked: nobody holds the match hostage by not readying up.
 			if (
 				this.init?.kind === "ranked" &&
 				!this.raced &&
 				now > this.readyBy &&
-				this.room.lobby.phase === "lobby"
+				room.lobby.phase === "lobby"
 			) {
 				this.raced = true;
-				this.room.restart();
+				room.restart();
 			}
-			this.phase =
-				this.room.lobby.phase === "race" ? this.room.state.phase : "lobby";
+			this.phase = room.lobby.phase === "race" ? room.state.phase : "lobby";
 			const racing = this.phase !== "lobby";
+			// A race without its result yet keeps the room alive, even with
+			// every human gone: bots drive it home and it is still recorded.
+			unfinished = racing && this.phase !== "finished";
 			if (racing) {
 				this.lastRaceAt = now;
 				if (!this.raceSince) this.raceSince = now;
 			} else this.raceSince = 0;
-			const stuck =
-				this.init?.kind === "ranked" &&
+			const tooLong =
 				this.raceSince > 0 &&
-				now - this.raceSince > RANKED_MAX_RACE_MS;
-			if (stuck || now - this.lastRaceAt > IDLE_LOBBY_MS) {
+				now - this.raceSince > MAX_RACE_MS &&
+				(this.init?.kind === "ranked" || room.playerCount === 0);
+			if (tooLong || now - this.lastRaceAt > IDLE_LOBBY_MS) {
 				this.shutdown();
 				return;
 			}
@@ -286,13 +372,14 @@ export class RoomDO extends DurableObject<Env> {
 		}
 		this.report(now);
 		const kind = this.init?.kind ?? "private";
-		const idle = !this.room?.playerCount && this.pending.length === 0;
-		if (idle && now - this.emptySince > EMPTY_TTL_MS[kind]) {
+		const empty = !this.room?.playerCount && this.pending.length === 0;
+		if (empty && !unfinished && now - this.emptySince > EMPTY_TTL_MS[kind]) {
 			this.shutdown();
 			return;
 		}
 		// Idle rooms only need a slow check until they expire.
-		const wait = idle ? 1000 : (this.room?.msUntilNextTick() ?? 250);
+		const wait =
+			empty && !unfinished ? 1000 : (this.room?.msUntilNextTick() ?? 250);
 		this.timer = setTimeout(this.loop, Math.max(1, wait));
 	};
 
@@ -328,43 +415,84 @@ export class RoomDO extends DurableObject<Env> {
 		if (this.timer !== undefined) clearTimeout(this.timer);
 		this.timer = undefined;
 		this.report(Date.now(), true);
+		const init = this.init;
+		if (init?.kind === "ranked")
+			// Its players may queue again.
+			this.ctx.waitUntil(
+				matchmaker(this.env)
+					.fetch("https://mm/ranked/done", {
+						method: "POST",
+						body: JSON.stringify({ code: init.code }),
+					})
+					.then(() => {})
+					.catch((e) => console.error("ranked done failed", e)),
+			);
 		for (const p of this.pending.splice(0)) p.conn.close();
 		this.room?.close();
 		this.room = null;
 		this.init = null;
+		this.byIdentity.clear();
 		this.ctx.waitUntil(
-			this.ctx.storage.deleteAll().then(() => {
-				this.closing = false;
-			}),
+			this.ctx.storage
+				.deleteAlarm()
+				.then(() => this.ctx.storage.deleteAll())
+				.finally(() => {
+					this.closing = false;
+				}),
 		);
 	}
 }
 
+interface SocketConnection extends Connection {
+	/**
+	 * Deliver held messages: `joinOnly` up to and including the Join, else
+	 * all of them, after which messages flow straight to the handler.
+	 */
+	release(joinOnly: boolean): void;
+	closeWith(code: number, reason: string): void;
+}
+
 /**
  * Server-side WebSocket as a Connection. Messages that arrive before a
- * handler is set (a ranked player waiting for the others) are kept and
- * delivered when it is.
+ * handler is set, or while `held` (a ranked player waiting for the others),
+ * are kept and delivered on release. Close listeners add up (the DO and the
+ * Room both listen).
  */
-function socketConnection(ws: WebSocket): Connection {
+function socketConnection(ws: WebSocket, held = false): SocketConnection {
 	let handler: ((data: Uint8Array, reliable: boolean) => void) | null = null;
 	const early: Uint8Array[] = [];
-	let onClose = () => {};
+	const onClose: (() => void)[] = [];
 	let open = true;
+	const flush = (joinOnly: boolean) => {
+		if (!handler) return;
+		while (early.length > 0) {
+			const d = early.shift() as Uint8Array;
+			handler(d, true);
+			if (joinOnly && decodeClient(d)?.type === Msg.Join) return;
+		}
+	};
 	// Newer compatibility dates deliver binary frames as Blob by default.
 	ws.binaryType = "arraybuffer";
 	ws.addEventListener("message", (e) => {
 		if (typeof e.data === "string") return;
 		const data = new Uint8Array(e.data as ArrayBuffer);
-		if (handler) handler(data, true);
+		if (handler && !held) handler(data, true);
 		else if (early.length < 64) early.push(data);
 	});
 	const fire = () => {
 		if (!open) return;
 		open = false;
-		onClose();
+		for (const fn of onClose.splice(0)) fn();
 	};
 	ws.addEventListener("close", fire);
 	ws.addEventListener("error", fire);
+	const closeWith = (code: number, reason: string) => {
+		if (!open) return;
+		try {
+			ws.close(code, reason);
+		} catch {}
+		fire();
+	};
 	return {
 		send(data) {
 			if (!open) return;
@@ -376,17 +504,18 @@ function socketConnection(ws: WebSocket): Connection {
 		},
 		onMessage(fn) {
 			handler = fn;
-			for (const d of early.splice(0)) fn(d, true);
+			if (!held) flush(false);
 		},
 		onClose(fn) {
-			onClose = fn;
+			onClose.push(fn);
 		},
 		close() {
-			if (!open) return;
-			try {
-				ws.close(1000, "room closed");
-			} catch {}
-			fire();
+			closeWith(1000, "room closed");
+		},
+		closeWith,
+		release(joinOnly) {
+			if (!joinOnly) held = false;
+			flush(joinOnly);
 		},
 	};
 }

@@ -50,6 +50,11 @@ export interface SessionResponse {
 	id: string;
 	token: string;
 	profile: Profile;
+	/**
+	 * POST /api/session only: the device secret is single-use, and this is
+	 * its replacement (the old one no longer works). Store it.
+	 */
+	secret?: string;
 }
 
 /** POST /api/ticket and /api/quickplay: a short-lived pass into one room. */

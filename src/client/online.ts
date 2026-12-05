@@ -19,7 +19,12 @@ declare const __SLIPSTREAM_SERVER__: string | undefined;
 const DEFAULT_PORT = 8787;
 /** No I, L, O, 0 or 1: codes are read aloud and typed from screenshots. */
 const ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-const CODE_LENGTH = 4;
+/**
+ * New rooms get 6 characters (31^6, about 900 million codes: too many to
+ * guess one). Joining still takes any code of 1-12, so older 4-character
+ * invites keep working.
+ */
+const CODE_LENGTH = 6;
 const PROBE_TIMEOUT_MS = 4000;
 const JOIN_TIMEOUT_MS = 10_000;
 
