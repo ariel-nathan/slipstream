@@ -691,6 +691,25 @@ input[type="range"]::-moz-range-thumb {
 	font-size: 15px;
 	font-variant-numeric: tabular-nums;
 }
+.res-note {
+	display: none;
+	margin: 0 0 8px auto;
+	padding: 5px 12px;
+	border-radius: 99px;
+	border: 1px solid var(--line);
+	color: var(--dim);
+	font-size: 13px;
+	font-weight: 700;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.res-note.on {
+	display: block;
+}
+.res-note.fresh {
+	color: var(--cyan);
+	border-color: rgba(77, 232, 255, 0.45);
+}
 .res-cols,
 .res-row {
 	display: grid;
@@ -868,6 +887,21 @@ html.paused .hud {
 }
 .sub.best .v {
 	color: var(--cyan);
+}
+.ghost-split {
+	opacity: 0;
+	transform-origin: right center;
+	transition: opacity 0.3s;
+	font-variant-numeric: tabular-nums;
+}
+.ghost-split.on {
+	opacity: 1;
+}
+.sub.ghost-split .v {
+	color: var(--red);
+}
+.sub.ghost-split.ahead .v {
+	color: #5dff9f;
 }
 .hud-bl {
 	position: absolute;

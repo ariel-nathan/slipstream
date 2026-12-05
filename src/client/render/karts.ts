@@ -13,7 +13,7 @@ export const MAX_KARTS = 12;
 
 const REAR_R = 0.27;
 const FRONT_R = 0.23;
-const WHEELS: [number, number, number, number, boolean][] = [
+export const WHEELS: [number, number, number, number, boolean][] = [
 	// x (left +), y (axle height), z (forward +), radius, front?
 	[0.6, REAR_R, -0.62, REAR_R, false],
 	[-0.6, REAR_R, -0.62, REAR_R, false],
@@ -21,7 +21,7 @@ const WHEELS: [number, number, number, number, boolean][] = [
 	[-0.56, FRONT_R, 0.66, FRONT_R, true],
 ];
 
-function buildBody(): THREE.BufferGeometry {
+export function buildBody(): THREE.BufferGeometry {
 	const b = new GeoBuilder();
 	// Chassis tray and frame.
 	b.add(new THREE.BoxGeometry(0.95, 0.1, 1.85), mat(0, 0.15, 0), "darkMetal");
@@ -178,7 +178,7 @@ function buildBody(): THREE.BufferGeometry {
 	return b.build();
 }
 
-function buildWheel(): THREE.BufferGeometry {
+export function buildWheel(): THREE.BufferGeometry {
 	const b = new GeoBuilder();
 	b.add(
 		new THREE.CylinderGeometry(1, 1, 1, 12),
