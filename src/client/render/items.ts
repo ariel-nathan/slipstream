@@ -28,6 +28,11 @@ export interface ItemsFrame {
 	prev: World;
 	curr: World;
 	alpha: number;
+	/**
+	 * Optional: which pods and eddies are visible (headlights rule at night);
+	 * absent = all.
+	 */
+	see?: ((s: number, lat: number) => boolean) | null;
 }
 
 export interface ItemRig {
@@ -318,7 +323,7 @@ export function createItems(paintMat: THREE.Material): ItemRig {
 					4,
 				);
 			podWas[i] = timer;
-			if (pop <= 0.001) {
+			if (pop <= 0.001 || (frame.see && !frame.see(spot.s, spot.lat))) {
 				pods.mesh.setMatrixAt(i, _hide);
 				continue;
 			}
@@ -422,6 +427,11 @@ export function createItems(paintMat: THREE.Material): ItemRig {
 				fxs.x = e[12] as number;
 				fxs.y = e[13] as number;
 				fxs.z = e[14] as number;
+				if (frame.see && !frame.see(s, lat)) {
+					eddies.mesh.setMatrixAt(i, _hide);
+					fxs.kind = t.kind;
+					continue;
+				}
 				_m.multiply(_r.makeRotationY(-time * 7 - i));
 				_m.multiply(
 					_r.makeScale(sc, sc * (1 + Math.sin(time * 5 + i) * 0.06), sc),

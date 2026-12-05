@@ -33,10 +33,12 @@ import { createItems, type ItemsFrame } from "./items.ts";
 import { createKarts, type KartEffect } from "./karts.ts";
 import { LOOKS } from "./looks.ts";
 import { createMaterials } from "./materials.ts";
+import { createNightLook } from "./nightlook.ts";
 import { createPalette, fillPalette, themeColors } from "./palette.ts";
 import { Particles } from "./particles.ts";
 import { createPost, type Post, type PostUniforms } from "./post.ts";
 import { hash2 } from "./rng.ts";
+import { createRuleFx, type RulesFrame } from "./rulesfx.ts";
 import { buildScenery, type Scenery } from "./scenery.ts";
 import { createSunShadows } from "./shadows.ts";
 import { createSky, SKY_RADIUS } from "./sky.ts";
@@ -88,6 +90,11 @@ export interface RenderFrame {
 	 * draw the classic kart in its id colour.
 	 */
 	looks?: readonly Looks[];
+	/**
+	 * Optional: race rules visuals (sparks, neon lanes) and the night look
+	 * (lamps, kart lights, moonlit sky). Absent = daylight, no rule visuals.
+	 */
+	rules?: RulesFrame | null;
 }
 
 /** A fixed camera pose for one frame: position, look-at point, FOV (degrees). */
@@ -214,6 +221,9 @@ export async function createRenderer(
 
 	const sky = createSky(sunDir);
 	scene.add(sky.mesh);
+	const night = createNightLook(scene.fog as THREE.Fog, sun, hemi, sky);
+	const rulesFx = createRuleFx();
+	scene.add(rulesFx.group);
 
 	const chase = new ChaseCamera(1);
 	const camera = chase.camera;
@@ -318,6 +328,7 @@ export async function createRenderer(
 		sky.sunDir.copy(sunDir);
 		// Only the direction matters: the shadow cascades place themselves.
 		sun.position.copy(sunDir).multiplyScalar(200);
+		night.capture();
 	};
 
 	/**
@@ -395,6 +406,7 @@ export async function createRenderer(
 			retired = { world, frames: 2 };
 		}
 		applyTheme(w.track);
+		rulesFx.setTrack(w.track);
 		roadMat.setTrack(w.track.length, w.track.gates[0] ?? 0);
 		scene.add(w.group);
 		world = w;
@@ -439,6 +451,7 @@ export async function createRenderer(
 	const warm = async (offscreen: boolean) => {
 		particles.primeForCompile();
 		items.prime(orbitAt.x, orbitAt.y, orbitAt.z);
+		rulesFx.prime(orbitAt.x, orbitAt.y, orbitAt.z);
 		ghost.prime();
 		const culled: THREE.Object3D[] = [];
 		scene.traverse((o) => {
@@ -600,7 +613,16 @@ export async function createRenderer(
 				frame.looks,
 			);
 
-			items.update(frame.items ?? null, w.track, animTime, particles);
+			const rules = frame.rules ?? null;
+			night.apply(rules?.night ?? 0);
+			rulesFx.update(rules, w.track, frame.karts, animTime, particles);
+			const see = rulesFx.see(rules, w.track);
+			items.update(
+				frame.items && see ? { ...frame.items, see } : (frame.items ?? null),
+				w.track,
+				animTime,
+				particles,
+			);
 			particles.update(adt, camera.position);
 			if (!k) {
 				const lead =
@@ -701,6 +723,7 @@ export async function createRenderer(
 			post.dispose();
 			karts.dispose();
 			items.dispose();
+			rulesFx.dispose();
 			ghost.dispose();
 			particles.dispose();
 			sky.dispose();

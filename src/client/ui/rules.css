@@ -1,0 +1,170 @@
+/* Race-rule HUD (ui/rulehud.ts): badges, spark count, charge meters, pops. */
+
+.rulehud {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 6px;
+	margin-top: 8px;
+	pointer-events: none;
+}
+.rh-badge {
+	display: none;
+	padding: 3px 10px;
+	border-radius: 99px;
+	font-size: 11px;
+	font-weight: 800;
+	letter-spacing: 0.18em;
+	text-transform: uppercase;
+	color: #dff8ff;
+	background: rgba(40, 70, 140, 0.45);
+	border: 1px solid rgba(140, 200, 255, 0.35);
+}
+.rh-badge.on {
+	display: block;
+}
+.rh-sparks {
+	display: none;
+	align-items: center;
+	gap: 6px;
+	padding: 5px 12px 5px 9px;
+	border-radius: 99px;
+	background: rgba(10, 14, 28, 0.42);
+	border: 1px solid var(--line);
+	transform-origin: left center;
+}
+.rh-sparks.on {
+	display: inline-flex;
+}
+.rh-gem {
+	font-size: 16px;
+	color: #7ff7ff;
+	text-shadow:
+		0 0 6px #4de8ff,
+		0 0 14px rgba(77, 232, 255, 0.6);
+}
+.rh-n {
+	min-width: 1.4em;
+	font-size: 20px;
+	font-weight: 850;
+	font-variant-numeric: tabular-nums;
+}
+.rh-bar {
+	position: relative;
+	display: block;
+	width: 64px;
+	height: 6px;
+	border-radius: 3px;
+	overflow: hidden;
+	background: rgba(255, 255, 255, 0.12);
+}
+.rh-fill {
+	--f: 0;
+	position: absolute;
+	inset: 0;
+	transform: scaleX(var(--f));
+	transform-origin: left;
+	background: linear-gradient(90deg, #4de8ff, #b5fbff);
+}
+.rh-meter {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	opacity: 0;
+	transition: opacity 0.18s;
+}
+.rh-meter.on {
+	opacity: 1;
+}
+.rh-lbl {
+	font-size: 11px;
+	font-weight: 800;
+	letter-spacing: 0.16em;
+	text-transform: uppercase;
+	color: var(--dim);
+}
+.rh-meter .rh-bar {
+	width: 90px;
+}
+.rh-meter.draft .rh-fill {
+	background: linear-gradient(90deg, #ff6a5a, #ffd36a);
+}
+.rh-meter.glow .rh-fill {
+	background: linear-gradient(90deg, #ff5fcf, #8f7bff, #4de8ff);
+}
+.rh-pop {
+	min-height: 1.2em;
+	font-size: 18px;
+	font-weight: 900;
+	font-style: italic;
+	opacity: 0;
+	text-shadow: 0 2px 10px rgba(0, 0, 0, 0.5);
+}
+.rh-pop.draft {
+	color: #ffc66a;
+}
+.rh-pop.glow {
+	color: #ff8ae0;
+}
+.rh-pop.trade {
+	color: #8affb8;
+}
+.rh-pop.lose {
+	color: #ff8a8a;
+}
+
+@media (max-width: 720px), (max-height: 520px) {
+	.rulehud {
+		gap: 4px;
+		margin-top: 6px;
+	}
+	.rh-n {
+		font-size: 16px;
+	}
+	.rh-bar {
+		width: 48px;
+	}
+	.rh-meter .rh-bar {
+		width: 64px;
+	}
+	.rh-pop {
+		font-size: 15px;
+	}
+}
+
+/* Lobby / settings: race rules rows. */
+.rules-toggles {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+	justify-content: flex-end;
+}
+.rule-chip {
+	padding: 6px 12px;
+	border-radius: 99px;
+	font: inherit;
+	font-size: 13px;
+	font-weight: 700;
+	color: var(--dim);
+	background: var(--glass-2);
+	border: 1px solid var(--line);
+	cursor: pointer;
+}
+.rule-chip[aria-pressed="true"] {
+	color: #0b1020;
+	background: linear-gradient(100deg, #4de8ff, #8f7bff);
+	border-color: transparent;
+}
+.rule-chip:disabled {
+	cursor: default;
+	opacity: 0.6;
+}
+.rules-ctl {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: 8px;
+}
+.rules-foot {
+	padding: 4px 0 0;
+}

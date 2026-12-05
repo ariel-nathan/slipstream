@@ -1,10 +1,11 @@
 /** Player settings, persisted in localStorage. */
+
+import { cleanRules, type RaceRules } from "../../sim/index.ts";
 import {
 	type Bindings,
 	defaultBindings,
 	sanitizeBindings,
 } from "../input/bindings.ts";
-
 import type { QualitySetting } from "../quality.ts";
 
 export type TouchSteer = "follow" | "halves";
@@ -40,6 +41,8 @@ export interface Settings {
 	touchLeft: boolean;
 	/** Item pods and items in races (off = pure racing). */
 	items: boolean;
+	/** Solo race rules: speed class, time of day, optional mechanics. */
+	rules: RaceRules;
 	/** First-race tips already shown (each is shown once ever). */
 	tips: string[];
 	/** Gamepad rumble (independent of calm mode: it isn't visual). */
@@ -76,6 +79,7 @@ function defaults(): Settings {
 		touchOpacity: 0.8,
 		touchLeft: false,
 		items: true,
+		rules: cleanRules(null),
 		tips: [],
 		vibration: true,
 		bindings: defaultBindings(),
@@ -118,6 +122,7 @@ export function loadSettings(): Settings {
 			s.touchOpacity = p.touchOpacity;
 		if (typeof p.touchLeft === "boolean") s.touchLeft = p.touchLeft;
 		if (typeof p.items === "boolean") s.items = p.items;
+		if (p.rules && typeof p.rules === "object") s.rules = cleanRules(p.rules);
 		if (typeof p.ghost === "boolean") s.ghost = p.ghost;
 		if (Array.isArray(p.tips))
 			s.tips = p.tips.filter((t): t is string => typeof t === "string");
