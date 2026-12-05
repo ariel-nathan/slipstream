@@ -1,4 +1,4 @@
-/** Input forgiveness, checked as behaviour through stepWorld. */
+/** Input forgiveness and kart contact, checked as behaviour through stepWorld. */
 import { describe, expect, test } from "bun:test";
 import {
 	Button,
@@ -9,9 +9,12 @@ import {
 	generateTrack,
 	type Input,
 	type KartState,
+	MAX_KARTS,
+	NEUTRAL_INPUT,
 	START_GOOD_BOOST_TICKS,
 	START_PERFECT_BOOST_TICKS,
 	stepWorld,
+	TICK_RATE,
 	type Track,
 	type World,
 } from "../src/sim/index.ts";
@@ -130,6 +133,31 @@ describe("start boost", () => {
 			const k = kart(w);
 			expect([held, k.boost]).toEqual([held, boost]);
 			expect([held, k.stall > 0]).toEqual([held, stall]);
+		}
+	});
+});
+
+describe("kart contact", () => {
+	test("the pack can't shove an idle kart up to speed or into a slipstream", () => {
+		for (const seed of [1, 4, 8]) {
+			const t = generateTrack(seed);
+			const w = createWorld(t, MAX_KARTS);
+			const idle = 0; // pole: the whole grid comes through behind it
+			const inputs: Input[] = [];
+			let hits = 0;
+			let top = 0;
+			while (w.tick < COUNTDOWN_TICKS + 5 * TICK_RATE) {
+				for (let i = 0; i < MAX_KARTS; i++)
+					inputs[i] = i === idle ? NEUTRAL_INPUT : botInput(w, t, i, 0.8);
+				stepWorld(w, t, inputs);
+				const k = kart(w);
+				if (k.bump > 0) hits++;
+				top = Math.max(top, Math.hypot(k.vx, k.vz));
+				expect(k.draft).toBe(0);
+				expect(k.boost).toBe(0);
+			}
+			expect(hits).toBeGreaterThan(0);
+			expect(top).toBeLessThan(6);
 		}
 	});
 });

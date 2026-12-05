@@ -190,7 +190,7 @@ if (import.meta.main) {
 		const avg = (f: (r: RaceStats) => number) =>
 			all.reduce((a, r) => a + f(r), 0) / all.length;
 		console.log(
-			`avg best lap ${avg((r) => r.bestLap).toFixed(1)} s, spread ${avg((r) => r.lastTime - r.winnerTime).toFixed(1)} s, respawns ${avg((r) => r.respawns).toFixed(2)}, drifts ${avg((r) => r.drifts).toFixed(0)}, boosts ${avg((r) => r.driftBoosts[0] + r.driftBoosts[1] + r.driftBoosts[2]).toFixed(0)}, fizz ${avg((r) => r.fizzles).toFixed(1)}, bumps ${avg((r) => r.wallHits).toFixed(0)}, sim ${avg((r) => r.usPerTickSim).toFixed(0)} µs/tick`,
+			`avg best lap ${avg((r) => r.bestLap).toFixed(1)} s, spread ${avg((r) => r.lastTime - r.winnerTime).toFixed(1)} s, place changes ${avg((r) => r.placeChanges).toFixed(1)}, draft boosts ${avg((r) => r.draftBoosts).toFixed(0)}, respawns ${avg((r) => r.respawns).toFixed(2)}, drifts ${avg((r) => r.drifts).toFixed(0)}, boosts ${avg((r) => r.driftBoosts[0] + r.driftBoosts[1] + r.driftBoosts[2]).toFixed(0)}, fizz ${avg((r) => r.fizzles).toFixed(1)}, bumps ${avg((r) => r.wallHits).toFixed(0)}, sim ${avg((r) => r.usPerTickSim).toFixed(0)} µs/tick`,
 		);
 	} else {
 		runRace(Number(seedArg ?? 1), true);

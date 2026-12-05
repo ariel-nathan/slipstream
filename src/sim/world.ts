@@ -53,6 +53,10 @@ const SLOPE_GRAVITY = 0.6;
 const KART_RADIUS = 1.1;
 const KART_HALF_WIDTH = 0.8;
 const KART_RESTITUTION = 0.35;
+/** Inverse-mass factor for being pushed forward (vs 1 sideways or backward). */
+const PUSH_FORWARD_GIVE = 0.2;
+/** Speed (m/s) a kart off the throttle can at most be shoved up to (well under DRAFT_MIN_SPEED). */
+const PUSH_IDLE_MAX = 4;
 const WALL_BOUNCE = 0.3;
 const WALL_SCRUB = 0.4;
 /** Steering input slew (per second) toward / back to centre. */
@@ -478,22 +482,22 @@ function interact(karts: KartState[]): void {
 				ux = dx / d;
 				uz = dz / d;
 			}
-			const ia = a.boost > 0 ? 0.5 : 1;
-			const ib = b.boost > 0 ? 0.5 : 1;
-			const wa = ia / (ia + ib);
-			const wb = ib / (ia + ib);
+			// a is pushed along -u, b along +u. Each kart's give along that line
+			// (an inverse mass) is low for being shoved forward: see pushGive.
+			const ga = pushGive(a, -ux, -uz);
+			const gb = pushGive(b, ux, uz);
 			const pen = minD - d;
+			const wa = ga / (ga + gb);
+			const wb = gb / (ga + gb);
 			a.x -= ux * pen * wa;
 			a.z -= uz * pen * wa;
 			b.x += ux * pen * wb;
 			b.z += uz * pen * wb;
 			const rel = (b.vx - a.vx) * ux + (b.vz - a.vz) * uz;
 			if (rel < 0) {
-				const jimp = (-(1 + KART_RESTITUTION) * rel) / (ia + ib);
-				a.vx -= ux * jimp * ia;
-				a.vz -= uz * jimp * ia;
-				b.vx += ux * jimp * ib;
-				b.vz += uz * jimp * ib;
+				const jimp = (-(1 + KART_RESTITUTION) * rel) / (ga + gb);
+				shove(a, -ux * jimp, -uz * jimp);
+				shove(b, ux * jimp, uz * jimp);
 				const hit = -rel;
 				if (hit > a.bump) a.bump = hit;
 				if (hit > b.bump) b.bump = hit;
@@ -502,6 +506,7 @@ function interact(karts: KartState[]): void {
 	}
 	for (let i = 0; i < n; i++) {
 		const k = karts[i] as KartState;
+		// (A shoved kart off the throttle can't reach DRAFT_MIN_SPEED: see shove.)
 		if (inCone[i] && k.grace === 0 && k.boost === 0) {
 			k.draft += DT / DRAFT_CHARGE_TIME;
 			if (k.draft >= 1) {
@@ -511,6 +516,51 @@ function interact(karts: KartState[]): void {
 		} else {
 			k.draft = Math.max(0, k.draft - DT / DRAFT_DECAY_TIME);
 		}
+	}
+}
+
+/**
+ * How readily k gives way to a push along unit (dx, dz): an inverse mass.
+ * Boosting karts are heavier. Being shoved forward meets the kart's own
+ * rolling inertia (PUSH_FORWARD_GIVE), so contact from behind mostly stops
+ * the kart that ran in rather than launching the one it hit; sideways and
+ * slowing pushes act in full (so rebounds never cascade down a queue).
+ */
+function pushGive(k: KartState, dx: number, dz: number): number {
+	const fx = sin(k.yaw);
+	const fz = cos(k.yaw);
+	const f = dx * fx + dz * fz;
+	const g = speedsUp(k, f, fx, fz) ? PUSH_FORWARD_GIVE : 1;
+	return (k.boost > 0 ? 0.5 : 1) * (1 - f * f + g * f * f);
+}
+
+/** Does a push with forward part f speed k up (rather than slow it)? */
+function speedsUp(k: KartState, f: number, fx: number, fz: number): boolean {
+	return f > 0 && k.vx * fx + k.vz * fz >= 0;
+}
+
+/**
+ * Apply contact impulse (jx, jz) to k with the same anisotropy as pushGive.
+ * A kart off the throttle is never shoved past PUSH_IDLE_MAX (or its own
+ * speed, if faster): bumps nudge it, they don't drive it.
+ */
+function shove(k: KartState, jx: number, jz: number): void {
+	const fx = sin(k.yaw);
+	const fz = cos(k.yaw);
+	const m = k.boost > 0 ? 0.5 : 1;
+	let f = jx * fx + jz * fz;
+	const sx = jx - f * fx;
+	const sz = jz - f * fz;
+	if (speedsUp(k, f, fx, fz)) f *= PUSH_FORWARD_GIVE;
+	const sp0 = Math.sqrt(k.vx * k.vx + k.vz * k.vz);
+	k.vx += (f * fx + sx) * m;
+	k.vz += (f * fz + sz) * m;
+	if (k.boost > 0 || (k.buttons & Button.Accel && k.stall === 0)) return;
+	const lim = Math.max(sp0, PUSH_IDLE_MAX);
+	const sp1 = Math.sqrt(k.vx * k.vx + k.vz * k.vz);
+	if (sp1 > lim) {
+		k.vx *= lim / sp1;
+		k.vz *= lim / sp1;
 	}
 }
 
