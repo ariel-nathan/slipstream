@@ -264,20 +264,12 @@ kbd {
 	flex-direction: column;
 	align-items: flex-start;
 }
-.eyebrow {
-	font-size: 13px;
-	font-weight: 650;
-	letter-spacing: 0.32em;
-	text-transform: uppercase;
-	color: var(--dim);
-	margin: 0 0 6px 6px;
-	animation: rise 0.9s var(--ease) 0.15s both;
-}
 .wordmark {
 	position: relative;
 	margin: 0 0 30px -0.04em;
 	padding: 0 0.12em 0.12em 0;
-	font-size: clamp(64px, 12.5vw, 184px);
+	font-size: clamp(56px, 11vw, 150px);
+	white-space: nowrap;
 	font-weight: 900;
 	line-height: 0.92;
 	letter-spacing: -0.058em;
@@ -1354,10 +1346,6 @@ html.paused .hud {
 	.hint {
 		display: none;
 	}
-	.eyebrow {
-		font-size: 11px;
-		letter-spacing: 0.22em;
-	}
 	.place-n {
 		font-size: 60px;
 	}
@@ -1396,9 +1384,6 @@ html.paused .hud {
 	}
 }
 @media (max-height: 520px) {
-	.eyebrow {
-		display: none;
-	}
 	.wordmark {
 		font-size: clamp(48px, 9vw, 96px);
 		margin-bottom: 14px;
@@ -1422,7 +1407,6 @@ html.calm .wordmark {
 	mask-image: none;
 }
 html.calm .wordmark::after,
-html.calm .eyebrow,
 html.calm .track-card,
 html.calm .title-actions,
 html.calm .hint,

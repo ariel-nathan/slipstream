@@ -73,7 +73,6 @@ export class TitleScreen extends Screen {
 			h(
 				"div",
 				"title-main",
-				h("div", "eyebrow", "kart racing, one curve at a time"),
 				word,
 				h(
 					"div",
