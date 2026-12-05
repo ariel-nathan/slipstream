@@ -18,6 +18,24 @@
  */
 import { DT, TICK_RATE } from "./constants.ts";
 import { clamp, cos, hash01, mod, sin } from "./math.ts";
+import { grantBoost } from "./mechanics/boost.ts";
+import { canSee, isNight } from "./mechanics/night.ts";
+import {
+	BOT_HOLD_RANGE,
+	eddyLife,
+	eddySize,
+	FAN_LATS,
+	FAN_STAGGER,
+	MAX_ALL_THINGS,
+	MAX_ITEM_LEVEL,
+	SQUALL_LATS,
+	SQUALL_SPEED,
+	TAILWIND_LEVEL,
+	TWIN_OFFSET,
+	TWIN_SPREAD,
+} from "./mechanics/power.ts";
+import { classTuning } from "./mechanics/speedclass.ts";
+import { reward, SURGE_HIT_FILL, shielded } from "./mechanics/surge.ts";
 import { deltaS, emptyTrackSample, sampleTrack } from "./track.ts";
 import {
 	Button,
@@ -147,8 +165,13 @@ function buildPodSpots(track: Track): PodSpot[] {
 export function initItems(world: World, track: Track): void {
 	world.pods = world.items ? podSpots(track).map(() => 0) : [];
 	world.things = world.items
-		? Array.from({ length: MAX_THINGS }, emptyThing)
+		? Array.from({ length: thingSlots(world.rules.power) }, emptyThing)
 		: [];
+}
+
+/** Item slots in a world (more with the item power rule). */
+export function thingSlots(power: boolean): number {
+	return power ? MAX_ALL_THINGS : MAX_THINGS;
 }
 
 export function emptyThing(): ItemThing {
@@ -227,39 +250,110 @@ export function useItem(
 		return;
 	const item = k.item;
 	k.item = Item.None;
+	// Item power: the level the item was charged to (always 1 without it).
+	const level = world.rules.power ? Math.max(1, k.itemLevel) : 1;
+	k.itemLevel = 0;
 	const hx = sin(k.yaw);
 	const hz = cos(k.yaw);
 	if (item === Item.Tailwind) {
-		k.boost = Math.max(k.boost, TAILWIND_TICKS);
+		const ticks = Math.round(TAILWIND_TICKS * (TAILWIND_LEVEL[level] ?? 1));
+		grantBoost(world.rules, k, ticks);
 		k.vx += hx * TAILWIND_KICK;
 		k.vz += hz * TAILWIND_KICK;
+		if (level >= 3) k.ram = ticks;
 		return;
 	}
 	const back = (b & Button.Brake) !== 0;
 	sampleTrack(track, k.s, S);
 	const half = S.width / 2 - 1;
-	const t = slot(world.things);
-	t.owner = k.id;
-	t.age = 0;
-	t.lat = clamp(k.lateral, -half, half);
+	const lat0 = clamp(k.lateral, -half, half);
 	if (item === Item.Gust) {
 		// Along the kart's heading, decomposed into the track frame.
 		const along = hx * S.tx + hz * S.tz;
 		const side = hx * S.rx + hz * S.rz;
 		const dir = back ? -1 : 1;
 		const sign = dir * (along >= 0 ? 1 : -1);
-		t.kind = Item.Gust;
-		t.vs = sign * Math.max(Math.abs(along), 0.5) * GUST_SPEED;
-		t.vl = clamp(dir * side * GUST_SPEED, -GUST_MAX_LAT, GUST_MAX_LAT);
-		t.s = mod(k.s + sign * 2.4, track.length);
-		t.bounces = GUST_BOUNCES;
-	} else {
-		t.kind = Item.Eddy;
-		t.vs = 0;
-		t.vl = 0;
-		t.s = mod(k.s + (back ? EDDY_TOSS : -EDDY_DROP), track.length);
-		t.bounces = 0;
+		// Gusts keep pace with the speed class (rules.speedClass).
+		const speed = GUST_SPEED * classTuning(world.rules.speedClass).speed;
+		const vs = sign * Math.max(Math.abs(along), 0.5) * speed;
+		const vl = clamp(dir * side * speed, -GUST_MAX_LAT, GUST_MAX_LAT);
+		const s = mod(k.s + sign * 2.4, track.length);
+		if (level === 1) throwGust(world, k, s, lat0, vs, vl, GUST_BOUNCES);
+		else if (level === 2)
+			for (const d of [-1, 1])
+				throwGust(
+					world,
+					k,
+					s,
+					clamp(lat0 + d * TWIN_OFFSET, -half, half),
+					vs,
+					vl + d * TWIN_SPREAD,
+					GUST_BOUNCES,
+				);
+		else
+			for (const d of SQUALL_LATS)
+				throwGust(
+					world,
+					k,
+					s,
+					clamp(lat0 + d, -half, half),
+					vs * SQUALL_SPEED,
+					0,
+					0,
+				);
+		return;
 	}
+	const s = mod(k.s + (back ? EDDY_TOSS : -EDDY_DROP), track.length);
+	if (level === 1) dropEddy(world, k, s, lat0, 0);
+	else if (level === 2) dropEddy(world, k, s, lat0, 2);
+	else
+		for (const d of FAN_LATS)
+			dropEddy(
+				world,
+				k,
+				mod(s - (d !== 0 ? FAN_STAGGER : 0) * (back ? -1 : 1), track.length),
+				clamp(lat0 + d, -half, half),
+				0,
+			);
+}
+
+function throwGust(
+	world: World,
+	k: KartState,
+	s: number,
+	lat: number,
+	vs: number,
+	vl: number,
+	bounces: number,
+): void {
+	const t = slot(world.things);
+	t.owner = k.id;
+	t.age = 0;
+	t.kind = Item.Gust;
+	t.s = s;
+	t.lat = lat;
+	t.vs = vs;
+	t.vl = vl;
+	t.bounces = bounces;
+}
+
+/** An eddy at (s, lat); `bounces` = 2 marks a big one (item power L2). */
+function dropEddy(
+	world: World,
+	k: KartState,
+	s: number,
+	lat: number,
+	bounces: number,
+): void {
+	const t = slot(world.things);
+	t.owner = k.id;
+	t.age = 0;
+	t.kind = Item.Eddy;
+	t.s = s;
+	t.lat = lat;
+	t.vs = 0;
+	t.vl = 0;
+	t.bounces = bounces;
 }
 
 /**
@@ -284,7 +378,7 @@ export function stepItems(world: World, track: Track): void {
 		if (t.kind === 0) continue;
 		t.age++;
 		if (t.kind === Item.Eddy) {
-			if (t.age >= EDDY_LIFE) t.kind = 0;
+			if (t.age >= EDDY_LIFE * eddyLife(t.bounces)) t.kind = 0;
 			continue;
 		}
 		if (t.age >= GUST_LIFE) {
@@ -312,6 +406,8 @@ export function stepItems(world: World, track: Track): void {
 			const b = things[j] as ItemThing;
 			if (b.kind === 0 || (a.kind !== Item.Gust && b.kind !== Item.Gust))
 				continue;
+			// Thrown together (item power twins, squalls) they don't cancel.
+			if (a.owner === b.owner && a.age === b.age) continue;
 			if (
 				Math.abs(deltaS(track, a.s, b.s)) < 1.6 &&
 				Math.abs(a.lat - b.lat) < 1.6
@@ -331,12 +427,23 @@ export function stepItems(world: World, track: Track): void {
 			if (k.finishTick >= 0 || k.grace > 0 || k.hit > 0 || k.air > HIT_AIR)
 				continue;
 			if (k.id === t.owner && t.age < safe) continue;
+			const size = t.kind === Item.Eddy ? eddySize(t.bounces) : 1;
 			if (
-				Math.abs(deltaS(track, t.s, k.s)) < HIT_S &&
-				Math.abs(k.lateral - t.lat) < HIT_LAT
+				Math.abs(deltaS(track, t.s, k.s)) < HIT_S * size &&
+				Math.abs(k.lateral - t.lat) < HIT_LAT * size
 			) {
-				knock(k);
 				t.kind = 0;
+				// Surge shield: soaks the hit.
+				if (world.rules.surge && shielded(k)) break;
+				knock(k);
+				if (world.rules.power) {
+					k.item = Item.None;
+					k.itemLevel = 0;
+					k.itemRoll = 0;
+				}
+				const by = karts[t.owner];
+				if (world.rules.surge && by && by !== k)
+					reward(world.rules, by, 0, SURGE_HIT_FILL);
 				break;
 			}
 		}
@@ -345,8 +452,16 @@ export function stepItems(world: World, track: Track): void {
 	// Pickups.
 	if (world.phase !== "racing") return;
 	const spots = podSpots(track);
+	const power = world.rules.power;
 	for (const k of karts) {
-		if (k.item !== Item.None || k.finishTick >= 0) continue;
+		if (k.finishTick >= 0) continue;
+		// Item power: another pod levels the held item up (after its roll).
+		const levelUp =
+			power &&
+			k.item !== Item.None &&
+			k.itemRoll === 0 &&
+			k.itemLevel < MAX_ITEM_LEVEL;
+		if (k.item !== Item.None && !levelUp) continue;
 		for (let i = 0; i < spots.length; i += POD_ROW) {
 			const row = spots[i] as PodSpot;
 			if (Math.abs(deltaS(track, row.s, k.s)) >= PICK_S) continue;
@@ -354,8 +469,12 @@ export function stepItems(world: World, track: Track): void {
 				if ((pods[j] as number) > 0) continue;
 				if (Math.abs((spots[j] as PodSpot).lat - k.lateral) < PICK_LAT) {
 					pods[j] = POD_RESPAWN_TICKS;
-					k.item = rollItem(world, track, k);
-					k.itemRoll = ITEM_ROLL_TICKS;
+					if (levelUp) k.itemLevel++;
+					else {
+						k.item = rollItem(world, track, k);
+						k.itemRoll = ITEM_ROLL_TICKS;
+						if (power) k.itemLevel = 1;
+					}
 					break;
 				}
 			}
@@ -382,11 +501,15 @@ export function botItemLat(
 ): number {
 	if (!world.items || world.phase !== "racing") return lat;
 	const seed = track.seed | 0;
-	if (k.item === Item.None) {
+	// Headlights rule at night: bots only react to what their lights show.
+	const night = world.rules.headlights && isNight(world, track);
+	if (k.item === Item.None || wantsLevel(world, k)) {
 		const spots = podSpots(track);
 		for (let i = 0; i < spots.length; i += POD_ROW) {
-			const ds = deltaS(track, k.s, (spots[i] as PodSpot).s);
+			const row0 = spots[i] as PodSpot;
+			const ds = deltaS(track, k.s, row0.s);
 			if (ds < 4 || ds > 40) continue;
+			if (!canSee(world.rules, night, track, k, row0.s, lat)) break;
 			// Go for it or not: decided afresh for each row, every lap.
 			const row = i / POD_ROW + 977 * Math.max(0, k.lap);
 			if (hash01(seed * 131 + row, k.id, 0x9d) >= 0.35 + 0.65 * skill) break;
@@ -409,6 +532,7 @@ export function botItemLat(
 		if (t.kind !== Item.Eddy) continue;
 		const ds = deltaS(track, k.s, t.s);
 		if (ds < 3 || ds > 32 || Math.abs(t.lat - lat) > 2.4) continue;
+		if (!canSee(world.rules, night, track, k, t.s, t.lat)) continue;
 		// Seen or not: decided once per eddy (keyed by when it appeared).
 		const born = world.tick - t.age;
 		if (hash01(seed, k.id * 64 + i, born) > 0.3 + 0.65 * skill) continue;
@@ -418,6 +542,26 @@ export function botItemLat(
 		lat = goLeft ? left : right;
 	}
 	return lat;
+}
+
+/** Item power: k holds an item it could still level up. */
+function wantsLevel(world: World, k: KartState): boolean {
+	return (
+		world.rules.power &&
+		k.item !== Item.None &&
+		k.itemRoll === 0 &&
+		k.itemLevel < MAX_ITEM_LEVEL
+	);
+}
+
+/** Is a pod row between 4 m and `range` m ahead of k? */
+function podRowAhead(track: Track, k: KartState, range: number): boolean {
+	const spots = podSpots(track);
+	for (let i = 0; i < spots.length; i += POD_ROW) {
+		const ds = deltaS(track, k.s, (spots[i] as PodSpot).s);
+		if (ds > 4 && ds < range) return true;
+	}
+	return false;
 }
 
 /**
@@ -441,6 +585,8 @@ export function botItemButtons(
 		k.finishTick >= 0
 	)
 		return 0;
+	// Item power: keep it for a level-up if a pod row is coming.
+	if (wantsLevel(world, k) && podRowAhead(track, k, BOT_HOLD_RANGE)) return 0;
 	const seed = track.seed | 0;
 	const window = Math.floor(world.tick / 6);
 	if (hash01(seed, window, k.id + 0x1e) > 0.25 + 0.6 * skill) return 0;

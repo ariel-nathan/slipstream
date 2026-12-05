@@ -8,10 +8,13 @@ import {
 	Button,
 	botInput,
 	COUNTDOWN_TICKS,
+	classTuning,
+	duskLevel,
 	emptyKartView,
 	generateTrack,
 	type Input,
 	interpolateKart,
+	isNight,
 	type KartState,
 	type KartView,
 	START_GOOD_BOOST_TICKS,
@@ -166,6 +169,8 @@ audio.setMusicVolume(settings.musicVolume);
 audio.calm = settings.calm;
 const hud = new Hud(ui);
 hud.calm = settings.calm;
+hud.rules.calm = settings.calm;
+hud.rules.onSurge = (held) => controls.setSurge(held);
 const tips = new Tips(settings.tips);
 hud.el.append(tips.el);
 const ghost = new GhostRacer();
@@ -293,6 +298,7 @@ try {
 		karts: KARTS,
 		name: settings.name,
 		items: settings.items,
+		rules: settings.rules,
 		looks: playerLooks,
 	});
 	renderer = await createRenderer(canvas, session.track, {
@@ -473,7 +479,7 @@ function startRace(newSeed?: number) {
 		return;
 	}
 	if (newSeed !== undefined) setSeed(newSeed);
-	session.restart(seed, settings.items);
+	session.restart(seed, settings.items, settings.rules);
 	markRestart();
 	enterRace();
 }
@@ -492,6 +498,7 @@ function enterRace() {
 	startJudged = false;
 	controls.reset();
 	hud.clearTransient();
+	hud.rules.reset();
 	results.resetRows();
 	finishAt = 0;
 	wrongWayTime = 0;
@@ -517,7 +524,7 @@ function goTitle(newSeed?: number) {
 	}
 	if (newSeed !== undefined) setSeed(newSeed);
 	dropReplay();
-	session.restart(seed, settings.items);
+	session.restart(seed, settings.items, settings.rules);
 	syncTrack();
 	tracker.reset();
 	tips.reset();
@@ -525,6 +532,7 @@ function goTitle(newSeed?: number) {
 	itemFx.reset();
 	markRestart();
 	hud.clearTransient();
+	hud.rules.reset();
 	setPaused(false);
 	overlay = null;
 	mode = "title";
@@ -802,6 +810,7 @@ function enterLobby() {
 	tracker.reset();
 	itemFx.reset();
 	hud.clearTransient();
+	hud.rules.reset();
 	setPaused(false);
 	overlay = null;
 	mode = "lobby";
@@ -1153,6 +1162,7 @@ settingsScreen.onChange = (s, key) => {
 		case "calm":
 			renderer.setOptions({ calm: s.calm });
 			hud.calm = s.calm;
+			hud.rules.calm = s.calm;
 			audio.calm = s.calm;
 			root.classList.toggle("calm", s.calm);
 			break;
@@ -1199,8 +1209,9 @@ controls.onDeviceChange = () => {
 
 /**
  * Esc / B / Start outside a race: close the open menu, take back a Ready in
- * the lobby, or leave the results / a lost room for the title (in a room
- * that means leaving it, like the "Leave room" button). False: nothing to do.
+ * the lobby, or leave the results (not on Start) / a lost room for the title
+ * (in a room that means leaving it, like the "Leave room" button). False:
+ * nothing to do.
  */
 function menuBack(): boolean {
 	if (overlay === "settings") closeSettings();
@@ -1216,7 +1227,7 @@ function menuBack(): boolean {
 	return true;
 }
 
-controls.onAction = (a: MenuAction, device) => {
+controls.onAction = (a: MenuAction, device, key) => {
 	if (device !== "keyboard") audio.unlock();
 	if (mode === "replay" && !overlay) {
 		replayAction(a, device);
@@ -1232,7 +1243,9 @@ controls.onAction = (a: MenuAction, device) => {
 		return;
 	if (a === "pause") {
 		if (mode === "race" && !overlay) openPause();
-		else menuBack();
+		// Start / P mashed at the finish (the results replace the pause menu)
+		// must not leave the results: only Esc / B / Backspace do.
+		else if (mode !== "results" || overlay || key === "Escape") menuBack();
 		return;
 	}
 	const screen = activeScreen();
@@ -1561,6 +1574,10 @@ function frame(now: number) {
 	)
 		staleUntil = 0;
 	const fresh = staleUntil === 0;
+	// Solo: the worker's restart reports the new race id only after
+	// enterRace() ran, so the race on screen is known once frames are fresh
+	// (its results and Watch replay ask for it). Online, watchRoom decides.
+	if (fresh && !room && mode === "race") shownRace = raceOf();
 	// Spectators get no lap/finish callouts for the kart they watch.
 	if (fresh) tracker.observe(curr, local, mode === "race" && !spectating);
 	let startResult: StartResult | null = null;
@@ -1623,18 +1640,31 @@ function frame(now: number) {
 				innerHeight,
 			),
 		});
-	} else
+	} else {
+		// Rules visuals and the night look follow the world on screen; the
+		// headlights rule hides items outside the watched kart's beam.
+		const rw = rf ? rf.curr : curr;
+		const rt = rf && replay ? replay.track : track;
 		renderer.render({
 			karts: shown,
 			focus,
 			dt,
 			ghost: ghostView,
+			rules: {
+				world: rw,
+				night: duskLevel(rw, rt),
+				focus:
+					(mode === "race" || mode === "replay") && focus >= 0
+						? (rw.karts[focus] ?? null)
+						: null,
+			},
 			items: rf
 				? { prev: rf.prev, curr: rf.curr, alpha: rf.alpha }
 				: { prev, curr, alpha },
 			camera: rf?.shot?.pose ?? null,
 			looks: shownLooks,
 		});
+	}
 
 	// Attract mode loops forever.
 	if (mode === "title") {
@@ -1645,7 +1675,7 @@ function frame(now: number) {
 		if ((curr.phase === "finished" || t > ATTRACT_MAX_S) && again) {
 			attractRestartRace = raceOf();
 			attractRestartAt = now;
-			session.restart(seed, settings.items);
+			session.restart(seed, settings.items, settings.rules);
 			tracker.reset();
 		}
 	}
@@ -1673,9 +1703,25 @@ function frame(now: number) {
 			boosting: mv.boosting,
 			wrongWay: wrongWayTime > 0.7,
 		});
+		hud.rules.update({
+			rules: curr.rules,
+			night: isNight(curr, track),
+			sparks: me.sparks,
+			draft: me.draft,
+			glow: me.glow,
+			bumpCool: me.bumpCool,
+			boost: me.boost,
+			surge: me.surge,
+			surgeHold: me.surgeHold,
+			device: controls.device,
+		});
 		// Input feel: smooth keys' speed limit, mouse recentre on respawn.
 		const vf = me.vx * Math.sin(me.yaw) + me.vz * Math.cos(me.yaw);
-		controls.setKartState(vf / VMAX, me.drift !== 0, me.grace > lastGrace);
+		controls.setKartState(
+			vf / (VMAX * classTuning(curr.rules.speedClass).speed),
+			me.drift !== 0,
+			me.grace > lastGrace,
+		);
 		lastGrace = me.grace;
 		steerBar.update(
 			settings.mouseSteer &&
@@ -1690,6 +1736,7 @@ function frame(now: number) {
 			enabled: curr.items && !spectating,
 			item: me.item,
 			roll: me.itemRoll,
+			level: curr.rules.power ? me.itemLevel : 0,
 			device: controls.device,
 		});
 		hud.minimap.draw(views, local);

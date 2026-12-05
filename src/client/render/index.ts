@@ -16,6 +16,8 @@
 //   scenery.ts    instanced trees/rocks/bushes + landmarks
 //   karts.ts      instanced karts + per-kart effects
 //   items.ts      instanced item pods, gusts and eddies + their particles
+//   features.ts   track features: mud, oil, pads, sweepers, jump markings,
+//                 warning signs + their particles
 //   ghost.ts      translucent best-lap ghost kart (visual only)
 //   particles.ts  CPU-simulated instanced glow / puff particles
 //   camera.ts     chase + orbit camera
@@ -23,21 +25,24 @@
 import { fog } from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { Looks } from "../../net/looks.ts";
-import type { KartView, Track } from "../../sim/index.ts";
+import { emptyKartView, type KartView, type Track } from "../../sim/index.ts";
 import type { Tier } from "../quality.ts";
 import { trackEnv } from "../theme.ts";
 import { ChaseCamera } from "./camera.ts";
 import { asyncPipelines } from "./compile.ts";
+import { buildFeatureMesh, createFeatureRig } from "./features.ts";
 import { createGhost, type GhostView } from "./ghost.ts";
 import { type ImpactKind, Impacts } from "./impact.ts";
 import { createItems, type ItemsFrame } from "./items.ts";
 import { createKarts, type KartEffect } from "./karts.ts";
-import { LOOKS, type Mood } from "./looks.ts";
+import { LOOKS, type Mood, withMood } from "./looks.ts";
 import { CEL, celFogFactor, createMaterials } from "./materials.ts";
+import { createNightLook } from "./nightlook.ts";
 import { createPalette, fillPalette, themeColors } from "./palette.ts";
 import { Particles } from "./particles.ts";
 import { createPost, type Post, type PostUniforms } from "./post.ts";
 import { hash2 } from "./rng.ts";
+import { createRuleFx, type RulesFrame } from "./rulesfx.ts";
 import { buildScenery, type Scenery } from "./scenery.ts";
 import { createSunShadows } from "./shadows.ts";
 import { createSky, SKY_RADIUS } from "./sky.ts";
@@ -89,6 +94,11 @@ export interface RenderFrame {
 	 * draw the classic kart in its id colour.
 	 */
 	looks?: readonly Looks[];
+	/**
+	 * Optional: race rules visuals (sparks, neon lanes) and the night look
+	 * (lamps, kart lights, moonlit sky). Absent = daylight, no rule visuals.
+	 */
+	rules?: RulesFrame | null;
 }
 
 /** A fixed camera pose for one frame: position, look-at point, FOV (degrees). */
@@ -167,6 +177,8 @@ interface World {
 	terrain: Terrain;
 	trackMeshes: TrackMeshes;
 	scenery: Scenery;
+	/** Static feature decals and signs (null: the track has none). */
+	features: THREE.Mesh | null;
 	group: THREE.Group;
 }
 
@@ -222,6 +234,8 @@ export async function createRenderer(
 
 	const sky = createSky(sunDir);
 	scene.add(sky.mesh);
+	const rulesFx = createRuleFx();
+	scene.add(rulesFx.group);
 
 	const chase = new ChaseCamera(1);
 	const camera = chase.camera;
@@ -232,6 +246,8 @@ export async function createRenderer(
 	scene.add(karts.group);
 	const items = createItems(mats.paint);
 	scene.add(items.group);
+	const featureRig = createFeatureRig(mats.paint);
+	scene.add(featureRig.group);
 	const ghost = createGhost(palette);
 	scene.add(ghost.group);
 
@@ -295,6 +311,8 @@ export async function createRenderer(
 		sky.setColors(_c.setHex(m.sky.zenith), _c2.setHex(m.sky.horizon));
 		uniforms.ink.value.setHex(m.ink);
 	};
+	/** Night (race rules time of day): blends the day mood to NIGHT_LOOK. */
+	const night = createNightLook(applyMood, (t) => sky.setNight(t));
 
 	/**
 	 * Environment look: palette, uniforms and lights only (the materials and
@@ -309,18 +327,19 @@ export async function createRenderer(
 		terrainMats.setTheme(theme, look);
 		roadMat.setLook(look.road);
 		mats.sway.value = look.scenery.sway;
-		applyMood(look);
-		if (meadow) {
-			// Sky: a gentle hue swing around the cyan, a warmer horizon in autumn.
-			sky.setColors(
-				new THREE.Color(look.sky.zenith).offsetHSL(
-					(t.theme.hue - 0.5) * 0.04,
-					0,
-					0,
-				),
-				new THREE.Color(theme.autumn ? 0xf4e6cf : look.sky.horizon),
-			);
-		}
+		// Meadow sky: a gentle hue swing around the cyan, warmer in autumn.
+		const mood = meadow
+			? withMood(look, {
+					sky: {
+						zenith: _c
+							.setHex(look.sky.zenith)
+							.offsetHSL((t.theme.hue - 0.5) * 0.04, 0, 0)
+							.getHex(),
+						horizon: theme.autumn ? 0xf4e6cf : look.sky.horizon,
+					},
+				})
+			: look;
+		applyMood(mood);
 		// Sun direction from the seed: varied azimuth, height per environment.
 		const az = hash2(t.seed, 7, 3) * Math.PI * 2;
 		const [el0, elSpan] = look.light.elevation;
@@ -333,6 +352,7 @@ export async function createRenderer(
 		sky.sunDir.copy(sunDir);
 		// Only the direction matters: the shadow cascades place themselves.
 		sun.position.copy(sunDir).multiplyScalar(200);
+		night.capture(mood);
 	};
 
 	/**
@@ -345,6 +365,7 @@ export async function createRenderer(
 		w.trackMeshes.dispose();
 		w.terrain.dispose();
 		w.scenery.dispose();
+		w.features?.geometry.dispose();
 		// geometry.dispose() frees only the vertex buffers: a mesh's render
 		// objects (bind groups, uniform buffers, node state, and a strong ref
 		// to the geometry's arrays) go only when the mesh or its material is
@@ -382,13 +403,18 @@ export async function createRenderer(
 				times.scenery += ms;
 			},
 		);
+		yield;
+		const features = buildFeatureMesh(t, mats.world);
 		const group = new THREE.Group();
 		group.name = "world";
 		group.add(terrain.group, trackMeshes.group, scenery.group);
-		return { track: t, info, terrain, trackMeshes, scenery, group };
+		if (features) group.add(features);
+		return { track: t, info, terrain, trackMeshes, scenery, features, group };
 	}
 	/** World under construction (replaces the shown one once built). */
 	let building: Generator<void, World, void> | null = null;
+	/** Built world waiting for the current warm-up to settle (see render). */
+	let ready: World | null = null;
 	/** Runs the build for up to `budget` ms; returns the world once done. */
 	const stepBuild = (budget: number): World | null => {
 		const end = performance.now() + budget;
@@ -410,6 +436,7 @@ export async function createRenderer(
 			retired = { world, frames: 2 };
 		}
 		applyTheme(w.track);
+		rulesFx.setTrack(w.track);
 		roadMat.setTrack(w.track.length, w.track.gates[0] ?? 0);
 		scene.add(w.group);
 		world = w;
@@ -454,6 +481,8 @@ export async function createRenderer(
 	const warm = async (offscreen: boolean) => {
 		particles.primeForCompile();
 		items.prime(orbitAt.x, orbitAt.y, orbitAt.z);
+		featureRig.prime(orbitAt.x, orbitAt.y, orbitAt.z);
+		rulesFx.prime(orbitAt.x, orbitAt.y, orbitAt.z);
 		ghost.prime();
 		const culled: THREE.Object3D[] = [];
 		scene.traverse((o) => {
@@ -490,12 +519,33 @@ export async function createRenderer(
 	 * come out blank.
 	 */
 	let syncFrame = false;
+	/**
+	 * The quality tier asked for. Nothing that a warm-up is compiling (post
+	 * chain, particles, world) may be freed while it runs: its pipeline would
+	 * never settle (WebGL polls a deleted program forever) and the warm-up
+	 * with it. A switch asked for meanwhile waits for the warm-up to end, and
+	 * only the last one asked for is applied (rapid clicks: one rebuild).
+	 */
+	let wantQuality = options.quality;
+	const applyQuality = () => {
+		if (warming || wantQuality === options.quality) return;
+		options.quality = wantQuality;
+		post.dispose();
+		post = createPost(renderer, scene, camera, options.quality, uniforms);
+		updateThickness();
+		applyShadowQuality();
+		makeParticles();
+		if (ready) disposeWorld(ready);
+		ready = null;
+		building = buildWorld(currentTrack);
+	};
 	const startWarm = () => {
 		holdUntil = performance.now() + 2000;
 		const w = warm(true).finally(() => {
 			if (warming === w) {
 				warming = null;
 				syncFrame = true;
+				applyQuality();
 			}
 		});
 		warming = w;
@@ -516,7 +566,10 @@ export async function createRenderer(
 		warming = bootWarm;
 		holdUntil = 0;
 		void bootWarm.finally(() => {
-			if (warming === bootWarm) warming = null;
+			if (warming === bootWarm) {
+				warming = null;
+				applyQuality();
+			}
 		});
 	}
 
@@ -582,7 +635,12 @@ export async function createRenderer(
 	return {
 		capabilities: { orbit: true, ...describeGpu(renderer) },
 		get busy() {
-			return building !== null || warming !== null;
+			return (
+				building !== null ||
+				ready !== null ||
+				warming !== null ||
+				wantQuality !== options.quality
+			);
 		},
 		render(frame) {
 			const dt = Math.max(0, Math.min(frame.dt, 0.1));
@@ -592,7 +650,14 @@ export async function createRenderer(
 			if (building) {
 				const built = stepBuild(10);
 				if (!built) return;
-				showWorld(built);
+				ready = built;
+			}
+			if (ready) {
+				// Showing it retires the shown world, whose pipelines a warm-up
+				// still in flight may be compiling: wait for that to settle.
+				if (warming) return;
+				showWorld(ready);
+				ready = null;
 				startWarm();
 			}
 			if (warming && performance.now() < holdUntil) return;
@@ -609,7 +674,7 @@ export async function createRenderer(
 			const adt = dt * impacts.animScale;
 			animTime += adt;
 			karts.update(
-				frame.karts,
+				withSpin(frame.karts),
 				dt,
 				animTime,
 				particles,
@@ -617,7 +682,17 @@ export async function createRenderer(
 				frame.looks,
 			);
 
-			items.update(frame.items ?? null, w.track, animTime, particles);
+			const rules = frame.rules ?? null;
+			night.apply(rules?.night ?? 0);
+			rulesFx.update(rules, w.track, frame.karts, animTime, particles);
+			const see = rulesFx.see(rules, w.track);
+			items.update(
+				frame.items && see ? { ...frame.items, see } : (frame.items ?? null),
+				w.track,
+				animTime,
+				particles,
+			);
+			featureRig.update(frame.items ?? null, w.track, animTime, particles);
 			particles.update(adt, camera.position);
 			if (!k) {
 				const lead =
@@ -686,19 +761,15 @@ export async function createRenderer(
 		setTrack(t) {
 			currentTrack = t;
 			impacts.clear();
+			if (ready) disposeWorld(ready);
+			ready = null;
 			building = buildWorld(t);
 		},
 		setOptions(o) {
-			const prevQ = options.quality;
-			Object.assign(options, o);
-			if (options.quality !== prevQ) {
-				post.dispose();
-				post = createPost(renderer, scene, camera, options.quality, uniforms);
-				updateThickness();
-				applyShadowQuality();
-				makeParticles();
-				building = buildWorld(currentTrack);
-			}
+			const { quality, ...rest } = o;
+			Object.assign(options, rest);
+			if (quality !== undefined) wantQuality = quality;
+			applyQuality();
 		},
 		resize(wd, ht, pr) {
 			width = Math.max(1, wd);
@@ -713,11 +784,15 @@ export async function createRenderer(
 		dispose() {
 			building = null;
 			warmTarget?.dispose();
+			if (ready) disposeWorld(ready);
+			ready = null;
 			if (world) disposeWorld(world);
 			if (retired) disposeWorld(retired.world);
 			post.dispose();
 			karts.dispose();
 			items.dispose();
+			featureRig.dispose();
+			rulesFx.dispose();
 			ghost.dispose();
 			particles.dispose();
 			sky.dispose();
@@ -776,6 +851,33 @@ let packPrev = -1;
 const _c = new THREE.Color();
 const _c2 = new THREE.Color();
 const _pk = new THREE.Vector3();
+
+/**
+ * Air-trick spins (KartView.spin) folded into the yaw the kart models are
+ * drawn with; the camera keeps the plain views. Pooled: no allocation per
+ * frame. (Belongs in karts.ts eventually: a Y rotation by `spin` on the
+ * kart basis, like the item knock.)
+ */
+function withSpin(views: readonly KartView[]): readonly KartView[] {
+	let any = false;
+	for (const v of views) if (v.spin !== 0) any = true;
+	if (!any) return views;
+	spunViews.length = views.length;
+	for (let i = 0; i < views.length; i++) {
+		const v = views[i] as KartView;
+		if (v.spin === 0) {
+			spunViews[i] = v;
+			continue;
+		}
+		spinPool[i] ??= emptyKartView();
+		const c = Object.assign(spinPool[i] as KartView, v);
+		c.yaw = v.yaw + v.spin;
+		spunViews[i] = c;
+	}
+	return spunViews;
+}
+const spinPool: KartView[] = [];
+const spunViews: KartView[] = [];
 
 /** Passes a generator through, adding up the time spent in each step. */
 function* timed<T>(

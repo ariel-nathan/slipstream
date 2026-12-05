@@ -80,6 +80,12 @@ const BASE = {
 	cliff1: 0xc27a5e,
 	cliff2: 0xf0c294,
 	windowLit: 0xffd27a,
+	// track features (render/features.ts)
+	mud: 0x6e4a2c,
+	mudDark: 0x4e3320,
+	oil: 0x1c1628,
+	oilSheen: 0x5c4f8f,
+	padBase: 0x23304f,
 	/** White marker the paint multiplier reads as "full paint". */
 	paint: 0xffffff,
 	paintShade: 0xb8b8b8,

@@ -75,7 +75,7 @@ export interface Mood {
 export type MoodOverride = { [K in keyof Mood]?: Partial<Mood[K]> };
 
 /** `look` with some of its mood replaced (the rest of the look is shared). */
-export function withMood(look: Look, over: MoodOverride): Look {
+export function withMood<T extends Mood>(look: T, over: MoodOverride): T {
 	return {
 		...look,
 		light: { ...look.light, ...over.light },

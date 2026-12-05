@@ -203,7 +203,8 @@ export class Graphics {
 			return;
 		}
 		if (!measure || this.renderer?.busy) {
-			this.governor.restart();
+			// Held frames still show the display's refresh rate.
+			this.governor.idle(ms);
 			return;
 		}
 		const act = this.governor.frame(ms);
