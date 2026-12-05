@@ -2,7 +2,7 @@
  * App shell: boot, title over a live attract race, race → results loop,
  * pause and settings. Talks to the sim only through Session and Renderer.
  */
-import { type Looks, PAINTS, raceLooks } from "../net/looks.ts";
+import { type Looks, looksFromCode, PAINTS, raceLooks } from "../net/looks.ts";
 import type { NetSession, Session } from "../net/session.ts";
 import {
 	Button,
@@ -117,6 +117,19 @@ root.classList.toggle("calm", settings.calm);
 const playerLooks: Looks = loadLooks();
 /** Bumped whenever playerLooks changes (invalidates the race looks cache). */
 let looksVersion = 0;
+/** A shared kart link (?k=CODE, from the garage's Copy look): wear it. */
+const sharedLooks = (() => {
+	const u = new URL(location.href);
+	const code = u.searchParams.get("k");
+	if (code === null) return null;
+	u.searchParams.delete("k");
+	history.replaceState(null, "", u);
+	return looksFromCode(code);
+})();
+if (sharedLooks) {
+	Object.assign(playerLooks, sharedLooks);
+	saveLooks(playerLooks);
+}
 lockGestures();
 linkWebApp();
 const graphics = new Graphics(
@@ -1265,6 +1278,7 @@ if (document.activeElement === document.body || !document.activeElement)
 	title.focusPrimary();
 root.classList.add("ready");
 if (inviteCode) joinLink(inviteCode);
+else if (sharedLooks) openGarage();
 
 function wrongWayScore(k: KartState, t: Track): number {
 	const L = t.length;

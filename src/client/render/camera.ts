@@ -32,7 +32,7 @@ export class ChaseCamera {
 	private pos = new THREE.Vector3();
 	private look = new THREE.Vector3();
 	private yaw = 0;
-	private fov = 70;
+	private fov = 62;
 	private trauma = 0;
 	private time = 0;
 	private mode: "none" | "chase" | "orbit" = "none";
@@ -83,8 +83,9 @@ export class ChaseCamera {
 		} else {
 			this.yaw += wrap(target - this.yaw) * damp(5.5, dt);
 		}
-		const dist = 5.6 + Math.min(speed, 40) * 0.035;
-		const hgt = 2.1 + Math.min(speed, 40) * 0.008;
+		// Close and fairly low with a narrow base FOV, so the driver reads.
+		const dist = 5.0 + Math.min(speed, 40) * 0.035;
+		const hgt = 1.85 + Math.min(speed, 40) * 0.008;
 		const fx = Math.sin(this.yaw);
 		const fz = Math.cos(this.yaw);
 		// Banking: follow the road "up" partly.
@@ -119,7 +120,7 @@ export class ChaseCamera {
 		const boostT = k.boosting ? 1 : 0;
 		this.boostAmount +=
 			(boostT - this.boostAmount) * damp(k.boosting ? 8 : 3, dt);
-		const fovT = 68 + Math.min(speed / 40, 1) * 5 + this.boostAmount * 8;
+		const fovT = 62 + Math.min(speed / 40, 1) * 6 + this.boostAmount * 8;
 		this.fov += (fovT - this.fov) * damp(6, dt);
 
 		// Shake (trauma model), never in calm mode.

@@ -9,6 +9,8 @@ import {
 	LOOKS_KEYS,
 	LOOKS_RANGES,
 	type Looks,
+	looksCode,
+	looksFromCode,
 	raceLooks,
 } from "../src/net/looks.ts";
 import { decodeClient, encodeClient, Msg } from "../src/net/protocol.ts";
@@ -52,4 +54,24 @@ test("looks survive Join; bots never take a player's paint", () => {
 	expect(all[4]).toBe(mine);
 	expect(new Set(all.map((l) => l.paint)).size).toBe(12);
 	expect(raceLooks(123, 12, [])).toEqual(raceLooks(123, 12, []));
+});
+
+test("share codes round-trip; old encodings and junk stay safe", () => {
+	const mine: Looks = {
+		...DEFAULT_LOOKS,
+		helmet: 4,
+		pattern: 2,
+		paint2: 13,
+		finish: 3,
+		accentFinish: 0,
+	};
+	const code = looksCode(mine);
+	expect(code).toMatch(/^[A-Za-z0-9_-]+$/);
+	expect(looksFromCode(code)).toEqual(mine);
+	// A pre-finish (11 byte) encoding gets the new keys at their defaults.
+	const old = looksFromCode(looksCode(mine).slice(0, 15));
+	expect(old?.helmet).toBe(4);
+	expect(old?.pattern).toBe(DEFAULT_LOOKS.pattern);
+	for (const junk of ["", "!!!!", "a".repeat(200), "<script>"])
+		expect(looksFromCode(junk)).toBeNull();
 });

@@ -10,7 +10,8 @@
 // from per-instance animation values (karts.ts), still in the same draw.
 //
 // Paint channels (U offset, read by the kart material): 0 palette colour,
-// 1 primary paint, 2 accent, 3 helmet, 4 visor. Palette "paint" is white, so
+// 1 primary paint, 2 accent, 3 helmet, 4 visor, 5 screen glow (the visor
+// tint at full brightness, emissive: the screen helmet's face). Palette "paint" is white, so
 // a channel on it shows the paint itself; darker texels shade it.
 //
 // Style: chunky rounded forms with smooth normals (they take the toon ramp as
@@ -53,7 +54,7 @@ export const BOB = 0.012;
 export const HIP: [number, number, number] = [0, 0.36, -0.3];
 export const NECK: [number, number, number] = [0, 0.88, -0.3];
 /**
- * Pose part codes: op + 8 * group. Group 1 leans with the torso, group 2
+ * Pose part codes: op + 16 * group. Group 1 leans with the torso, group 2
  * also turns with the head. Ops act about the part's own pivot first.
  */
 export const OP = {
@@ -71,14 +72,25 @@ export const OP = {
 	flutter: 6,
 	/** Big body eyes' pupils (bubble kart): blink and look further. */
 	bigPupil: 7,
+	/**
+	 * Screen-face expressions: each shows only while the instance's
+	 * expression matches (FACE); the neutral eyes also blink.
+	 */
+	face: 8,
+	faceHappy: 9,
+	faceHurt: 10,
+	faceFocus: 11,
 } as const;
+/** Screen-face expressions (kvisor.w): op = OP.face + expression. */
+export const FACE = { neutral: 0, happy: 1, hurt: 2, focus: 3 } as const;
 export const GROUP = { body: 0, torso: 1, head: 2 } as const;
 
-type Ch = 0 | 1 | 2 | 3 | 4;
+type Ch = 0 | 1 | 2 | 3 | 4 | 5;
 const P: Ch = 1;
 const A: Ch = 2;
 const H: Ch = 3;
 const V: Ch = 4;
+const GLOW: Ch = 5;
 
 /** Per-body effect anchors (kart space): exhaust exits and trail points. */
 export interface BodyFx {
@@ -174,7 +186,7 @@ class Gated {
 		op: number = OP.none,
 		pivot: readonly number[] = [0, 0, 0],
 	): this {
-		this.pose = [pivot[0] ?? 0, pivot[1] ?? 0, pivot[2] ?? 0, op + 8 * group];
+		this.pose = [pivot[0] ?? 0, pivot[1] ?? 0, pivot[2] ?? 0, op + 16 * group];
 		return this;
 	}
 
@@ -245,7 +257,7 @@ class Gated {
 
 const BODY_SLOTS: Slot[] = [
 	{ name: "body", range: 4 },
-	{ name: "helmet", range: 4 },
+	{ name: "helmet", range: 5 },
 	{ name: "decal", range: 4 },
 	{ name: "driver", range: 3 },
 ];
@@ -1132,7 +1144,97 @@ function helmets(g: Gated) {
 			A,
 		);
 	}
+	screen(g);
 	g.set();
+}
+
+/**
+ * 4 screen: a rounded, flat-fronted shell with a dark screen in an accent
+ * bezel, round ear pods, and a glowing face that changes with the moment
+ * (neutral eyes that blink, ^ ^ when celebrating, > < when hit, narrowed
+ * eyes when boosting or drifting hard).
+ */
+function screen(g: Gated) {
+	g.set({ helmet: 4 }).part(GROUP.head, OP.none, NECK);
+	const c = HC.clone().add(v3(0, 0.01, 0));
+	const FRONT = 0.19;
+	g.add(
+		blob(0.265, 0.25, 0.27, 0.78, 18, 12, (p) => {
+			if (p.z > FRONT) p.z = FRONT + (p.z - FRONT) * 0.2;
+		}),
+		mat(c.x, c.y, c.z),
+		"paint",
+		H,
+	);
+	const z = c.z + FRONT + 0.014;
+	g.add(slab(0.4, 0.27, 0.02, 0.1), mat(c.x, c.y - 0.01, z), "paint", A, true);
+	g.add(
+		slab(0.35, 0.22, 0.02, 0.08),
+		mat(c.x, c.y - 0.01, z + 0.008),
+		"ink",
+		0,
+		true,
+	);
+	for (const s of [-1, 1]) {
+		g.add(
+			cyl(0.075, 0.075, 0.07, 12),
+			mat(c.x + s * 0.255, c.y - 0.01, c.z - 0.01, 0, 0, Math.PI / 2),
+			"paint",
+			A,
+		);
+		g.add(
+			cyl(0.04, 0.04, 0.08, 8),
+			mat(c.x + s * 0.27, c.y - 0.01, c.z - 0.01, 0, 0, Math.PI / 2),
+			"darkMetal",
+		);
+	}
+	// The face, just proud of the screen.
+	const fz = z + 0.02;
+	const fy = c.y + 0.005;
+	const bar = (len: number, t: number) => slab(len, t, 0.006, t / 2);
+	for (const s of [-1, 1]) {
+		const x = c.x + s * 0.075;
+		g.part(GROUP.head, OP.face, [x, fy, fz]);
+		g.add(slab(0.05, 0.08, 0.006, 0.024), mat(x, fy, fz), "paint", GLOW, true);
+		// ^ ^
+		g.part(GROUP.head, OP.faceHappy, [x, fy, fz]);
+		for (const k of [-1, 1])
+			g.add(
+				bar(0.05, 0.018),
+				mat(x + k * 0.016, fy, fz, 0, 0, -k * 0.75),
+				"paint",
+				GLOW,
+				true,
+			);
+		// > < (pointing at each other)
+		g.part(GROUP.head, OP.faceHurt, [x, fy, fz]);
+		for (const k of [-1, 1])
+			g.add(
+				bar(0.05, 0.018),
+				mat(x, fy + k * 0.014, fz, 0, 0, s * k * 0.6),
+				"paint",
+				GLOW,
+				true,
+			);
+		// Narrowed eyes, inner ends down.
+		g.part(GROUP.head, OP.faceFocus, [x, fy, fz]);
+		g.add(
+			bar(0.062, 0.03),
+			mat(x, fy - 0.01, fz, 0, 0, s * 0.32),
+			"paint",
+			GLOW,
+			true,
+		);
+	}
+	// A little smile when happy.
+	g.part(GROUP.head, OP.faceHappy, [c.x, fy - 0.06, fz]);
+	g.add(
+		new THREE.TorusGeometry(0.03, 0.007, 3, 8, Math.PI),
+		mat(c.x, fy - 0.05, fz, 0, 0, Math.PI),
+		"paint",
+		GLOW,
+		true,
+	);
 }
 
 /** Every body, helmet, driver, decal and number plate in one geometry. */
@@ -1225,7 +1327,7 @@ export function buildWheel(): THREE.BufferGeometry {
 	// 0 classic: paint dish, five chrome spokes and a hub nut.
 	g.set({ wheel: 0 });
 	disc(0.62, 0.9, "paint", A, 14);
-	around(5, () => box(1.0, 0.38, 0.12), 0.32, "chrome", 0, 0, true);
+	around(5, () => box(1.0, 0.38, 0.1), 0.32, "darkMetal", 0, 0, true);
 	disc(0.2, 1.08, "chrome", 0, 6);
 	// 1 disc: a slick with a flat aero cap and a contrasting ring.
 	g.set({ wheel: 1 });

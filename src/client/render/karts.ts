@@ -20,6 +20,7 @@ import {
 	bodyLook,
 	buildBody,
 	buildWheel,
+	FACE,
 	FRONT_W,
 	LEAN_MAX,
 	numberMask,
@@ -37,12 +38,14 @@ import { damp } from "./rng.ts";
 export const MAX_KARTS = 12;
 /**
  * Floats per instance: look gate, primary + number mask, accent + seat
- * bounce, helmet, visor, then the pose (kanim, kanim2; see materials.ts).
+ * bounce, helmet, visor + screen-face expression, the pose (kanim, kanim2;
+ * see materials.ts), then the pattern colour + pattern / finishes (kpat).
  */
-const STRIDE = 28;
+const STRIDE = 32;
 /** Pose offsets in the instance buffer. */
 const BOUNCE = 11;
 const ANIM = 20;
+const EXPR = 19;
 /** Driver pose limits (radians): torso lean into turns, head turn. */
 const DRIVER_LEAN = 0.1;
 const HEAD_TURN = 0.45;
@@ -103,6 +106,8 @@ interface KartFx {
 	hitSide: number;
 	/** Seconds since the kart finished (-1 = racing). */
 	cheerT: number;
+	/** Air-trick spin seen last frame (radians, 0 = none). */
+	prevSpin: number;
 	prevSpeed: number;
 	prevSteer: number;
 }
@@ -152,6 +157,12 @@ const SPARK: [number, number, number][] = [
 	[3.0, 0.35, 2.6], // magenta
 ];
 
+/**
+ * Air-trick spin of a kart view (radians). Read defensively: older views
+ * (and the sim on main) have no such field.
+ */
+const spinOf = (k: KartView) => (k as { spin?: number }).spin ?? 0;
+
 /** One interleaved instance buffer holding every per-kart look attribute. */
 function lookBuffer(geo: THREE.BufferGeometry, count: number) {
 	const buf = new THREE.InstancedInterleavedBuffer(
@@ -168,9 +179,10 @@ function lookBuffer(geo: THREE.BufferGeometry, count: number) {
 	at("kpaint", 4, 4);
 	at("kaccent", 4, 8);
 	at("khelm", 3, 12);
-	at("kvisor", 3, 16);
+	at("kvisor", 4, 16);
 	at("kanim", 4, 20);
 	at("kanim2", 4, 24);
+	at("kpat", 4, 28);
 	return buf;
 }
 
@@ -198,6 +210,7 @@ export function createKarts(kartMat: THREE.Material): KartRig {
 		o: number,
 		look: readonly number[],
 		l: Looks,
+		wheel: boolean,
 	) => {
 		out.set(look, o);
 		rgb(PAINTS[l.paint] ?? 0xffffff, out, o + 4);
@@ -205,15 +218,18 @@ export function createKarts(kartMat: THREE.Material): KartRig {
 		rgb(PAINTS[l.accent] ?? 0xffffff, out, o + 8);
 		rgb(PAINTS[l.helmetPaint] ?? 0xffffff, out, o + 12);
 		rgb(VISORS[l.visor] ?? 0x1f2a4d, out, o + 16);
+		rgb(PAINTS[l.paint2] ?? 0xffffff, out, o + 28);
+		// Patterns are laid out in kart space: bodies only.
+		out[o + 31] = (wheel ? 0 : l.pattern) + 4 * l.finish + 16 * l.accentFinish;
 	};
 	const applyLooks = (i: number, l: Looks) => {
 		const prev = applied[i];
 		if (prev && sameLooks(prev, l)) return;
 		applied[i] = { ...l };
-		write(bodyBuf.array as Float32Array, i * STRIDE, bodyLook(l), l);
+		write(bodyBuf.array as Float32Array, i * STRIDE, bodyLook(l), l, false);
 		const wl = wheelLook(l);
 		for (let w = 0; w < 4; w++)
-			write(wheelBuf.array as Float32Array, (i * 4 + w) * STRIDE, wl, l);
+			write(wheelBuf.array as Float32Array, (i * 4 + w) * STRIDE, wl, l, true);
 		bodyBuf.needsUpdate = true;
 		wheelBuf.needsUpdate = true;
 		const t = TRAILS[l.trail] ?? -1;
@@ -277,6 +293,7 @@ export function createKarts(kartMat: THREE.Material): KartRig {
 		hitT: 0,
 		hitSide: 1,
 		cheerT: -1,
+		prevSpin: 0,
 		prevSpeed: 0,
 		prevSteer: 0,
 	}));
@@ -313,8 +330,18 @@ export function createKarts(kartMat: THREE.Material): KartRig {
 			s.hitSide = Math.random() < 0.5 ? -1 : 1;
 		}
 		s.hitT = Math.max(0, s.hitT - dt);
+		// Air trick: the head lags the spin (spotting, like a dancer) and the
+		// landing kicks the whip and wobbles the driver.
+		const spin = spinOf(k);
+		const spinRate =
+			spin && dt > 0
+				? Math.max(-30, Math.min(30, (spin - s.prevSpin) / dt))
+				: 0;
+		const landed = spin === 0 && s.prevSpin !== 0;
+		s.prevSpin = spin;
 		const drift = k.drift * 0.35;
 		let headT = (steerVis * HEAD_TURN + drift * 0.6) * (0.4 + 0.6 * sp);
+		if (spin) headT = Math.max(-1, Math.min(1, -spinRate * 0.08));
 		if (s.hitT > 0) headT = s.hitSide * LOOK_BACK;
 		else if (c > 0) headT = Math.sin(time * 2.6 + i) * 0.5;
 		s.head += (headT - s.head) * damp(s.hitT > 0 ? 9 : 6, dt);
@@ -347,8 +374,17 @@ export function createKarts(kartMat: THREE.Material): KartRig {
 			const turn = (steerVis - s.prevSteer) / dt;
 			s.swVX += (-acc * 0.012 - s.swX * 90 - s.swVX * 5) * dt;
 			s.swVZ +=
-				(turn * 0.25 - steerVis * sp * 6 - s.swZ * 90 - s.swVZ * 5) * dt;
+				(turn * 0.25 -
+					spinRate * 0.4 -
+					steerVis * sp * 6 -
+					s.swZ * 90 -
+					s.swVZ * 5) *
+				dt;
 			if (k.bump > 0.5) s.swVX += Math.min(3, k.bump * 0.3);
+			if (landed) {
+				s.swVX += 2.5;
+				s.dlean += (i % 2 ? 1 : -1) * 0.12;
+			}
 			s.swX = Math.max(-0.6, Math.min(0.6, s.swX + s.swVX * dt));
 			s.swZ = Math.max(-0.6, Math.min(0.6, s.swZ + s.swVZ * dt));
 		}
@@ -356,7 +392,14 @@ export function createKarts(kartMat: THREE.Material): KartRig {
 		s.prevSteer = steerVis;
 		const bob = Math.sin(time * 17 + i * 1.7) * BOB * sp;
 		const hop = c * Math.abs(Math.sin(time * 6 + i)) * 0.07;
+		// Screen face: hurt after a hit, happy at the finish, focused when
+		// boosting or deep in a drift.
+		let expr: number = FACE.neutral;
+		if (s.hitT > 0) expr = FACE.hurt;
+		else if (c > 0 || spin) expr = FACE.happy;
+		else if (k.boosting || k.driftLevel >= 2) expr = FACE.focus;
 		const o = i * STRIDE;
+		bodyArr[o + EXPR] = expr;
 		bodyArr[o + BOUNCE] = hop + bob * 0.8;
 		bodyArr[o + ANIM] = s.head;
 		bodyArr[o + ANIM + 1] = s.dlean;
@@ -426,6 +469,9 @@ export function createKarts(kartMat: THREE.Material): KartRig {
 				const u = 1 - k.knock;
 				_base.multiply(_r.makeRotationY(Math.PI * 2 * (1 - (1 - u) ** 3)));
 			}
+			// Air trick: a flat spin off a jump (render-only yaw offset).
+			const spin = spinOf(k);
+			if (spin) _base.multiply(_r.makeRotationY(spin));
 
 			_body.copy(_base);
 			_body.multiply(_m.makeTranslation(0, bob, 0));
