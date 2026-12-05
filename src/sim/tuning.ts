@@ -89,6 +89,9 @@ export function maxYawRate(v: number): number {
 	return Math.min(a / TURN_RADIUS_MIN, YAW_CAP, grip / a);
 }
 
+/** Ticks of post-respawn grace: no kart collisions, no drift boosts. */
+export const GRACE_TICKS = Math.round(1.5 * TICK_RATE);
+
 /* ---- Input forgiveness (all in ticks at TICK_RATE). ---- */
 
 /**

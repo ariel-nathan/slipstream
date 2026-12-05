@@ -71,6 +71,7 @@ import {
 import type { Connection } from "../net/transport.ts";
 import {
 	botInput,
+	cleanRules,
 	createWorld,
 	encodeWorld,
 	generateTrack,
@@ -78,7 +79,9 @@ import {
 	LAPS,
 	MAX_KARTS,
 	NEUTRAL_INPUT,
+	type RaceRules,
 	Replay,
+	sameRules,
 	stepWorld,
 	TICK_RATE,
 	type Track,
@@ -134,6 +137,8 @@ export interface RoomOptions {
 	items?: boolean;
 	/** Laps per race (default LAPS). */
 	laps?: number;
+	/** Race rules (default: none). A client Restart may change them (solo). */
+	rules?: Partial<RaceRules> | null;
 	/** Pre-race lobby between races (online rooms). Default false: back to back. */
 	lobby?: boolean;
 	/** What the room is for (lobby rooms; default "private"). See roomRules. */
@@ -273,6 +278,7 @@ export class Room {
 				laps: opts.laps ?? LAPS,
 				items: opts.items ?? true,
 				bots: this.kartCount - 1,
+				rules: cleanRules(opts.rules),
 			},
 			this.kind,
 		);
@@ -382,6 +388,11 @@ export class Room {
 					} else if (this.opts.restart === "anyone" || !othersRacing) {
 						if (m.seed !== null) this.settings.seed = m.seed >>> 0;
 						if (m.items != null) this.settings.items = m.items;
+						if (m.rules)
+							this.settings = cleanSettings(
+								{ ...this.settings, rules: m.rules },
+								this.kind,
+							);
 						this.newRace();
 					}
 					break;
@@ -872,6 +883,7 @@ export class Room {
 			spectators: this.players.filter((o) => o.kart < 0).map((o) => o.name),
 			laps: this.world.laps,
 			looks: [...this.looks],
+			rules: { ...this.world.rules },
 		};
 	}
 
@@ -917,6 +929,7 @@ export class Room {
 		return createWorld(this.track, this.kartCount, {
 			items: this.settings.items,
 			laps: this.settings.laps,
+			rules: this.settings.rules,
 		});
 	}
 
@@ -978,6 +991,7 @@ function sameSettings(a: RoomSettings, b: RoomSettings): boolean {
 		a.seed === b.seed &&
 		a.laps === b.laps &&
 		a.items === b.items &&
-		a.bots === b.bots
+		a.bots === b.bots &&
+		sameRules(cleanRules(a.rules), cleanRules(b.rules))
 	);
 }

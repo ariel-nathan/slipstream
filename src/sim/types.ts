@@ -6,6 +6,8 @@
  * add fields. The sim may ADD fields (never rename/remove the documented ones).
  */
 
+import type { RaceRules } from "./rules.ts";
+
 /** Button bits in Input.buttons. */
 export const Button = {
 	Accel: 1,
@@ -233,6 +235,21 @@ export interface KartState {
 	 * in which items pass through it. See items.ts.
 	 */
 	hit: number;
+	/* ---- Race-rule mechanics (src/sim/mechanics; 0 / unused with default rules). ---- */
+	/** Sparks held (rules.sparks). */
+	sparks: number;
+	/** Slipstream meter, ticks in a wake (rules.draft). */
+	draft: number;
+	/** Neon lane glow meter, ticks (rules.neon). */
+	glow: number;
+	/** Ticks until a bump counts again for sparks / bump trades. */
+	bumpCool: number;
+	/** Velocity change (m/s) this kart took from kart contact this tick. */
+	jolt: number;
+	/** Kart index that caused `jolt`, -1 = none. */
+	joltBy: number;
+	/** This kart's speed into that kart just before the contact, m/s. */
+	joltIn: number;
 }
 
 /**
@@ -262,6 +279,10 @@ export interface World {
 	pods: number[];
 	/** Live gusts and eddies, MAX_THINGS slots (empty when items are off). */
 	things: ItemThing[];
+	/** Optional mechanics for this race (src/sim/rules.ts). */
+	rules: RaceRules;
+	/** Per spark spot (see sparkSpots): ticks until it is back. Empty when sparks are off. */
+	sparks: number[];
 }
 
 /** Renderer-facing, interpolated kart pose. See src/sim/view.ts. */

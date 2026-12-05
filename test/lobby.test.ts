@@ -22,7 +22,7 @@ import {
 	type RaceResult,
 	Room,
 } from "../src/server/room.ts";
-import { LAPS, TICK_RATE } from "../src/sim/index.ts";
+import { cleanRules, LAPS, TICK_RATE } from "../src/sim/index.ts";
 
 const TICK_MS = 1000 / TICK_RATE;
 
@@ -141,7 +141,7 @@ test("everyone ready counts down, races, and the room returns to the lobby with 
 		settings: { seed: 7, laps: 1, items: true, bots: 2 },
 	});
 	run(1);
-	expect(b.lobby().settings).toEqual({
+	expect(b.lobby().settings).toMatchObject({
 		seed: 7,
 		laps: 1,
 		items: true,
@@ -305,6 +305,7 @@ test("a closed room turns away connections that hadn't joined, and other protoco
 		spectators: [],
 		laps: 1,
 		looks: [],
+		rules: cleanRules(null),
 	};
 	const welcome = { type: Msg.Welcome, playerId: 1, time: 0, serverTick: 0 };
 	toClient(
@@ -358,7 +359,7 @@ test("names and settings from the wire are made safe", () => {
 	expect(cleanName("​⁦ ‍")).toBe("Player");
 	expect(
 		cleanSettings({ seed: 1, laps: 0.5, items: true, bots: NaN }, "private"),
-	).toEqual({ seed: 1, laps: 1, items: true, bots: 0 });
+	).toMatchObject({ seed: 1, laps: 1, items: true, bots: 0 });
 	expect(
 		cleanSettings({ seed: 1, laps: NaN, items: true, bots: 99 }, "private"),
 	).toMatchObject({ laps: LAPS, bots: 11 });

@@ -18,6 +18,9 @@
  */
 import { DT, TICK_RATE } from "./constants.ts";
 import { clamp, cos, hash01, mod, sin } from "./math.ts";
+import { grantBoost } from "./mechanics/boost.ts";
+import { canSee, isNight } from "./mechanics/night.ts";
+import { classTuning } from "./mechanics/speedclass.ts";
 import { deltaS, emptyTrackSample, sampleTrack } from "./track.ts";
 import {
 	Button,
@@ -230,7 +233,7 @@ export function useItem(
 	const hx = sin(k.yaw);
 	const hz = cos(k.yaw);
 	if (item === Item.Tailwind) {
-		k.boost = Math.max(k.boost, TAILWIND_TICKS);
+		grantBoost(world.rules, k, TAILWIND_TICKS);
 		k.vx += hx * TAILWIND_KICK;
 		k.vz += hz * TAILWIND_KICK;
 		return;
@@ -248,9 +251,11 @@ export function useItem(
 		const side = hx * S.rx + hz * S.rz;
 		const dir = back ? -1 : 1;
 		const sign = dir * (along >= 0 ? 1 : -1);
+		// Gusts keep pace with the speed class (rules.speedClass).
+		const speed = GUST_SPEED * classTuning(world.rules.speedClass).speed;
 		t.kind = Item.Gust;
-		t.vs = sign * Math.max(Math.abs(along), 0.5) * GUST_SPEED;
-		t.vl = clamp(dir * side * GUST_SPEED, -GUST_MAX_LAT, GUST_MAX_LAT);
+		t.vs = sign * Math.max(Math.abs(along), 0.5) * speed;
+		t.vl = clamp(dir * side * speed, -GUST_MAX_LAT, GUST_MAX_LAT);
 		t.s = mod(k.s + sign * 2.4, track.length);
 		t.bounces = GUST_BOUNCES;
 	} else {
@@ -382,11 +387,15 @@ export function botItemLat(
 ): number {
 	if (!world.items || world.phase !== "racing") return lat;
 	const seed = track.seed | 0;
+	// Headlights rule at night: bots only react to what their lights show.
+	const night = world.rules.headlights && isNight(world, track);
 	if (k.item === Item.None) {
 		const spots = podSpots(track);
 		for (let i = 0; i < spots.length; i += POD_ROW) {
-			const ds = deltaS(track, k.s, (spots[i] as PodSpot).s);
+			const row0 = spots[i] as PodSpot;
+			const ds = deltaS(track, k.s, row0.s);
 			if (ds < 4 || ds > 40) continue;
+			if (!canSee(world.rules, night, track, k, row0.s, lat)) break;
 			// Go for it or not: decided afresh for each row, every lap.
 			const row = i / POD_ROW + 977 * Math.max(0, k.lap);
 			if (hash01(seed * 131 + row, k.id, 0x9d) >= 0.35 + 0.65 * skill) break;
@@ -409,6 +418,7 @@ export function botItemLat(
 		if (t.kind !== Item.Eddy) continue;
 		const ds = deltaS(track, k.s, t.s);
 		if (ds < 3 || ds > 32 || Math.abs(t.lat - lat) > 2.4) continue;
+		if (!canSee(world.rules, night, track, k, t.s, t.lat)) continue;
 		// Seen or not: decided once per eddy (keyed by when it appeared).
 		const born = world.tick - t.age;
 		if (hash01(seed, k.id * 64 + i, born) > 0.3 + 0.65 * skill) continue;

@@ -21,6 +21,7 @@
  */
 import {
 	botInput,
+	cleanRules,
 	cloneWorld,
 	createWorld,
 	decodeWorld,
@@ -28,6 +29,7 @@ import {
 	generateTrack,
 	type Input,
 	NEUTRAL_INPUT,
+	type RaceRules,
 	type ReplayChunk,
 	stepWorld,
 	TICK_RATE,
@@ -168,6 +170,7 @@ export class NetClient {
 	/** The current race's setup, to start the lobby preview over. */
 	private raceItems = true;
 	private raceLaps = 0;
+	private raceRules: RaceRules = cleanRules(null);
 
 	private world!: World;
 	/** False until we have a world that matches the server's race (mid-race join). */
@@ -289,13 +292,17 @@ export class NetClient {
 		this.input = { steer: input.steer, buttons: input.buttons };
 	}
 
-	/** New race (same or new seed); `items` turns items on/off from then on. */
-	restart(seed?: number, items?: boolean): void {
+	/**
+	 * New race (same or new seed); `items` and `rules` change those from then
+	 * on (omit to keep).
+	 */
+	restart(seed?: number, items?: boolean, rules?: RaceRules): void {
 		this.conn.send(
 			encodeClient({
 				type: Msg.Restart,
 				seed: seed ?? null,
 				items: items ?? null,
+				rules: rules ?? null,
 			}),
 			true,
 		);
@@ -373,6 +380,8 @@ export class NetClient {
 				items: false,
 				pods: [],
 				things: [],
+				rules: cleanRules(null),
+				sparks: [],
 			};
 			return { prev: empty, curr: empty, alpha: 0 };
 		}
@@ -502,6 +511,7 @@ export class NetClient {
 		this.kartCount = race.kartCount;
 		this.raceItems = race.items;
 		this.raceLaps = race.laps;
+		this.raceRules = race.rules;
 		if (!this.track || race.seed !== this.seed) {
 			this.seed = race.seed;
 			this.track = generateTrack(race.seed);
@@ -509,6 +519,7 @@ export class NetClient {
 		this.world = createWorld(this.track, race.kartCount, {
 			items: race.items,
 			laps: race.laps,
+			rules: race.rules,
 		});
 		this.worlds.fill(undefined);
 		this.remoteInputs = Array.from({ length: race.kartCount }, () => ({
@@ -549,6 +560,7 @@ export class NetClient {
 		this.world = createWorld(this.track, this.kartCount, {
 			items: this.raceItems,
 			laps: this.raceLaps,
+			rules: this.raceRules,
 		});
 		this.worlds.fill(undefined);
 		this.storeHistory(this.world);
