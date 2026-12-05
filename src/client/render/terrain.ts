@@ -1,0 +1,364 @@
+// Rolling terrain that always sits below the road: noise hills blended toward
+// the road's (low-edge) height near the track, a ring of taller hills far out,
+// and an optional lake. Toon grass shading is procedural in the shader.
+import {
+	attribute,
+	cameraPosition,
+	color,
+	dot,
+	Fn,
+	float,
+	floor,
+	fract,
+	hash,
+	length,
+	max,
+	mix,
+	mx_noise_float,
+	normalize,
+	normalWorld,
+	positionWorld,
+	pow,
+	smoothstep,
+	step,
+	time,
+	uniform,
+	vec2,
+	vec3,
+	vec4,
+} from "three/tsl";
+import * as THREE from "three/webgpu";
+import type { Quality } from "./index.ts";
+import { type ThemeColors, themedColor } from "./palette.ts";
+import { clamp, fbm, rng, smoothstep as sstep } from "./rng.ts";
+import type { TrackInfo } from "./trackinfo.ts";
+
+export interface Lake {
+	x: number;
+	z: number;
+	r: number;
+	y: number;
+}
+
+export interface Terrain {
+	group: THREE.Group;
+	heightAt(x: number, z: number): number;
+	lake: Lake | null;
+	minX: number;
+	maxX: number;
+	minZ: number;
+	maxZ: number;
+	dispose(): void;
+}
+
+export interface TerrainMaterials {
+	ground: THREE.MeshToonNodeMaterial;
+	water: THREE.MeshBasicNodeMaterial;
+	setTheme(theme: ThemeColors): void;
+}
+
+export function createTerrainMaterials(ramp: THREE.Texture): TerrainMaterials {
+	const uGrass = uniform(new THREE.Color(0x6cc456));
+	const uGrassDark = uniform(new THREE.Color(0x52ad4b));
+	const uWorn = uniform(new THREE.Color(0x9fd36a));
+	const sand = color(0xf0dba2);
+	const dirt = color(0xb98a5c);
+	const rock = color(0x9aa0aa);
+
+	const ground = new THREE.MeshToonNodeMaterial({ gradientMap: ramp });
+	ground.name = "ground";
+	ground.colorNode = Fn(() => {
+		const wp = positionWorld;
+		const t = attribute("terr", "vec2");
+		const n1 = mx_noise_float(vec3(wp.x.mul(0.011), wp.z.mul(0.011), 0.3));
+		const n1b = mx_noise_float(vec3(wp.x.mul(0.05), wp.z.mul(0.05), 1.7));
+		const patch = smoothstep(0.02, 0.06, n1.add(n1b.mul(0.25)));
+		const g = mix(uGrass, uGrassDark, patch).toVar();
+		// Mid-scale toon patches: sunny yellow-green and cooler clumps.
+		const n3 = mx_noise_float(vec3(wp.x.mul(0.045), wp.z.mul(0.045), 2.9));
+		g.assign(mix(g, g.mul(vec3(1.1, 1.06, 0.8)), step(0.32, n3).mul(0.6)));
+		g.assign(mix(g, g.mul(vec3(0.86, 0.94, 0.98)), step(n3, -0.36).mul(0.7)));
+		// Mowed stripes near the track (runoff zone), lighter and tidy.
+		const stripe = step(0.5, fract(wp.x.add(wp.z).mul(0.07)));
+		const near = t.x;
+		g.assign(mix(g, mix(uWorn, uGrass, stripe.mul(0.5)), near.mul(0.75)));
+		// Steep slopes show dirt, very steep rock.
+		const up = normalWorld.y;
+		g.assign(mix(g, dirt, smoothstep(0.82, 0.74, up)));
+		g.assign(mix(g, rock, smoothstep(0.66, 0.58, up)));
+		// Lake shore sand.
+		g.assign(mix(g, sand, t.y));
+		// Tiny flowers sprinkled in the grass close to the camera.
+		const cell = floor(wp.xz.mul(1.6));
+		const hv = hash(cell.x.add(cell.y.mul(157.0)));
+		const fl = step(0.985, hv).mul(
+			step(length(fract(wp.xz.mul(1.6)).sub(0.5)), 0.22),
+		);
+		const camD = length(cameraPosition.xz.sub(wp.xz));
+		const flowerMask = fl
+			.mul(smoothstep(60, 20, camD))
+			.mul(float(1).sub(t.x))
+			.mul(float(1).sub(t.y))
+			.mul(step(0.85, up));
+		const fc = mix(vec3(1, 0.95, 0.5), vec3(1, 0.6, 0.85), step(0.9925, hv));
+		g.assign(mix(g, fc, flowerMask));
+		// Grass tufts: little darker dabs near the camera give scale and speed.
+		const tc = floor(wp.xz.mul(3.2));
+		const th = hash(tc.x.mul(3.1).add(tc.y.mul(91.7)));
+		const tuft = step(0.8, th)
+			.mul(step(length(fract(wp.xz.mul(3.2)).sub(0.5).mul(vec2(1, 2.4))), 0.3))
+			.mul(smoothstep(45, 15, camD))
+			.mul(step(0.8, up))
+			.mul(float(1).sub(t.y));
+		g.assign(mix(g, g.mul(0.8), tuft));
+		// Subtle mottling so big flats are not dead.
+		const m = mx_noise_float(vec3(wp.x.mul(0.23), wp.z.mul(0.23), 4.1));
+		return vec4(g.mul(m.mul(0.05).add(1)), 1);
+	})();
+
+	const water = new THREE.MeshBasicNodeMaterial();
+	water.name = "water";
+	water.colorNode = Fn(() => {
+		const wp = positionWorld;
+		const v = normalize(cameraPosition.sub(wp));
+		const fres = pow(float(1).sub(max(dot(v, vec3(0, 1, 0)), 0)), 3);
+		const deep = color(0x2f8fd6);
+		const shallow = color(0x7fe0f0);
+		const base = mix(deep, shallow, fres.mul(0.8));
+		const n = mx_noise_float(
+			vec3(wp.x.mul(0.09), wp.z.mul(0.09), time.mul(0.25)),
+		);
+		const n2 = mx_noise_float(
+			vec3(wp.x.mul(0.21), wp.z.mul(0.21), time.mul(0.4).add(3)),
+		);
+		const ripple = smoothstep(0.38, 0.42, n.add(n2.mul(0.35)));
+		return vec4(mix(base, vec3(0.92, 0.98, 1), ripple.mul(0.7)), 1);
+	})();
+
+	return {
+		ground,
+		water,
+		setTheme(theme) {
+			uGrass.value.copy(themedColor("grass", theme));
+			uGrassDark.value.copy(themedColor("grassDark", theme));
+			uWorn.value
+				.copy(themedColor("grass", theme))
+				.lerp(new THREE.Color(1, 1, 0.75), 0.18);
+			if (theme.autumn) {
+				uGrass.value.lerp(new THREE.Color(0x9fbf45), 0.4);
+				uGrassDark.value.lerp(new THREE.Color(0x8aa63e), 0.4);
+			}
+		},
+	};
+}
+
+/** Height function building block before the road/lake shaping. */
+function naturalHeight(
+	x: number,
+	z: number,
+	seed: number,
+	far: number,
+	base: number,
+): number {
+	const nearCalm = 0.35 + 0.65 * sstep(15, 160, far);
+	const hills = (fbm(x * 0.0045, z * 0.0045, seed, 4) - 0.5) * 2 * 16;
+	const bumps = (fbm(x * 0.02, z * 0.02, seed + 77, 3) - 0.5) * 2 * 3;
+	const ring = sstep(140, 420, far);
+	const peaks =
+		ring * (0.45 + fbm(x * 0.0032, z * 0.0032, seed + 999, 4) * 0.9) * 85;
+	return base + (hills + bumps) * nearCalm + peaks;
+}
+
+export function createTerrain(
+	info: TrackInfo,
+	mats: TerrainMaterials,
+	quality: Quality,
+): Terrain {
+	const seed = info.track.seed;
+	const margin = quality === "high" ? 520 : 380;
+	const minX = info.minX - margin;
+	const maxX = info.maxX + margin;
+	const minZ = info.minZ - margin;
+	const maxZ = info.maxZ + margin;
+	const sx = maxX - minX;
+	const sz = maxZ - minZ;
+	const res = quality === "high" ? 4.5 : 8;
+	const cap = quality === "high" ? 420 : 220;
+	const nx = clamp(Math.round(sx / res), 32, cap);
+	const nz = clamp(Math.round(sz / res), 32, cap);
+	const base = info.minY;
+
+	// Coarse distance-to-track field for far-field shaping.
+	const CN = 64;
+	const coarse = new Float32Array(CN * CN);
+	const stride = Math.max(1, Math.round(6 / info.track.spacing));
+	for (let j = 0; j < CN; j++) {
+		for (let i = 0; i < CN; i++) {
+			const x = minX + (i / (CN - 1)) * sx;
+			const z = minZ + (j / (CN - 1)) * sz;
+			let best = Infinity;
+			for (let k = 0; k < info.count; k += stride) {
+				const dx = x - info.px(k);
+				const dz = z - info.pz(k);
+				const d = dx * dx + dz * dz;
+				if (d < best) best = d;
+			}
+			coarse[j * CN + i] = Math.sqrt(best);
+		}
+	}
+	const farDist = (x: number, z: number) => {
+		const fx = clamp(((x - minX) / sx) * (CN - 1), 0, CN - 1.001);
+		const fz = clamp(((z - minZ) / sz) * (CN - 1), 0, CN - 1.001);
+		const i = Math.floor(fx);
+		const j = Math.floor(fz);
+		const tx = fx - i;
+		const tz = fz - j;
+		const a = coarse[j * CN + i] as number;
+		const b = coarse[j * CN + i + 1] as number;
+		const c = coarse[(j + 1) * CN + i] as number;
+		const d = coarse[(j + 1) * CN + i + 1] as number;
+		return a + (b - a) * tx + (c - a) * tz + (a - b - c + d) * tx * tz;
+	};
+
+	// Lake: somewhere in the mid distance, away from the road.
+	const r = rng(seed * 31 + 7);
+	let lake: Lake | null = null;
+	for (let tries = 0; tries < 150 && !lake; tries++) {
+		const x = minX + margin * 0.6 + r() * (sx - margin * 1.2);
+		const z = minZ + margin * 0.6 + r() * (sz - margin * 1.2);
+		const fd = farDist(x, z);
+		const rad = 26 + r() * 34;
+		if (fd - rad * 2.2 < 30 || fd > 320) continue;
+		let low = Infinity;
+		let high = -Infinity;
+		for (let a = 0; a < 24; a++) {
+			for (const rr of [0, rad * 0.6, rad, rad * 1.4, rad * 2]) {
+				const px = x + Math.cos((a / 24) * Math.PI * 2) * rr;
+				const pz = z + Math.sin((a / 24) * Math.PI * 2) * rr;
+				const h = naturalHeight(px, pz, seed, farDist(px, pz), base);
+				low = Math.min(low, h);
+				high = Math.max(high, h);
+			}
+		}
+		// Only in fairly flat ground, so the beach does not cut cliffs.
+		if (high - low > 6) continue;
+		lake = { x, z, r: rad, y: low - 0.5 };
+	}
+
+	const vx = nx + 1;
+	const vz = nz + 1;
+	const heights = new Float32Array(vx * vz);
+	const pos = new Float32Array(vx * vz * 3);
+	const terr = new Float32Array(vx * vz * 2);
+	const inf = { y: 0, w: 0, edge: 0 };
+	for (let j = 0; j < vz; j++) {
+		for (let i = 0; i < vx; i++) {
+			const x = minX + (i / nx) * sx;
+			const z = minZ + (j / nz) * sz;
+			const fd = farDist(x, z);
+			let h = naturalHeight(x, z, seed, fd, base);
+			let near = 0;
+			if (fd < 80 + info.maxHalfWidth) {
+				info.roadInfluence(x, z, 4, 46, inf);
+				if (inf.w > 0) {
+					const target = inf.y - 0.45;
+					h = h + (target - h) * inf.w;
+					if (inf.edge < 4) h = Math.min(h, target);
+				}
+				near = 1 - sstep(2, 26, inf.edge);
+			}
+			let sand = 0;
+			if (lake) {
+				const d = Math.hypot(x - lake.x, z - lake.z);
+				const t = d / lake.r;
+				if (t < 1) {
+					const bowl = lake.y - 0.4 - 3.2 * (1 - t * t);
+					h = Math.min(h, bowl);
+				} else if (t < 2.2) {
+					// Gentle beach: pull the surroundings down toward the waterline.
+					const shore = lake.y + 0.25 + (t - 1) * 0.6;
+					if (h > shore) h = shore + (h - shore) * sstep(1, 2.2, t);
+				}
+				if (t < 1.8) {
+					sand = (1 - sstep(0.8, 1.8, h - lake.y)) * (1 - sstep(1.4, 1.8, t));
+				}
+			}
+			const k = j * vx + i;
+			heights[k] = h;
+			pos[k * 3] = x;
+			pos[k * 3 + 1] = h;
+			pos[k * 3 + 2] = z;
+			terr[k * 2] = near;
+			terr[k * 2 + 1] = sand;
+		}
+	}
+	const idx = new Uint32Array(nx * nz * 6);
+	let o = 0;
+	for (let j = 0; j < nz; j++) {
+		for (let i = 0; i < nx; i++) {
+			const a = j * vx + i;
+			const b = a + 1;
+			const c = a + vx;
+			const d = c + 1;
+			idx[o++] = a;
+			idx[o++] = c;
+			idx[o++] = b;
+			idx[o++] = b;
+			idx[o++] = c;
+			idx[o++] = d;
+		}
+	}
+	const geo = new THREE.BufferGeometry();
+	geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+	geo.setAttribute("terr", new THREE.BufferAttribute(terr, 2));
+	geo.setIndex(new THREE.BufferAttribute(idx, 1));
+	geo.computeVertexNormals();
+	geo.computeBoundingSphere();
+
+	const group = new THREE.Group();
+	group.name = "terrain";
+	const mesh = new THREE.Mesh(geo, mats.ground);
+	mesh.receiveShadow = true;
+	mesh.name = "ground";
+	group.add(mesh);
+
+	let waterGeo: THREE.BufferGeometry | null = null;
+	if (lake) {
+		waterGeo = new THREE.CircleGeometry(lake.r * 1.25, 48);
+		waterGeo.rotateX(-Math.PI / 2);
+		const w = new THREE.Mesh(waterGeo, mats.water);
+		w.position.set(lake.x, lake.y, lake.z);
+		w.name = "lake";
+		group.add(w);
+	}
+
+	const heightAt = (x: number, z: number) => {
+		const fx = clamp(((x - minX) / sx) * nx, 0, nx - 0.001);
+		const fz = clamp(((z - minZ) / sz) * nz, 0, nz - 0.001);
+		const i = Math.floor(fx);
+		const j = Math.floor(fz);
+		const tx = fx - i;
+		const tz = fz - j;
+		const a = heights[j * vx + i] as number;
+		const b = heights[j * vx + i + 1] as number;
+		const c = heights[(j + 1) * vx + i] as number;
+		const d = heights[(j + 1) * vx + i + 1] as number;
+		// Matches the triangle split (a, c, b) / (b, c, d).
+		if (tx + tz <= 1) return a + (b - a) * tx + (c - a) * tz;
+		return d + (c - d) * (1 - tx) + (b - d) * (1 - tz);
+	};
+
+	return {
+		group,
+		heightAt,
+		lake,
+		minX,
+		maxX,
+		minZ,
+		maxZ,
+		dispose() {
+			geo.dispose();
+			waterGeo?.dispose();
+		},
+	};
+}
