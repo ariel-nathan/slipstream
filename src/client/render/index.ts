@@ -177,7 +177,6 @@ export async function createRenderer(
 	const uniforms: PostUniforms = {
 		thickness: { value: 1.2 },
 		speedLines: { value: 0 },
-		boil: { value: 1 },
 		impact: { value: 0 },
 		impactInvert: { value: 0 },
 		flash: { value: 0 },
@@ -501,7 +500,6 @@ export async function createRenderer(
 			shadows.update(camera);
 			w.scenery.update(time);
 			uniforms.speedLines.value = options.calm ? 0 : chase.boostAmount;
-			uniforms.boil.value = options.calm ? 0 : 1;
 			impacts.applyPost(uniforms);
 			pipelines.sync = syncFrame;
 			post.pipeline.render();

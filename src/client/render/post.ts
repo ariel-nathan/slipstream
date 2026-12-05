@@ -19,7 +19,6 @@ import {
 	min,
 	mix,
 	mrt,
-	mx_noise_float,
 	normalView,
 	output,
 	packNormalToRGB,
@@ -43,8 +42,6 @@ export interface PostUniforms {
 	thickness: { value: number };
 	/** 0..1 speed-line strength (boost). */
 	speedLines: { value: number };
-	/** 1 = animated line boil, 0 = steady (calm mode). */
-	boil: { value: number };
 	/**
 	 * 0..1 strength of the comic "impact frame": the image collapses to two
 	 * tones (paper + ink) with thick lines and radial speed lines.
@@ -94,7 +91,6 @@ export function createPost(
 	const far = uniform(camera.far);
 	const uThick = uniform(uniforms.thickness.value);
 	const uSpeed = uniform(0);
-	const uBoil = uniform(1);
 	const uImpact = uniform(uniforms.impact.value);
 	const uInvert = uniform(uniforms.impactInvert.value);
 	const uFlash = uniform(uniforms.flash.value);
@@ -102,7 +98,6 @@ export function createPost(
 	// Keep the shared uniform objects pointing at the node uniforms.
 	uniforms.thickness = uThick;
 	uniforms.speedLines = uSpeed;
-	uniforms.boil = uBoil;
 	uniforms.impact = uImpact;
 	uniforms.impactInvert = uInvert;
 	uniforms.flash = uFlash;
@@ -120,16 +115,9 @@ export function createPost(
 		const col = colorNode.sample(uv0).rgb.toVar();
 		const zc = invZ(uv0);
 		const dist = float(1).div(zc);
-		// Hand-drawn wobble: thickness varies along the line, boiling ~5x/s.
-		// It settles with distance: on small far silhouettes (trees on the
-		// hills) a boiling line reads as the objects themselves jittering.
-		const step = floor(time.mul(5)).mul(uBoil);
-		const px = screenUV.mul(screenSize);
-		const wob = mx_noise_float(vec3(px.mul(0.035), step.mul(7.13)));
-		const wobAmt = smoothstep(90, 25, dist).mul(0.45);
-		// Impact frames draw the ink with a fatter brush.
+		// Steady lines: impact frames draw the ink with a fatter brush.
 		const punch = uImpact.mul(1.3).add(uFlash.mul(0.7)).add(1);
-		const thick = uThick.mul(wob.mul(wobAmt).add(1.0)).mul(punch);
+		const thick = uThick.mul(punch);
 		const texel = vec2(1).div(screenSize).mul(thick);
 		const ox = vec2(texel.x, 0);
 		const oy = vec2(0, texel.y);
