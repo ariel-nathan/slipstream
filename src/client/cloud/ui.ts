@@ -392,7 +392,33 @@ export class CloudUi {
 					e instanceof Error ? e.message : "Couldn't load the profile.",
 				),
 			);
+			if (this.cloud.signedOut) this.renderSignedOut(body);
 		}
+	}
+
+	/** Passkey-only account signed out: its passkey, or a fresh guest. */
+	private renderSignedOut(body: HTMLElement): void {
+		const note = h("p", "cloud-note", "");
+		const actions = h("div", "stack cloud-actions");
+		if (passkeysSupported()) {
+			const signIn = button("Sign in with a passkey", "btn");
+			signIn.addEventListener("click", () =>
+				this.passkey(note, async () => {
+					await signInPasskey(this.cloud);
+					return "Signed in.";
+				}),
+			);
+			actions.append(signIn);
+		}
+		const guest = button("Play as a new guest", "btn btn-ghost");
+		guest.addEventListener("click", () =>
+			this.passkey(note, async () => {
+				await this.cloud.newGuest(this.hooks.driverName());
+				return "New guest account made.";
+			}),
+		);
+		actions.append(guest);
+		body.append(actions, note);
 	}
 
 	private renderProfile(body: HTMLElement, p: Profile): void {
