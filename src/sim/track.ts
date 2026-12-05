@@ -1,93 +1,911 @@
-// STUB (owned by the sim agent, to be replaced): a flat seeded loop.
+/**
+ * Seeded track generation and track-space queries.
+ *
+ * A track starts as a seeded radial polygon with hairpin "tongues" and an
+ * S-jog; every corner is rounded with a circular fillet (tight for sharp
+ * turns, roomy for gentle ones) and lightly blurred so curvature eases in and
+ * out. It is then given smooth hills, a couple of jump crests, banking proportional to
+ * curvature and a smoothly varying width, then resampled every ~1 m of 3D
+ * arc length. Candidates that self-intersect, come too close to themselves or
+ * curve too hard for their width are rejected and regenerated from a
+ * deterministic sub-seed; candidates lacking hairpins / an S-section / a
+ * straight start are scored down.
+ */
+import {
+	atan2,
+	clamp,
+	hashInt,
+	mod,
+	mulberry32,
+	PI,
+	sin,
+	smoothstep,
+	TAU,
+} from "./math.ts";
 import type { Track, TrackProjection, TrackSample } from "./types.ts";
 
+const GATE_COUNT = 12;
+const MAX_ATTEMPTS = 400;
+const MAX_BANK = (12 * PI) / 180;
+/** Extra clearance (m) between non-neighbouring parts of the road. */
+const CLEARANCE = 7;
+/** Start straight window behind / ahead of the line (m) that must be calm. */
+const START_BACK = 60;
+const START_AHEAD = 45;
+
+interface Built {
+	track: Track;
+	score: number;
+}
+
 export function generateTrack(seed: number): Track {
-	const spacing = 1;
-	const pts: [number, number][] = [];
-	const n = 12;
-	for (let i = 0; i < n; i++) {
-		const a = (i / n) * Math.PI * 2;
-		const r = 120 + 30 * Math.sin(a * 3 + seed);
-		pts.push([Math.sin(a) * r, Math.cos(a) * r * 0.7]);
+	let best: Built | null = null;
+	for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+		const built = buildCandidate(seed, hashInt(seed, attempt, 0x7ac4));
+		if (!built) continue;
+		if (built.score >= ACCEPT_SCORE) return built.track;
+		if (!best || built.score > best.score) best = built;
 	}
-	// Dense polyline via Catmull-Rom, then resample by arc length.
-	const dense: [number, number][] = [];
+	return best ? best.track : buildFallback(seed);
+}
+
+/** Score needed to accept a candidate immediately (see scoreFeatures). */
+const ACCEPT_SCORE = 5;
+
+function buildCandidate(seed: number, sub: number): Built | null {
+	const rng = mulberry32(sub);
+	const targetLen = 1120 + 380 * rng();
+	const n = 8 + Math.floor(rng() * 4);
+	const aspect = 1 + 0.5 * rng();
+	// Mean radius in metres such that the loop comes out near the target length.
+	const R = targetLen / (TAU * 1.25);
+	const ang: number[] = [];
+	const rad: number[] = [];
 	for (let i = 0; i < n; i++) {
-		const p0 = pts[(i - 1 + n) % n] as [number, number];
-		const p1 = pts[i] as [number, number];
-		const p2 = pts[(i + 1) % n] as [number, number];
-		const p3 = pts[(i + 2) % n] as [number, number];
-		for (let k = 0; k < 64; k++) {
-			const t = k / 64;
-			const t2 = t * t;
-			const t3 = t2 * t;
-			const f = (a: number, b: number, c: number, d: number) =>
-				0.5 *
-				(2 * b +
-					(-a + c) * t +
-					(2 * a - 5 * b + 4 * c - d) * t2 +
-					(-a + 3 * b - 3 * c + d) * t3);
-			dense.push([
-				f(p0[0], p1[0], p2[0], p3[0]),
-				f(p0[1], p1[1], p2[1], p3[1]),
-			]);
+		const a = (TAU * (i + (rng() - 0.5) * 0.5)) / n;
+		const sa = sin(a) / aspect;
+		const ca = cosr(a);
+		const ellipse = 1 / Math.sqrt(sa * sa + ca * ca);
+		ang.push(a);
+		rad.push(R * (0.68 + 0.32 * rng()) * ellipse);
+	}
+	// Hairpins: replace a point by a two-point tongue (pointing in or out)
+	// whose tip points sit ~32-42 m apart, giving a U-turn of radius ~16-21 m.
+	const tongue = new Int8Array(n);
+	const hairpins = 1 + (rng() < 0.75 ? 1 : 0);
+	const firstT = Math.floor(rng() * n);
+	tongue[firstT] = rng() < 0.6 ? -1 : 1;
+	if (hairpins > 1) {
+		const secondT = (firstT + 2 + Math.floor(rng() * (n - 3))) % n;
+		tongue[secondT] = rng() < 0.6 ? -1 : 1;
+	}
+	const px: number[] = [];
+	const pz: number[] = [];
+	const push = (a: number, r: number) => {
+		px.push(sin(a) * r);
+		pz.push(cosr(a) * r);
+	};
+	for (let i = 0; i < n; i++) {
+		const a = ang[i] as number;
+		const r = rad[i] as number;
+		const t = tongue[i] as number;
+		if (t === 0) {
+			push(a, r);
+			continue;
+		}
+		// Shoulders at the loop radius, tips pushed in (or out): a U with near-parallel legs.
+		const tipR = t < 0 ? r * (0.3 + 0.15 * rng()) : r * (1.35 + 0.2 * rng());
+		const chord = 34 + 10 * rng();
+		const tipHalf = chord / 2 / tipR;
+		const shoulderHalf = (chord + 4 * rng()) / 2 / r;
+		push(a - shoulderHalf, r);
+		push(a - tipHalf, tipR);
+		push(a + tipHalf, tipR);
+		push(a + shoulderHalf, r);
+	}
+	// S-section: on the longest edge, insert two points offset to opposite sides.
+	if (rng() < 0.8) {
+		let e = 0;
+		let eLen = 0;
+		for (let i = 0; i < px.length; i++) {
+			const j = (i + 1) % px.length;
+			const l = dist2(
+				px[i] as number,
+				pz[i] as number,
+				px[j] as number,
+				pz[j] as number,
+			);
+			if (l > eLen) {
+				eLen = l;
+				e = i;
+			}
+		}
+		const j = (e + 1) % px.length;
+		const ax = px[e] as number;
+		const az = pz[e] as number;
+		const ex = (px[j] as number) - ax;
+		const ez = (pz[j] as number) - az;
+		const o = (0.09 + 0.05 * rng()) * eLen * (rng() < 0.5 ? -1 : 1);
+		const nx = -ez / eLen;
+		const nz = ex / eLen;
+		const p1 = 0.33 + 0.04 * rng();
+		const p2 = 0.63 + 0.04 * rng();
+		px.splice(e + 1, 0, ax + ex * p1 + nx * o, ax + ex * p2 - nx * o);
+		pz.splice(e + 1, 0, az + ez * p1 + nz * o, az + ez * p2 - nz * o);
+	}
+	// Fillet radius per polygon vertex: tight for sharp turns, roomy for gentle ones.
+	const radii: number[] = [];
+	for (let i = 0; i < px.length; i++) radii.push(rng());
+	return buildFromPolygon(seed, rng, px, pz, radii, targetLen, true);
+}
+
+function cosr(a: number): number {
+	return sin(a + PI / 2);
+}
+
+/** A rounded-rectangle oval; always valid. Only used if every candidate failed. */
+function buildFallback(seed: number): Track {
+	const built = buildFromPolygon(
+		seed,
+		mulberry32(seed ^ 0x5eed),
+		[-170, 170, 170, -170],
+		[-70, -70, 70, 70],
+		[1, 1, 1, 1],
+		1000,
+		false,
+	);
+	if (!built) throw new Error("fallback track failed");
+	return built.track;
+}
+
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Round every polygon corner with a circular fillet (radius picked from the
+ * turn angle and a 0..1 random `pick`), then blur the result slightly so
+ * curvature ramps in and out like a clothoid. Returns a closed polyline
+ * sampled every ~0.5 m, or null if a corner is a cusp.
+ */
+function filletLoop(
+	px: number[],
+	pz: number[],
+	picks: number[],
+): { x: Float64Array; z: Float64Array } | null {
+	const n = px.length;
+	const turn: number[] = [];
+	const rad: number[] = [];
+	const tanHalf: number[] = [];
+	for (let i = 0; i < n; i++) {
+		const a = (i + n - 1) % n;
+		const b = (i + 1) % n;
+		const ix = (px[i] as number) - (px[a] as number);
+		const iz = (pz[i] as number) - (pz[a] as number);
+		const ox = (px[b] as number) - (px[i] as number);
+		const oz = (pz[b] as number) - (pz[i] as number);
+		const th = atan2(ix * oz - iz * ox, ix * ox + iz * oz);
+		if (Math.abs(th) > 2.75) return null;
+		const at = Math.abs(th);
+		const p = picks[i] as number;
+		const r = at > 1.25 ? 14 + 9 * p : 16 + (1 - at / 1.25) * (30 + 110 * p);
+		turn.push(th);
+		rad.push(r);
+		const h = at / 2;
+		tanHalf.push(sin(h) / cosr(h));
+	}
+	// Shrink fillets that would overlap along an edge.
+	for (let pass = 0; pass < 2; pass++) {
+		for (let i = 0; i < n; i++) {
+			const j = (i + 1) % n;
+			const len = dist2(
+				px[i] as number,
+				pz[i] as number,
+				px[j] as number,
+				pz[j] as number,
+			);
+			const di = (rad[i] as number) * (tanHalf[i] as number);
+			const dj = (rad[j] as number) * (tanHalf[j] as number);
+			const room = 0.92 * len;
+			if (di + dj > room) {
+				const f = room / (di + dj);
+				rad[i] = (rad[i] as number) * f;
+				rad[j] = (rad[j] as number) * f;
+			}
 		}
 	}
-	let length = 0;
-	const cum = [0];
-	for (let i = 0; i < dense.length; i++) {
-		const a = dense[i] as [number, number];
-		const b = dense[(i + 1) % dense.length] as [number, number];
-		length += Math.hypot(b[0] - a[0], b[1] - a[1]);
-		cum.push(length);
+	const xs: number[] = [];
+	const zs: number[] = [];
+	const STEP = 0.5;
+	for (let i = 0; i < n; i++) {
+		const a = (i + n - 1) % n;
+		const b = (i + 1) % n;
+		let ux = (px[i] as number) - (px[a] as number);
+		let uz = (pz[i] as number) - (pz[a] as number);
+		const ul = Math.sqrt(ux * ux + uz * uz);
+		ux /= ul;
+		uz /= ul;
+		let wx = (px[b] as number) - (px[i] as number);
+		let wz = (pz[b] as number) - (pz[i] as number);
+		const wl = Math.sqrt(wx * wx + wz * wz);
+		wx /= wl;
+		wz /= wl;
+		const th = turn[i] as number;
+		const r = rad[i] as number;
+		const d = r * (tanHalf[i] as number);
+		const ax = (px[i] as number) - ux * d;
+		const az = (pz[i] as number) - uz * d;
+		// Centre: rotate the incoming direction by +-90 degrees toward the turn.
+		const sg = th >= 0 ? 1 : -1;
+		const cx = ax - uz * sg * r;
+		const cz = az + ux * sg * r;
+		const steps = Math.max(1, Math.ceil((Math.abs(th) * r) / STEP));
+		const vx = ax - cx;
+		const vz = az - cz;
+		for (let k = 0; k < steps; k++) {
+			const phi = (th * k) / steps;
+			const c = cosr(phi);
+			const s = sin(phi);
+			xs.push(cx + vx * c - vz * s);
+			zs.push(cz + vx * s + vz * c);
+		}
+		// Straight to the next fillet's start.
+		const bx = (px[i] as number) + wx * d;
+		const bz = (pz[i] as number) + wz * d;
+		const dn = (rad[b] as number) * (tanHalf[b] as number);
+		const ex = (px[b] as number) - wx * dn;
+		const ez = (pz[b] as number) - wz * dn;
+		const sl = dist2(bx, bz, ex, ez);
+		const ss = Math.max(1, Math.ceil(sl / STEP));
+		for (let k = 0; k < ss; k++) {
+			xs.push(bx + ((ex - bx) * k) / ss);
+			zs.push(bz + ((ez - bz) * k) / ss);
+		}
 	}
-	const count = Math.floor(length / spacing);
-	const position = new Float64Array(count * 3);
+	// Uniform resample, then blur to ease curvature in and out.
+	const m0 = xs.length;
+	const cum = new Float64Array(m0 + 1);
+	const fx = Float64Array.from(xs);
+	const fz = Float64Array.from(zs);
+	for (let i = 0; i < m0; i++) {
+		const j = (i + 1) % m0;
+		cum[i + 1] =
+			(cum[i] as number) +
+			dist2(fx[i] as number, fz[i] as number, fx[j] as number, fz[j] as number);
+	}
+	const count = Math.round((cum[m0] as number) / STEP);
+	const res = resampleClosed(fx, new Float64Array(m0), fz, cum, count, 0);
+	let ox: Float64Array = new Float64Array(count);
+	let oz: Float64Array = new Float64Array(count);
+	for (let i = 0; i < count; i++) {
+		ox[i] = res[i * 3] as number;
+		oz[i] = res[i * 3 + 2] as number;
+	}
+	for (let pass = 0; pass < 3; pass++) {
+		ox = smooth(ox, 7);
+		oz = smooth(oz, 7);
+	}
+	return { x: ox, z: oz };
+}
+
+function buildFromPolygon(
+	seed: number,
+	rng: () => number,
+	cx: number[],
+	cz: number[],
+	picks: number[],
+	targetLen: number,
+	validate: boolean,
+): Built | null {
+	// 1. Filleted loop, polygon rescaled once so the length lands near the target.
+	let dense = filletLoop(cx, cz, picks);
+	if (!dense) return null;
+	const firstLen = polyLength(dense.x, dense.z);
+	const f = targetLen / firstLen;
+	const sx = cx.map((v) => v * f);
+	const sz = cz.map((v) => v * f);
+	dense = filletLoop(sx, sz, picks);
+	if (!dense) return null;
+	const dx = dense.x;
+	const dz = dense.z;
+	const m = dx.length;
+	const cum2 = new Float64Array(m + 1);
+	for (let i = 0; i < m; i++) {
+		const j = (i + 1) % m;
+		cum2[i + 1] =
+			(cum2[i] as number) +
+			dist2(dx[i] as number, dz[i] as number, dx[j] as number, dz[j] as number);
+	}
+	const L2 = cum2[m] as number;
+
+	// 2. Coarse 1 m planar resample for curvature analysis.
+	const n2 = Math.max(64, Math.round(L2));
+	const sp2 = L2 / n2;
+	const zeros = new Float64Array(m);
+	const flat = resampleClosed(dx, zeros, dz, cum2, n2, 0);
+	const k2 = smooth(smooth(planarCurvature(flat, n2, sp2), 4), 4);
+	if (validate) {
+		let maxK = 0;
+		for (let i = 0; i < n2; i++)
+			maxK = Math.max(maxK, Math.abs(k2[i] as number));
+		if (maxK > 1 / 11) return null;
+	}
+
+	// 3. Start line: the calmest window of the loop.
+	const winBack = Math.round(START_BACK / sp2);
+	const winAhead = Math.round(START_AHEAD / sp2);
+	const absK = new Float64Array(n2);
+	for (let i = 0; i < n2; i++) absK[i] = Math.abs(k2[i] as number);
+	const startCost = windowMax(absK, winBack, winAhead);
+	let start = 0;
+	for (let i = 1; i < n2; i++)
+		if ((startCost[i] as number) < (startCost[start] as number)) start = i;
+	const startS2 = start * sp2;
+
+	// 4. Elevation as a function of planar arc length: smooth hills + crests.
+	const hillA = [3 + 4 * rng(), 2 + 3 * rng(), 0.6 + 1.6 * rng()];
+	const hillP = [rng() * TAU, rng() * TAU, rng() * TAU];
+	const amp = 10 + 5 * rng();
+	const hill = (s: number): number => {
+		const u = (s - startS2) / L2;
+		let h = 0;
+		for (let k = 0; k < 3; k++)
+			h += (hillA[k] as number) * sin(TAU * (k + 1) * u + (hillP[k] as number));
+		return h;
+	};
+	// Normalise hills to +-amp.
+	let hMin = Number.POSITIVE_INFINITY;
+	let hMax = Number.NEGATIVE_INFINITY;
+	for (let i = 0; i < n2; i++) {
+		const h = hill(i * sp2);
+		if (h < hMin) hMin = h;
+		if (h > hMax) hMax = h;
+	}
+	const hScale = (2 * amp) / Math.max(1e-6, hMax - hMin);
+	const hMid = (hMax + hMin) / 2;
+	// Crests sit on straight bits away from the start.
+	const crestCost = windowMax(absK, Math.round(40 / sp2), Math.round(40 / sp2));
+	const crests: { s: number; h: number; w: number }[] = [];
+	const wantCrests = 1 + (rng() < 0.55 ? 1 : 0);
+	for (let c = 0; c < wantCrests; c++) {
+		let bestI = -1;
+		let bestC = 1 / 220;
+		const offset = Math.floor(rng() * n2);
+		for (let q = 0; q < n2; q++) {
+			const i = (q + offset) % n2;
+			const rel = mod(i * sp2 - startS2 + L2 / 2, L2) - L2 / 2;
+			if (rel > -110 && rel < 90) continue;
+			let near = false;
+			for (const cr of crests)
+				if (Math.abs(mod(i * sp2 - cr.s + L2 / 2, L2) - L2 / 2) < 220)
+					near = true;
+			if (near) continue;
+			const cc = crestCost[i] as number;
+			if (cc < bestC) {
+				bestC = cc;
+				bestI = i;
+				if (cc < 1 / 900) break;
+			}
+		}
+		if (bestI >= 0)
+			crests.push({ s: bestI * sp2, h: 2.6 + 0.6 * rng(), w: 22 + 4 * rng() });
+	}
+	const elevation = (s: number): number => {
+		let h = (hill(s) - hMid) * hScale;
+		for (const c of crests) {
+			const d = mod(s - c.s + L2 / 2, L2) - L2 / 2;
+			const x = d / c.w;
+			if (x > -1 && x < 1) {
+				const b = 1 - x * x;
+				h += c.h * b * b;
+			}
+		}
+		return h;
+	};
+
+	// 5. 3D dense curve and uniform arc-length resample starting at the line.
+	const dy = new Float64Array(m);
+	for (let i = 0; i < m; i++) dy[i] = elevation(cum2[i] as number);
+	const cum3 = new Float64Array(m + 1);
+	let startS3 = 0;
+	for (let i = 0; i < m; i++) {
+		const j = (i + 1) % m;
+		const seg = dist3(
+			dx[i] as number,
+			dy[i] as number,
+			dz[i] as number,
+			dx[j] as number,
+			dy[j] as number,
+			dz[j] as number,
+		);
+		cum3[i + 1] = (cum3[i] as number) + seg;
+		const a = cum2[i] as number;
+		const b = cum2[i + 1] as number;
+		if (startS2 >= a && startS2 < b)
+			startS3 = (cum3[i] as number) + ((startS2 - a) / (b - a)) * seg;
+	}
+	const length = cum3[m] as number;
+	const count = Math.round(length);
+	const spacing = length / count;
+	const position = resampleClosed(dx, dy, dz, cum3, count, startS3);
+
+	// 6. Frames, curvature, width.
 	const tangent = new Float64Array(count * 3);
-	const normal = new Float64Array(count * 3);
-	const right = new Float64Array(count * 3);
-	const width = new Float64Array(count).fill(16);
-	let j = 0;
 	for (let i = 0; i < count; i++) {
-		const s = (i * length) / count;
-		while ((cum[j + 1] as number) < s) j++;
-		const a = dense[j % dense.length] as [number, number];
-		const b = dense[(j + 1) % dense.length] as [number, number];
-		const t =
-			(s - (cum[j] as number)) / ((cum[j + 1] as number) - (cum[j] as number));
-		position[i * 3] = a[0] + (b[0] - a[0]) * t;
-		position[i * 3 + 2] = a[1] + (b[1] - a[1]) * t;
-	}
-	for (let i = 0; i < count; i++) {
-		const nx = (i + 1) % count;
-		const pv = (i - 1 + count) % count;
-		let tx = (position[nx * 3] as number) - (position[pv * 3] as number);
-		let tz =
-			(position[nx * 3 + 2] as number) - (position[pv * 3 + 2] as number);
-		const l = Math.hypot(tx, tz);
+		const a = ((i + count - 1) % count) * 3;
+		const b = ((i + 1) % count) * 3;
+		let tx = (position[b] as number) - (position[a] as number);
+		let ty = (position[b + 1] as number) - (position[a + 1] as number);
+		let tz = (position[b + 2] as number) - (position[a + 2] as number);
+		const l = Math.sqrt(tx * tx + ty * ty + tz * tz) || 1;
 		tx /= l;
+		ty /= l;
 		tz /= l;
 		tangent[i * 3] = tx;
+		tangent[i * 3 + 1] = ty;
 		tangent[i * 3 + 2] = tz;
-		normal[i * 3 + 1] = 1;
-		// right = tangent x up
-		right[i * 3] = -tz;
-		right[i * 3 + 2] = tx;
 	}
-	const realLength = (length / count) * count;
-	return {
+	const curvature = smooth(
+		smooth(planarCurvature(position, count, spacing), 3),
+		3,
+	);
+	const kWide = smooth(smooth(curvature, 12), 12);
+	const width = new Float64Array(count);
+	const wA = [1.8, 0.8];
+	const wF = [1 + Math.floor(rng() * 3), 4 + Math.floor(rng() * 3)];
+	const wP = [rng() * TAU, rng() * TAU];
+	for (let i = 0; i < count; i++) {
+		const s = i * spacing;
+		const u = s / length;
+		let w = 15.8;
+		for (let k = 0; k < 2; k++)
+			w +=
+				(wA[k] as number) *
+				sin(TAU * (wF[k] as number) * u + (wP[k] as number));
+		w = clamp(w, 14, 18.5);
+		// Widen through tight corners.
+		const ak = Math.abs(kWide[i] as number);
+		w += 2.5 * smoothstep((ak - 1 / 70) / (1 / 22 - 1 / 70));
+		// Wide start straight.
+		const rel = mod(s + length / 2, length) - length / 2;
+		const blend =
+			rel < 0
+				? smoothstep((rel + START_BACK + 50) / 50)
+				: smoothstep((START_AHEAD + 35 - rel) / 35);
+		w = Math.max(w, 14 + 6.5 * blend);
+		width[i] = clamp(w, 14, 20.5);
+	}
+
+	if (validate) {
+		for (let i = 0; i < count; i++) {
+			const k = Math.abs(curvature[i] as number);
+			if (k > 1 / 11) return null;
+			if (k * ((width[i] as number) / 2 + 1.5) > 0.78) return null;
+		}
+		if (!clearOfItself(position, width, count, spacing)) return null;
+	}
+
+	// Banking proportional to (widely smoothed) curvature; normal = up rotated about the tangent.
+	const kBank = smooth(smooth(curvature, 8), 8);
+	const normal = new Float64Array(count * 3);
+	const right = new Float64Array(count * 3);
+	for (let i = 0; i < count; i++) {
+		const o = i * 3;
+		const tx = tangent[o] as number;
+		const ty = tangent[o + 1] as number;
+		const tz = tangent[o + 2] as number;
+		const bank = clamp((kBank[i] as number) * 4.6, -MAX_BANK, MAX_BANK);
+		const cb = cosr(bank);
+		const sb = sin(bank);
+		// Rodrigues: up*cos + (t x up)*sin + t*(t.up)*(1-cos), t x up = (-tz, 0, tx)
+		let nx = -tz * sb + tx * ty * (1 - cb);
+		let ny = cb + ty * ty * (1 - cb);
+		let nz = tx * sb + tz * ty * (1 - cb);
+		const d = nx * tx + ny * ty + nz * tz;
+		nx -= d * tx;
+		ny -= d * ty;
+		nz -= d * tz;
+		const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+		nx /= nl;
+		ny /= nl;
+		nz /= nl;
+		normal[o] = nx;
+		normal[o + 1] = ny;
+		normal[o + 2] = nz;
+		// right = tangent x normal
+		let rx = ty * nz - tz * ny;
+		let ry = tz * nx - tx * nz;
+		let rz = tx * ny - ty * nx;
+		const rl = Math.sqrt(rx * rx + ry * ry + rz * rz) || 1;
+		rx /= rl;
+		ry /= rl;
+		rz /= rl;
+		right[o] = rx;
+		right[o + 1] = ry;
+		right[o + 2] = rz;
+	}
+
+	const gates: number[] = [];
+	for (let g = 0; g < GATE_COUNT; g++) gates.push((g * length) / GATE_COUNT);
+
+	const score = scoreFeatures(curvature, count, spacing, length);
+	const track: Track = {
 		seed,
-		length: realLength,
+		length,
 		count,
-		spacing: realLength / count,
+		spacing,
 		position,
 		tangent,
 		normal,
 		right,
 		width,
-		gates: Array.from({ length: 12 }, (_, i) => (i * realLength) / 12),
-		theme: { hue: (seed % 360) / 360, scenery: 0.5, name: `Loop ${seed}` },
+		curvature,
+		gates,
+		theme: {
+			hue: rng(),
+			scenery: 0.35 + 0.65 * rng(),
+			name: trackName(rng),
+		},
 	};
+	return { track, score };
+}
+
+/** Rate the layout: hairpins, an S-section, and length in range. */
+function scoreFeatures(
+	curvature: Float64Array,
+	count: number,
+	spacing: number,
+	length: number,
+): number {
+	const k = smooth(curvature, 5);
+	// Find the calmest sample to start the scan, so corners don't straddle the seam.
+	let origin = 0;
+	for (let i = 1; i < count; i++)
+		if (Math.abs(k[i] as number) < Math.abs(k[origin] as number)) origin = i;
+	interface Corner {
+		start: number;
+		end: number;
+		angle: number;
+	}
+	const corners: Corner[] = [];
+	let cur: Corner | null = null;
+	for (let q = 0; q <= count; q++) {
+		const i = (origin + q) % count;
+		const v = k[i] as number;
+		const sign = v > 1 / 45 ? 1 : v < -1 / 45 ? -1 : 0;
+		if (cur && (sign === 0 || sign !== Math.sign(cur.angle) || q === count)) {
+			cur.end = q;
+			corners.push(cur);
+			cur = null;
+		}
+		if (!cur && sign !== 0 && q < count) cur = { start: q, end: q, angle: 0 };
+		if (cur) {
+			cur.angle += v * spacing;
+		}
+	}
+	// Hairpin: >= ~145 degrees of turning within 80 m.
+	let hairpins = 0;
+	const win = Math.round(80 / spacing);
+	let acc = 0;
+	for (let o = 0; o < win; o++)
+		acc += (k[(origin + o) % count] as number) * spacing;
+	for (let q = 0; q < count; q++) {
+		if (Math.abs(acc) > 2.55) {
+			hairpins++;
+			// Skip past this hairpin.
+			const skip = Math.min(win, count - q - 1);
+			for (let o = 0; o < skip; o++) {
+				acc -= (k[(origin + q + o) % count] as number) * spacing;
+				acc += (k[(origin + q + o + win) % count] as number) * spacing;
+			}
+			q += skip;
+			if (q >= count) break;
+		}
+		acc -= (k[(origin + q) % count] as number) * spacing;
+		acc += (k[(origin + q + win) % count] as number) * spacing;
+	}
+	let sSection = false;
+	for (let i = 0; i < corners.length; i++) {
+		const a = corners[i] as Corner;
+		const b = corners[(i + 1) % corners.length] as Corner;
+		if (a === b) continue;
+		const gap = mod(b.start - a.end, count) * spacing;
+		if (
+			Math.sign(a.angle) !== Math.sign(b.angle) &&
+			Math.abs(a.angle) > 0.6 &&
+			Math.abs(b.angle) > 0.6 &&
+			gap < 60
+		)
+			sSection = true;
+	}
+	let score = Math.min(hairpins, 2) * 1.5;
+	if (sSection) score += 1;
+	if (length >= 900 && length <= 1500) score += 1;
+	return score;
+}
+
+/** True if no two non-neighbouring parts of the road come within width + clearance. */
+function clearOfItself(
+	position: Float64Array,
+	width: Float64Array,
+	count: number,
+	spacing: number,
+): boolean {
+	const CELL = 40;
+	// Spatial hash of every 2nd sample.
+	const cells = new Map<number, number[]>();
+	const key = (x: number, z: number) =>
+		(Math.floor(x / CELL) + 4096) * 8192 + (Math.floor(z / CELL) + 4096);
+	for (let i = 0; i < count; i += 2) {
+		const k = key(position[i * 3] as number, position[i * 3 + 2] as number);
+		let list = cells.get(k);
+		if (!list) {
+			list = [];
+			cells.set(k, list);
+		}
+		list.push(i);
+	}
+	for (let i = 0; i < count; i++) {
+		const x = position[i * 3] as number;
+		const z = position[i * 3 + 2] as number;
+		const wi = width[i] as number;
+		const cxi = Math.floor(x / CELL);
+		const czi = Math.floor(z / CELL);
+		for (let ox = -1; ox <= 1; ox++) {
+			for (let oz = -1; oz <= 1; oz++) {
+				const list = cells.get((cxi + ox + 4096) * 8192 + (czi + oz + 4096));
+				if (!list) continue;
+				for (const j of list) {
+					const need = (wi + (width[j] as number)) / 2 + CLEARANCE;
+					const di = Math.abs(i - j);
+					const ring = Math.min(di, count - di) * spacing;
+					if (ring <= need * 1.7 + 6) continue;
+					const ddx = x - (position[j * 3] as number);
+					const ddz = z - (position[j * 3 + 2] as number);
+					if (ddx * ddx + ddz * ddz < need * need) return false;
+				}
+			}
+		}
+	}
+	return true;
+}
+
+/* ------------------------------------------------------------------------ */
+
+function dist2(ax: number, az: number, bx: number, bz: number): number {
+	const x = bx - ax;
+	const z = bz - az;
+	return Math.sqrt(x * x + z * z);
+}
+
+function dist3(
+	ax: number,
+	ay: number,
+	az: number,
+	bx: number,
+	by: number,
+	bz: number,
+): number {
+	const x = bx - ax;
+	const y = by - ay;
+	const z = bz - az;
+	return Math.sqrt(x * x + y * y + z * z);
+}
+
+/**
+ * Resample a closed polyline (with cumulative arc lengths `cum`, length m+1)
+ * into `count` evenly spaced xyz points starting at arc length s0.
+ */
+function resampleClosed(
+	xs: Float64Array,
+	ys: Float64Array,
+	zs: Float64Array,
+	cum: Float64Array,
+	count: number,
+	s0: number,
+): Float64Array {
+	const m = xs.length;
+	const L = cum[m] as number;
+	const out = new Float64Array(count * 3);
+	const step = L / count;
+	// Locate s0.
+	let j = 0;
+	while (j < m - 1 && (cum[j + 1] as number) <= s0) j++;
+	let base = 0; // lap offset added to cum while walking past the seam
+	for (let i = 0; i < count; i++) {
+		const s = s0 + i * step;
+		while ((cum[j + 1] as number) + base <= s) {
+			j++;
+			if (j >= m) {
+				j = 0;
+				base += L;
+			}
+		}
+		const a = (cum[j] as number) + base;
+		const b = (cum[j + 1] as number) + base;
+		const t = b > a ? (s - a) / (b - a) : 0;
+		const k = (j + 1) % m;
+		out[i * 3] =
+			(xs[j] as number) + ((xs[k] as number) - (xs[j] as number)) * t;
+		out[i * 3 + 1] =
+			(ys[j] as number) + ((ys[k] as number) - (ys[j] as number)) * t;
+		out[i * 3 + 2] =
+			(zs[j] as number) + ((zs[k] as number) - (zs[j] as number)) * t;
+	}
+	return out;
+}
+
+/** Signed horizontal curvature (1/m, positive = turning right) of a closed sampled curve. */
+function planarCurvature(
+	p: Float64Array,
+	n: number,
+	spacing: number,
+): Float64Array {
+	const tx = new Float64Array(n);
+	const tz = new Float64Array(n);
+	for (let i = 0; i < n; i++) {
+		const a = ((i + n - 1) % n) * 3;
+		const b = ((i + 1) % n) * 3;
+		const x = (p[b] as number) - (p[a] as number);
+		const z = (p[b + 2] as number) - (p[a + 2] as number);
+		const l = Math.sqrt(x * x + z * z) || 1;
+		tx[i] = x / l;
+		tz[i] = z / l;
+	}
+	const k = new Float64Array(n);
+	for (let i = 0; i < n; i++) {
+		const a = (i + n - 1) % n;
+		const b = (i + 1) % n;
+		const dtx = (tx[b] as number) - (tx[a] as number);
+		const dtz = (tz[b] as number) - (tz[a] as number);
+		// right (horizontal) = (-tz, tx)
+		k[i] = (dtx * -(tz[i] as number) + dtz * (tx[i] as number)) / (2 * spacing);
+	}
+	return k;
+}
+
+/** Circular box filter of radius r. */
+function smooth(v: Float64Array, r: number): Float64Array {
+	const n = v.length;
+	const out = new Float64Array(n);
+	let acc = 0;
+	for (let o = -r; o <= r; o++) acc += v[mod(o, n)] as number;
+	const inv = 1 / (2 * r + 1);
+	for (let i = 0; i < n; i++) {
+		out[i] = acc * inv;
+		acc += (v[(i + r + 1) % n] as number) - (v[mod(i - r, n)] as number);
+	}
+	return out;
+}
+
+/** For each i, max of v over [i-back, i+ahead] (circular). */
+function windowMax(v: Float64Array, back: number, ahead: number): Float64Array {
+	const n = v.length;
+	const out = new Float64Array(n);
+	for (let i = 0; i < n; i++) {
+		let m = 0;
+		for (let o = -back; o <= ahead; o++) {
+			const x = v[mod(i + o, n)] as number;
+			if (x > m) m = x;
+		}
+		out[i] = m;
+	}
+	return out;
+}
+
+const NAME_A = [
+	"Cop",
+	"Sil",
+	"Am",
+	"Cin",
+	"Hal",
+	"Mar",
+	"Ver",
+	"Thun",
+	"Ash",
+	"Bram",
+	"Cal",
+	"Dun",
+	"Em",
+	"Fen",
+	"Gil",
+	"Haz",
+	"Ir",
+	"Jun",
+	"Kes",
+	"Lark",
+	"Mis",
+	"Nor",
+	"Oak",
+	"Pyr",
+	"Quil",
+	"Rav",
+	"Sal",
+	"Tal",
+	"Um",
+	"Wil",
+	"Zeph",
+	"Brin",
+	"Cor",
+	"Glen",
+	"Sorr",
+	"Vel",
+];
+const NAME_B = [
+	"per",
+	"ver",
+	"ber",
+	"der",
+	"ra",
+	"lo",
+	"ri",
+	"wen",
+	"mar",
+	"ta",
+	"",
+	"",
+	"",
+];
+const NAME_C = [
+	"line",
+	"crest",
+	"ford",
+	"mere",
+	"wick",
+	"holm",
+	"stone",
+	"vale",
+	"glow",
+	"reach",
+	"fall",
+	"haven",
+	"spire",
+	"moor",
+	"gate",
+	"brook",
+	"wood",
+	"field",
+];
+const NAME_D = [
+	"Ridge",
+	"Loop",
+	"Circuit",
+	"Run",
+	"Raceway",
+	"Pass",
+	"Speedway",
+	"Ring",
+	"Heights",
+	"Canyon",
+	"Coast",
+	"Hollow",
+	"Switchbacks",
+	"Sprint",
+	"Downs",
+	"Bends",
+	"Summit",
+	"Esses",
+];
+
+function pick<T>(rng: () => number, arr: readonly T[]): T {
+	return arr[Math.floor(rng() * arr.length)] as T;
+}
+
+function trackName(rng: () => number): string {
+	return `${pick(rng, NAME_A)}${pick(rng, NAME_B)}${pick(rng, NAME_C)} ${pick(rng, NAME_D)}`;
+}
+
+/* ------------------------------------------------------------------------ */
+
+/** Wrap an arc length into [0, track.length). */
+export function wrapS(track: Track, s: number): number {
+	return mod(s, track.length);
+}
+
+/** Signed shortest arc distance from a to b, in (-L/2, L/2]. */
+export function deltaS(track: Track, a: number, b: number): number {
+	const L = track.length;
+	let d = mod(b - a, L);
+	if (d > L / 2) d -= L;
+	return d;
 }
 
 export function sampleTrack(
@@ -95,29 +913,150 @@ export function sampleTrack(
 	s: number,
 	out: TrackSample,
 ): TrackSample {
-	const L = track.length;
-	const u = (((s % L) + L) % L) / track.spacing;
-	const i0 = Math.floor(u) % track.count;
-	const i1 = (i0 + 1) % track.count;
-	const t = u - Math.floor(u);
-	const v = (arr: Float64Array, k: number) =>
-		(arr[i0 * 3 + k] as number) +
-		((arr[i1 * 3 + k] as number) - (arr[i0 * 3 + k] as number)) * t;
-	out.x = v(track.position, 0);
-	out.y = v(track.position, 1);
-	out.z = v(track.position, 2);
-	out.tx = v(track.tangent, 0);
-	out.ty = v(track.tangent, 1);
-	out.tz = v(track.tangent, 2);
-	out.nx = v(track.normal, 0);
-	out.ny = v(track.normal, 1);
-	out.nz = v(track.normal, 2);
-	out.rx = v(track.right, 0);
-	out.ry = v(track.right, 1);
-	out.rz = v(track.right, 2);
-	out.width =
-		(track.width[i0] as number) +
-		((track.width[i1] as number) - (track.width[i0] as number)) * t;
+	const u = mod(s, track.length) / track.spacing;
+	const fi = Math.floor(u);
+	const t = u - fi;
+	const i0 = fi >= track.count ? 0 : fi;
+	const i1 = i0 + 1 >= track.count ? 0 : i0 + 1;
+	const a = i0 * 3;
+	const b = i1 * 3;
+	const P = track.position;
+	const T = track.tangent;
+	const N = track.normal;
+	const R = track.right;
+	out.x = (P[a] as number) + ((P[b] as number) - (P[a] as number)) * t;
+	out.y =
+		(P[a + 1] as number) + ((P[b + 1] as number) - (P[a + 1] as number)) * t;
+	out.z =
+		(P[a + 2] as number) + ((P[b + 2] as number) - (P[a + 2] as number)) * t;
+	out.tx = (T[a] as number) + ((T[b] as number) - (T[a] as number)) * t;
+	out.ty =
+		(T[a + 1] as number) + ((T[b + 1] as number) - (T[a + 1] as number)) * t;
+	out.tz =
+		(T[a + 2] as number) + ((T[b + 2] as number) - (T[a + 2] as number)) * t;
+	out.nx = (N[a] as number) + ((N[b] as number) - (N[a] as number)) * t;
+	out.ny =
+		(N[a + 1] as number) + ((N[b + 1] as number) - (N[a + 1] as number)) * t;
+	out.nz =
+		(N[a + 2] as number) + ((N[b + 2] as number) - (N[a + 2] as number)) * t;
+	out.rx = (R[a] as number) + ((R[b] as number) - (R[a] as number)) * t;
+	out.ry =
+		(R[a + 1] as number) + ((R[b + 1] as number) - (R[a + 1] as number)) * t;
+	out.rz =
+		(R[a + 2] as number) + ((R[b + 2] as number) - (R[a + 2] as number)) * t;
+	const W = track.width;
+	out.width = (W[i0] as number) + ((W[i1] as number) - (W[i0] as number)) * t;
+	return out;
+}
+
+export function emptyTrackSample(): TrackSample {
+	return {
+		x: 0,
+		y: 0,
+		z: 0,
+		tx: 0,
+		ty: 0,
+		tz: 1,
+		nx: 0,
+		ny: 1,
+		nz: 0,
+		rx: -1,
+		ry: 0,
+		rz: 0,
+		width: 16,
+	};
+}
+
+/** Half-window (samples) searched around the hint before walking. */
+const HINT_WINDOW = 12;
+const projSample = emptyTrackSample();
+
+/**
+ * Allocation-free projection used by the sim's hot path. With a hint (the
+ * previous arc length) only a small window is scanned, then the search walks
+ * outward while the distance keeps falling. Without a hint, a full scan.
+ */
+export function projectInto(
+	track: Track,
+	x: number,
+	y: number,
+	z: number,
+	hintS: number,
+	out: TrackProjection,
+): TrackProjection {
+	const n = track.count;
+	const P = track.position;
+	let best = 0;
+	let bestD = Number.POSITIVE_INFINITY;
+	const d2 = (k: number): number => {
+		const o = k * 3;
+		const ex = x - (P[o] as number);
+		const ey = y - (P[o + 1] as number);
+		const ez = z - (P[o + 2] as number);
+		return ex * ex + ey * ey + ez * ez;
+	};
+	if (hintS >= 0 && hintS < Number.POSITIVE_INFINITY) {
+		const c = Math.floor(mod(hintS, track.length) / track.spacing + 0.5);
+		let bestO = 0;
+		for (let o = -HINT_WINDOW; o <= HINT_WINDOW; o++) {
+			const k = mod(c + o, n);
+			const d = d2(k);
+			if (d < bestD) {
+				bestD = d;
+				best = k;
+				bestO = o;
+			}
+		}
+		if (bestO === HINT_WINDOW || bestO === -HINT_WINDOW) {
+			const dir = bestO > 0 ? 1 : -1;
+			for (let step = 0; step < n; step++) {
+				const k = mod(best + dir, n);
+				const d = d2(k);
+				if (d >= bestD) break;
+				bestD = d;
+				best = k;
+			}
+		}
+	} else {
+		for (let k = 0; k < n; k++) {
+			const d = d2(k);
+			if (d < bestD) {
+				bestD = d;
+				best = k;
+			}
+		}
+	}
+	// Refine onto the adjacent segment on the side the point lies.
+	const T = track.tangent;
+	const o = best * 3;
+	const ex = x - (P[o] as number);
+	const ey = y - (P[o + 1] as number);
+	const ez = z - (P[o + 2] as number);
+	const along =
+		ex * (T[o] as number) +
+		ey * (T[o + 1] as number) +
+		ez * (T[o + 2] as number);
+	const a = along >= 0 ? best : mod(best - 1, n);
+	const b = a + 1 >= n ? 0 : a + 1;
+	const ao = a * 3;
+	const bo = b * 3;
+	const sx = (P[bo] as number) - (P[ao] as number);
+	const sy = (P[bo + 1] as number) - (P[ao + 1] as number);
+	const sz = (P[bo + 2] as number) - (P[ao + 2] as number);
+	const fx = x - (P[ao] as number);
+	const fy = y - (P[ao + 1] as number);
+	const fz = z - (P[ao + 2] as number);
+	const sl = sx * sx + sy * sy + sz * sz;
+	const t = clamp(sl > 0 ? (fx * sx + fy * sy + fz * sz) / sl : 0, 0, 1);
+	let s = (a + t) * track.spacing;
+	if (s >= track.length) s -= track.length;
+	const S = sampleTrack(track, s, projSample);
+	const qx = x - S.x;
+	const qy = y - S.y;
+	const qz = z - S.z;
+	out.s = s;
+	out.lateral = qx * S.rx + qy * S.ry + qz * S.rz;
+	out.height = qx * S.nx + qy * S.ny + qz * S.nz;
 	return out;
 }
 
@@ -128,32 +1067,25 @@ export function projectToTrack(
 	z: number,
 	hintS = -1,
 ): TrackProjection {
-	let best = 0;
-	let bestD = Number.POSITIVE_INFINITY;
-	const scan = (i: number) => {
-		const k = ((i % track.count) + track.count) % track.count;
-		const dx = x - (track.position[k * 3] as number);
-		const dz = z - (track.position[k * 3 + 2] as number);
-		const d = dx * dx + dz * dz;
-		if (d < bestD) {
-			bestD = d;
-			best = k;
-		}
-	};
-	if (hintS >= 0) {
-		const c = Math.round(hintS / track.spacing);
-		for (let i = c - 40; i <= c + 40; i++) scan(i);
-	} else {
-		for (let i = 0; i < track.count; i++) scan(i);
+	return projectInto(track, x, y, z, hintS, { s: 0, lateral: 0, height: 0 });
+}
+
+/** Heading (yaw) that faces along the track tangent at arc length s. */
+export function trackYaw(track: Track, s: number): number {
+	const S = sampleTrack(track, s, projSample);
+	return atan2(S.tx, S.tz);
+}
+function polyLength(xs: Float64Array, zs: Float64Array): number {
+	const m = xs.length;
+	let l = 0;
+	for (let i = 0; i < m; i++) {
+		const j = (i + 1) % m;
+		l += dist2(
+			xs[i] as number,
+			zs[i] as number,
+			xs[j] as number,
+			zs[j] as number,
+		);
 	}
-	const dx = x - (track.position[best * 3] as number);
-	const dy = y - (track.position[best * 3 + 1] as number);
-	const dz = z - (track.position[best * 3 + 2] as number);
-	return {
-		s: best * track.spacing,
-		lateral:
-			dx * (track.right[best * 3] as number) +
-			dz * (track.right[best * 3 + 2] as number),
-		height: dy,
-	};
+	return l;
 }

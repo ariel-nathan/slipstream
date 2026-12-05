@@ -1,52 +1,162 @@
-// STUB (owned by the sim agent, to be replaced): trivial kinematic karts.
-import { COUNTDOWN_TICKS, DT, LAPS } from "./constants.ts";
-import { projectToTrack, sampleTrack } from "./track.ts";
+/**
+ * The race simulation: arcade kart physics on the track surface, drift boosts,
+ * slipstream, kart-kart and wall collisions, laps/gates/placing.
+ * Deterministic: fixed DT, sim math only (see math.ts), no hidden state
+ * outside World (module scratch is fully rewritten every call).
+ */
+import { COUNTDOWN_TICKS, DT, LAPS, TICK_RATE } from "./constants.ts";
+import { atan2, clamp, cos, mod, sin, wrapAngle } from "./math.ts";
+import { emptyTrackSample, projectInto, sampleTrack } from "./track.ts";
+import {
+	ACCEL,
+	BOOST_ACCEL,
+	BOOST_MULT,
+	BRAKE,
+	COAST,
+	DRAG2,
+	DRIFT_BASE,
+	DRIFT_BOOST_TICKS,
+	DRIFT_GRIP,
+	DRIFT_MIN_SPEED,
+	DRIFT_MOD,
+	DRIFT_TIERS,
+	GRIP,
+	maxYawRate,
+	REVERSE_ACCEL,
+	REVERSE_MAX,
+	VMAX,
+} from "./tuning.ts";
 import {
 	Button,
 	type Input,
 	type KartState,
+	NEUTRAL_INPUT,
 	type Track,
-	type TrackSample,
+	type TrackProjection,
 	type World,
 } from "./types.ts";
 
-const tmp = {} as TrackSample;
+/* Tuning that only the physics needs. */
+const GRAVITY = 14;
+/** Fraction of along-slope gravity applied while grounded (arcade: hills matter a bit). */
+const SLOPE_GRAVITY = 0.6;
+const KART_RADIUS = 1.1;
+const KART_HALF_WIDTH = 0.8;
+const KART_RESTITUTION = 0.35;
+const WALL_BOUNCE = 0.3;
+const WALL_SCRUB = 0.4;
+/** Steering input slew (per second) toward / back to centre. */
+const STEER_RATE = 7;
+const STEER_RETURN = 10;
+/** Ticks airborne after which steering authority is lost (hops stay steerable). */
+const CONTROL_AIR = 16;
+/** Ticks airborne during which grip and engine still act (absorbs tiny crest flickers). */
+const CONTACT_AIR = 3;
+const AIR_YAW = 0.9;
+const HOP_SPEED = 1.7;
+/** Ticks after pressing Drift during which steering starts the drift. */
+const DRIFT_ARM_TICKS = 14;
+const DRIFT_STEER_MIN = 0.3;
+const DRIFT_CANCEL_IMPACT = 4.5;
+/** Speed scrub (fraction/s) from sliding: gentle while drifting, heavy when sideways. */
+const SLIDE_SCRUB = 0.18;
+const SIDEWAYS_SCRUB = 5;
+const DRAFT_RANGE = 14;
+const DRAFT_TAN = 0.268; // tan(15 degrees)
+const DRAFT_MIN_SPEED = 10;
+const DRAFT_CHARGE_TIME = 1.2;
+const DRAFT_DECAY_TIME = 0.5;
+const DRAFT_TOP_SPEED_BONUS = 0.07;
+const DRAFT_BOOST_TICKS = Math.round(0.6 * TICK_RATE);
+const START_BOOST_WINDOW = Math.round(0.4 * TICK_RATE);
+const START_BOOST_TICKS = Math.round(1.0 * TICK_RATE);
+const GRACE_TICKS = Math.round(1.5 * TICK_RATE);
+const STUCK_SPEED = 1.5;
+const STUCK_TICKS = 3 * TICK_RATE;
+const AIR_RESPAWN_TICKS = 3 * TICK_RATE;
+/** After the first finisher, the race ends this many ticks later at the latest. */
+export const FINISH_TIMEOUT_TICKS = 30 * TICK_RATE;
+const GRID_FIRST = 6;
+const GRID_ROW = 6.5;
+const GRID_STAGGER = 3;
+const GRID_LATERAL = 3.2;
 
+/* Scratch (rewritten before every use). */
+const S = emptyTrackSample();
+const proj: TrackProjection = { s: 0, lateral: 0, height: 0 };
+const order: number[] = [];
+const prevS: number[] = [];
+const inCone: boolean[] = [];
+
+function newKart(id: number): KartState {
+	return {
+		id,
+		x: 0,
+		y: 0,
+		z: 0,
+		yaw: 0,
+		vx: 0,
+		vy: 0,
+		vz: 0,
+		upX: 0,
+		upY: 1,
+		upZ: 0,
+		steer: 0,
+		s: 0,
+		lateral: 0,
+		drift: 0,
+		driftLevel: 0,
+		boost: 0,
+		lap: -1,
+		nextGate: 0,
+		progress: 0,
+		place: id + 1,
+		finishTick: -1,
+		air: 0,
+		draft: 0,
+		bump: 0,
+		buttons: 0,
+		driftCharge: 0,
+		driftArm: 0,
+		driftLock: 0,
+		grace: 0,
+		stuck: 0,
+		startHold: 0,
+	};
+}
+
+/** Grid: two staggered columns behind gates[0], first row 6 m back. */
 export function createWorld(track: Track, kartCount: number): World {
 	const karts: KartState[] = [];
+	const L = track.length;
 	for (let i = 0; i < kartCount; i++) {
+		const k = newKart(i);
 		const row = Math.floor(i / 2);
-		const side = i % 2 === 0 ? -1 : 1;
-		sampleTrack(track, track.length - 6 - row * 5, tmp);
-		karts.push({
-			id: i,
-			x: tmp.x + tmp.rx * side * 3.5,
-			y: tmp.y,
-			z: tmp.z + tmp.rz * side * 3.5,
-			yaw: Math.atan2(tmp.tx, tmp.tz),
-			vx: 0,
-			vy: 0,
-			vz: 0,
-			upX: 0,
-			upY: 1,
-			upZ: 0,
-			steer: 0,
-			s: 0,
-			lateral: 0,
-			drift: 0,
-			driftLevel: 0,
-			boost: 0,
-			lap: -1,
-			nextGate: 0,
-			progress: 0,
-			place: i + 1,
-			finishTick: -1,
-			air: 0,
-			draft: 0,
-			bump: 0,
-		});
+		const col = i % 2;
+		const s = mod(-(GRID_FIRST + row * GRID_ROW + col * GRID_STAGGER), L);
+		const lat = col === 0 ? -GRID_LATERAL : GRID_LATERAL;
+		sampleTrack(track, s, S);
+		k.x = S.x + S.rx * lat;
+		k.y = S.y + S.ry * lat;
+		k.z = S.z + S.rz * lat;
+		k.yaw = atan2(S.tx, S.tz);
+		k.upX = S.nx;
+		k.upY = S.ny;
+		k.upZ = S.nz;
+		k.s = s;
+		k.lateral = lat;
+		k.progress = s - L;
+		karts.push(k);
 	}
-	return { tick: 0, phase: "countdown", phaseTick: 0, laps: LAPS, karts };
+	const world: World = {
+		tick: 0,
+		phase: "countdown",
+		phaseTick: 0,
+		laps: LAPS,
+		karts,
+	};
+	updatePlaces(world);
+	return world;
 }
 
 export function stepWorld(
@@ -55,46 +165,584 @@ export function stepWorld(
 	inputs: readonly Input[],
 ): void {
 	world.tick++;
-	if (
-		world.phase === "countdown" &&
-		world.tick - world.phaseTick >= COUNTDOWN_TICKS
-	) {
-		world.phase = "racing";
-		world.phaseTick = world.tick;
+	const karts = world.karts;
+	const n = karts.length;
+	for (let i = 0; i < n; i++) (karts[i] as KartState).bump = 0;
+
+	if (world.phase === "countdown") {
+		const go = world.tick - world.phaseTick >= COUNTDOWN_TICKS;
+		for (let i = 0; i < n; i++) {
+			const k = karts[i] as KartState;
+			const input = inputs[k.id] ?? NEUTRAL_INPUT;
+			const b = input.buttons | 0;
+			k.startHold = b & Button.Accel ? k.startHold + 1 : 0;
+			slewSteer(k, input);
+			k.buttons = b;
+		}
+		if (go) {
+			world.phase = "racing";
+			world.phaseTick = world.tick;
+			for (let i = 0; i < n; i++) {
+				const k = karts[i] as KartState;
+				if (k.startHold > 0 && k.startHold <= START_BOOST_WINDOW)
+					k.boost = START_BOOST_TICKS;
+				k.startHold = 0;
+			}
+		}
+		return;
 	}
-	if (world.phase !== "racing") return;
-	for (const k of world.karts) {
-		const input = inputs[k.id] ?? { steer: 0, buttons: 0 };
-		const steer = input.steer / 127;
-		k.steer += (steer - k.steer) * 0.2;
-		const speed = Math.hypot(k.vx, k.vz);
-		const accel =
-			input.buttons & Button.Accel
-				? 20
-				: input.buttons & Button.Brake
-					? -30
-					: -5;
-		const ns = Math.max(0, Math.min(30, speed + accel * DT));
-		k.yaw += k.steer * 1.8 * DT * Math.min(1, ns / 8);
-		k.vx = Math.sin(k.yaw) * ns;
-		k.vz = Math.cos(k.yaw) * ns;
-		k.x += k.vx * DT;
-		k.z += k.vz * DT;
-		const p = projectToTrack(track, k.x, k.y, k.z, k.s);
-		k.s = p.s;
-		k.lateral = p.lateral;
-		k.progress = k.s;
+
+	for (let i = 0; i < n; i++) {
+		const k = karts[i] as KartState;
+		prevS[i] = k.s;
+		drive(k, inputs[k.id] ?? NEUTRAL_INPUT, track);
+	}
+	interact(karts);
+	const racing = world.phase === "racing";
+	for (let i = 0; i < n; i++) {
+		const k = karts[i] as KartState;
+		constrain(k, track);
+		if (racing && k.finishTick < 0)
+			advanceRace(k, track, world, prevS[i] as number);
+		watchdog(k, track);
+	}
+	if (racing) {
+		updatePlaces(world);
+		let first = -1;
+		let done = true;
+		for (let i = 0; i < n; i++) {
+			const ft = (karts[i] as KartState).finishTick;
+			if (ft < 0) done = false;
+			else if (first < 0 || ft < first) first = ft;
+		}
+		if (done || (first >= 0 && world.tick - first >= FINISH_TIMEOUT_TICKS)) {
+			world.phase = "finished";
+			world.phaseTick = world.tick;
+		}
 	}
 }
+
+function slewSteer(k: KartState, input: Input): void {
+	const target = clamp(input.steer, -127, 127) / 127;
+	const back = target * k.steer < 0 || Math.abs(target) < Math.abs(k.steer);
+	const rate = (back ? STEER_RETURN : STEER_RATE) * DT;
+	k.steer += clamp(target - k.steer, -rate, rate);
+}
+
+/** Controls, drift state machine, grip, engine, gravity, integration. */
+function drive(k: KartState, input: Input, track: Track): void {
+	const b = input.buttons | 0;
+	const pressed = b & ~k.buttons;
+	k.buttons = b;
+	if (k.grace > 0) k.grace--;
+	if (pressed & Button.Reset && k.grace < GRACE_TICKS - 20) {
+		respawn(k, track, (b & Button.Drift) !== 0);
+		return;
+	}
+	const accel = (b & Button.Accel) !== 0;
+	const brake = (b & Button.Brake) !== 0;
+	const driftHeld = (b & Button.Drift) !== 0;
+	const steerIn = clamp(input.steer, -127, 127) / 127;
+	slewSteer(k, input);
+
+	sampleTrack(track, k.s, S);
+	const nx = S.nx;
+	const ny = S.ny;
+	const nz = S.nz;
+	// Heading projected into the road plane, and the kart's right (f x n).
+	let fx = sin(k.yaw);
+	let fy = 0;
+	let fz = cos(k.yaw);
+	const fn = fx * nx + fz * nz;
+	fx -= fn * nx;
+	fy -= fn * ny;
+	fz -= fn * nz;
+	const fl = Math.sqrt(fx * fx + fy * fy + fz * fz) || 1;
+	fx /= fl;
+	fy /= fl;
+	fz /= fl;
+	let rx = fy * nz - fz * ny;
+	let ry = fz * nx - fx * nz;
+	let rz = fx * ny - fy * nx;
+
+	let vn = k.vx * nx + k.vy * ny + k.vz * nz;
+	const px = k.vx - vn * nx;
+	const py = k.vy - vn * ny;
+	const pz = k.vz - vn * nz;
+	let vf = px * fx + py * fy + pz * fz;
+	let vs = px * rx + py * ry + pz * rz;
+
+	const contact = k.air < CONTACT_AIR;
+	const steerable = k.air < CONTROL_AIR;
+
+	// Drift state machine.
+	if (!driftHeld) {
+		if (k.drift !== 0) releaseDrift(k);
+		k.driftLock = 0;
+		k.driftArm = 0;
+	} else {
+		if (pressed & Button.Drift) {
+			k.driftArm = DRIFT_ARM_TICKS;
+			if (k.air === 0 && vf > 3 && k.driftLock === 0) vn += HOP_SPEED;
+		}
+		if (
+			k.drift === 0 &&
+			k.driftArm > 0 &&
+			k.driftLock === 0 &&
+			steerable &&
+			vf > DRIFT_MIN_SPEED &&
+			Math.abs(steerIn) > DRIFT_STEER_MIN
+		) {
+			k.drift = steerIn > 0 ? 1 : -1;
+			k.driftCharge = 0;
+			k.driftLevel = 0;
+			k.driftArm = 0;
+		}
+		if (k.driftArm > 0) k.driftArm--;
+	}
+	if (k.drift !== 0 && (brake || vf < DRIFT_MIN_SPEED * 0.6)) cancelDrift(k);
+
+	// Yaw.
+	let omega: number; // positive = turning right
+	if (steerable) {
+		if (k.drift !== 0) {
+			const m = clamp(k.steer * k.drift, -1, 1);
+			omega = k.drift * (DRIFT_BASE + DRIFT_MOD * m) * Math.min(1, vf / 12);
+			k.driftCharge += DT * (1 + 0.35 * m);
+			const c = k.driftCharge;
+			k.driftLevel =
+				c >= DRIFT_TIERS[2]
+					? 3
+					: c >= DRIFT_TIERS[1]
+						? 2
+						: c >= DRIFT_TIERS[0]
+							? 1
+							: 0;
+		} else {
+			omega = k.steer * maxYawRate(vf) * (vf >= 0 ? 1 : -1);
+		}
+	} else {
+		omega = k.steer * AIR_YAW;
+	}
+	if (omega !== 0) {
+		const a = omega * DT;
+		k.yaw = wrapAngle(k.yaw - a);
+		// Rotate the frame right by a; express the (unchanged) velocity in it.
+		const ca = cos(a);
+		const sa = sin(a);
+		const nfx = fx * ca + rx * sa;
+		const nfy = fy * ca + ry * sa;
+		const nfz = fz * ca + rz * sa;
+		rx = rx * ca - fx * sa;
+		ry = ry * ca - fy * sa;
+		rz = rz * ca - fz * sa;
+		fx = nfx;
+		fy = nfy;
+		fz = nfz;
+		const nvf = vf * ca + vs * sa;
+		vs = vs * ca - vf * sa;
+		vf = nvf;
+	}
+
+	if (contact) {
+		// Grip: rotate the velocity toward the heading (magnitude kept), then scrub.
+		const g = k.drift !== 0 ? DRIFT_GRIP : GRIP;
+		const sp2 = vf * vf + vs * vs;
+		const spd = Math.sqrt(sp2);
+		const vsN = vs * (1 - Math.min(1, g * DT));
+		const vfN = Math.sqrt(Math.max(0, sp2 - vsN * vsN)) * (vf >= 0 ? 1 : -1);
+		const slip = spd > 0.5 ? Math.abs(vs) / spd : 0;
+		const loss = Math.min(
+			0.5,
+			(SLIDE_SCRUB * slip + SIDEWAYS_SCRUB * Math.max(0, slip - 0.6)) * DT,
+		);
+		vf = vfN * (1 - loss);
+		vs = vsN * (1 - loss);
+
+		// Engine / brakes.
+		const boosting = k.boost > 0;
+		let vmax = VMAX * (1 + DRAFT_TOP_SPEED_BONUS * k.draft);
+		if (boosting) vmax *= BOOST_MULT;
+		let a = 0;
+		if (brake && !accel) {
+			if (vf > 0.3) a = -BRAKE;
+			else if (vf > -REVERSE_MAX) a = -REVERSE_ACCEL;
+		} else if (brake && accel) {
+			// Both: hold position-ish (brake if rolling).
+			a = vf > 0.3 ? -BRAKE * 0.6 : vf < -0.3 ? BRAKE * 0.6 : -vf / DT;
+		} else if (accel || boosting) {
+			if (vf < 0) a = BRAKE;
+			else a = (boosting ? ACCEL + BOOST_ACCEL : ACCEL) * (1 - vf / vmax);
+		} else {
+			const drag = COAST + DRAG2 * vf * vf;
+			a = vf > 0 ? -drag : vf < 0 ? drag : 0;
+			if (Math.abs(a * DT) > Math.abs(vf)) a = -vf / DT;
+		}
+		vf += a * DT;
+	}
+	if (k.boost > 0) k.boost--;
+
+	// Recompose and apply gravity.
+	k.vx = fx * vf + rx * vs + nx * vn;
+	k.vy = fy * vf + ry * vs + ny * vn;
+	k.vz = fz * vf + rz * vs + nz * vn;
+	if (k.air === 0) {
+		// Normal component pulls into the road (snapped away by constrain);
+		// along-slope component is scaled down.
+		const gn = -GRAVITY * ny;
+		const tx = GRAVITY * ny * nx;
+		const ty = -GRAVITY + GRAVITY * ny * ny;
+		const tz = GRAVITY * ny * nz;
+		k.vx += (nx * gn + tx * SLOPE_GRAVITY) * DT;
+		k.vy += (ny * gn + ty * SLOPE_GRAVITY) * DT;
+		k.vz += (nz * gn + tz * SLOPE_GRAVITY) * DT;
+	} else {
+		k.vy -= GRAVITY * DT;
+	}
+	k.x += k.vx * DT;
+	k.y += k.vy * DT;
+	k.z += k.vz * DT;
+}
+
+function releaseDrift(k: KartState): void {
+	const level = k.driftLevel;
+	if (level > 0 && k.grace === 0)
+		k.boost = Math.max(k.boost, DRIFT_BOOST_TICKS[level as 1 | 2 | 3]);
+	k.drift = 0;
+	k.driftLevel = 0;
+	k.driftCharge = 0;
+}
+
+/** Drop the drift without a boost; Drift must be released before the next one. */
+function cancelDrift(k: KartState): void {
+	k.drift = 0;
+	k.driftLevel = 0;
+	k.driftCharge = 0;
+	k.driftLock = 1;
+}
+
+/** Kart-kart collisions (circles) and slipstream detection. */
+function interact(karts: KartState[]): void {
+	const n = karts.length;
+	for (let i = 0; i < n; i++) inCone[i] = false;
+	const minD = 2 * KART_RADIUS;
+	for (let i = 0; i < n; i++) {
+		const a = karts[i] as KartState;
+		for (let j = i + 1; j < n; j++) {
+			const b = karts[j] as KartState;
+			const dx = b.x - a.x;
+			const dy = b.y - a.y;
+			const dz = b.z - a.z;
+			if (dy > 2.5 || dy < -2.5) continue;
+			const d2 = dx * dx + dz * dz;
+			if (d2 > DRAFT_RANGE * DRAFT_RANGE) continue;
+			// Slipstream both ways.
+			if (!inCone[i] && draftCone(a, b, dx, dz)) inCone[i] = true;
+			if (!inCone[j] && draftCone(b, a, -dx, -dz)) inCone[j] = true;
+			if (d2 >= minD * minD || a.grace > 0 || b.grace > 0) continue;
+			let d = Math.sqrt(d2);
+			let ux: number;
+			let uz: number;
+			if (d < 1e-6) {
+				ux = cos(a.yaw);
+				uz = -sin(a.yaw);
+				d = 0;
+			} else {
+				ux = dx / d;
+				uz = dz / d;
+			}
+			const ia = a.boost > 0 ? 0.5 : 1;
+			const ib = b.boost > 0 ? 0.5 : 1;
+			const wa = ia / (ia + ib);
+			const wb = ib / (ia + ib);
+			const pen = minD - d;
+			a.x -= ux * pen * wa;
+			a.z -= uz * pen * wa;
+			b.x += ux * pen * wb;
+			b.z += uz * pen * wb;
+			const rel = (b.vx - a.vx) * ux + (b.vz - a.vz) * uz;
+			if (rel < 0) {
+				const jimp = (-(1 + KART_RESTITUTION) * rel) / (ia + ib);
+				a.vx -= ux * jimp * ia;
+				a.vz -= uz * jimp * ia;
+				b.vx += ux * jimp * ib;
+				b.vz += uz * jimp * ib;
+				const hit = -rel;
+				if (hit > a.bump) a.bump = hit;
+				if (hit > b.bump) b.bump = hit;
+			}
+		}
+	}
+	for (let i = 0; i < n; i++) {
+		const k = karts[i] as KartState;
+		if (inCone[i] && k.grace === 0 && k.boost === 0) {
+			k.draft += DT / DRAFT_CHARGE_TIME;
+			if (k.draft >= 1) {
+				k.draft = 0;
+				k.boost = Math.max(k.boost, DRAFT_BOOST_TICKS);
+			}
+		} else {
+			k.draft = Math.max(0, k.draft - DT / DRAFT_DECAY_TIME);
+		}
+	}
+}
+
+/** Is `me` in the slipstream of `lead` (offset dx,dz from me to lead)? */
+function draftCone(
+	me: KartState,
+	lead: KartState,
+	dx: number,
+	dz: number,
+): boolean {
+	const fx = sin(me.yaw);
+	const fz = cos(me.yaw);
+	const along = dx * fx + dz * fz;
+	if (along < 1.5) return false;
+	const side = dx * fz - dz * fx;
+	if (side > along * DRAFT_TAN || side < -along * DRAFT_TAN) return false;
+	const ms = me.vx * fx + me.vz * fz;
+	if (ms < DRAFT_MIN_SPEED) return false;
+	const ls = lead.vx * fx + lead.vz * fz;
+	return ls >= DRAFT_MIN_SPEED;
+}
+
+/** Track constraints: projection, walls, ground contact, up vector. */
+function constrain(k: KartState, track: Track): void {
+	projectInto(track, k.x, k.y, k.z, k.s, proj);
+	sampleTrack(track, proj.s, S);
+	k.s = proj.s;
+	k.lateral = proj.lateral;
+
+	const limit = S.width * 0.5 - KART_HALF_WIDTH;
+	if (proj.lateral > limit || proj.lateral < -limit) {
+		const side = proj.lateral > 0 ? 1 : -1;
+		const pen = proj.lateral - side * limit;
+		k.x -= S.rx * pen;
+		k.y -= S.ry * pen;
+		k.z -= S.rz * pen;
+		k.lateral = side * limit;
+		const vr = k.vx * S.rx + k.vy * S.ry + k.vz * S.rz;
+		if (vr * side > 0) {
+			const impact = vr * side;
+			const spd = Math.sqrt(k.vx * k.vx + k.vy * k.vy + k.vz * k.vz);
+			const kk = vr * (1 + WALL_BOUNCE);
+			k.vx -= S.rx * kk;
+			k.vy -= S.ry * kk;
+			k.vz -= S.rz * kk;
+			const scrub = Math.min(0.4, (WALL_SCRUB * impact) / Math.max(spd, 1));
+			k.vx *= 1 - scrub;
+			k.vy *= 1 - scrub;
+			k.vz *= 1 - scrub;
+			if (impact > 1 && impact > k.bump) k.bump = impact;
+			if (impact > DRIFT_CANCEL_IMPACT && k.drift !== 0) cancelDrift(k);
+			// Nudge the nose along the wall so the kart doesn't keep grinding into it.
+			const hx = sin(k.yaw);
+			const hz = cos(k.yaw);
+			if ((hx * S.rx + hz * S.rz) * side > 0) {
+				const dir = hx * S.tx + hz * S.tz >= 0 ? 1 : -1;
+				const want = atan2(S.tx * dir, S.tz * dir);
+				const f = Math.min(0.6, 0.12 + impact * 0.04);
+				k.yaw = wrapAngle(k.yaw + wrapAngle(want - k.yaw) * f);
+			}
+		}
+	}
+
+	const h = proj.height;
+	if (h <= 0) {
+		k.x -= S.nx * h;
+		k.y -= S.ny * h;
+		k.z -= S.nz * h;
+		const vn = k.vx * S.nx + k.vy * S.ny + k.vz * S.nz;
+		if (vn < 0) {
+			if (k.air > 20 && -vn > 3 && -vn * 0.5 > k.bump) k.bump = -vn * 0.5;
+			k.vx -= S.nx * vn;
+			k.vy -= S.ny * vn;
+			k.vz -= S.nz * vn;
+		}
+		k.air = 0;
+	} else {
+		k.air++;
+	}
+
+	const t = k.air === 0 ? 0.3 : 0.04;
+	let ux = k.upX + (S.nx - k.upX) * t;
+	let uy = k.upY + (S.ny - k.upY) * t;
+	let uz = k.upZ + (S.nz - k.upZ) * t;
+	const ul = Math.sqrt(ux * ux + uy * uy + uz * uz) || 1;
+	ux /= ul;
+	uy /= ul;
+	uz /= ul;
+	k.upX = ux;
+	k.upY = uy;
+	k.upZ = uz;
+}
+
+/** Gates in order; crossing gates[0] counts a lap. Reversing over a gate un-passes it. */
+function advanceRace(
+	k: KartState,
+	track: Track,
+	world: World,
+	s0: number,
+): void {
+	const L = track.length;
+	const gates = track.gates;
+	const g = gates.length;
+	let ds = k.s - s0;
+	if (ds > L / 2) ds -= L;
+	else if (ds < -L / 2) ds += L;
+	if (ds > 0) {
+		const G = gates[k.nextGate] as number;
+		const d = mod(G - s0, L);
+		if (d > 0 && d <= ds) {
+			if (k.nextGate === 0) k.lap++;
+			k.nextGate = (k.nextGate + 1) % g;
+		}
+	} else if (ds < 0) {
+		const prev = (k.nextGate + g - 1) % g;
+		const G = gates[prev] as number;
+		const d = mod(s0 - G, L);
+		if (d < -ds) {
+			k.nextGate = prev;
+			if (prev === 0) k.lap--;
+		}
+	}
+	k.progress = k.lap * L + k.s;
+	if (k.lap >= world.laps) {
+		k.finishTick = world.tick;
+		k.progress = world.laps * L + k.s;
+	}
+}
+
+/** Auto-respawn when stuck / going the wrong way for 3 s, or airborne too long. */
+function watchdog(k: KartState, track: Track): void {
+	sampleTrack(track, k.s, S);
+	const fwd = k.vx * S.tx + k.vy * S.ty + k.vz * S.tz;
+	if (fwd < STUCK_SPEED) k.stuck++;
+	else k.stuck = 0;
+	if (k.stuck > STUCK_TICKS || k.air > AIR_RESPAWN_TICKS)
+		respawn(k, track, (k.buttons & Button.Drift) !== 0);
+}
+
+/** Place the kart on the centreline at its current s, facing forward, stopped, ghosted briefly. */
+function respawn(k: KartState, track: Track, driftHeld: boolean): void {
+	sampleTrack(track, k.s, S);
+	k.x = S.x;
+	k.y = S.y;
+	k.z = S.z;
+	k.yaw = atan2(S.tx, S.tz);
+	k.vx = 0;
+	k.vy = 0;
+	k.vz = 0;
+	k.upX = S.nx;
+	k.upY = S.ny;
+	k.upZ = S.nz;
+	k.lateral = 0;
+	k.steer = 0;
+	k.drift = 0;
+	k.driftLevel = 0;
+	k.driftCharge = 0;
+	k.driftArm = 0;
+	k.driftLock = driftHeld ? 1 : 0;
+	k.boost = 0;
+	k.draft = 0;
+	k.air = 0;
+	k.stuck = 0;
+	k.grace = GRACE_TICKS;
+}
+
+function compareKarts(a: KartState, b: KartState): number {
+	const fa = a.finishTick >= 0;
+	const fb = b.finishTick >= 0;
+	if (fa && fb)
+		return (
+			a.finishTick - b.finishTick || b.progress - a.progress || a.id - b.id
+		);
+	if (fa) return -1;
+	if (fb) return 1;
+	return b.progress - a.progress || a.id - b.id;
+}
+
+function updatePlaces(world: World): void {
+	const karts = world.karts;
+	order.length = karts.length;
+	for (let i = 0; i < karts.length; i++) order[i] = i;
+	order.sort((i, j) =>
+		compareKarts(karts[i] as KartState, karts[j] as KartState),
+	);
+	for (let r = 0; r < order.length; r++)
+		(karts[order[r] as number] as KartState).place = r + 1;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Snapshots                                                                 */
+
+/** Every numeric KartState field, in encoding order. */
+const KART_FIELDS = Object.keys(newKart(0)) as (keyof KartState)[];
+const PHASES = ["countdown", "racing", "finished"] as const;
+const HEADER_BYTES = 4 + 8 + 8;
+const ENCODE_VERSION = 1;
 
 export function cloneWorld(world: World): World {
-	return { ...world, karts: world.karts.map((k) => ({ ...k })) };
+	const karts: KartState[] = new Array(world.karts.length);
+	for (let i = 0; i < world.karts.length; i++)
+		karts[i] = { ...(world.karts[i] as KartState) };
+	return {
+		tick: world.tick,
+		phase: world.phase,
+		phaseTick: world.phaseTick,
+		laps: world.laps,
+		karts,
+	};
 }
 
+/**
+ * Exact binary snapshot: a small header then every kart field as Float64.
+ * Layout: u8 version, u8 phase, u8 laps, u8 kartCount, f64 tick, f64 phaseTick, karts...
+ */
 export function encodeWorld(world: World): Uint8Array {
-	return new TextEncoder().encode(JSON.stringify(world));
+	const n = world.karts.length;
+	const bytes = new Uint8Array(HEADER_BYTES + n * KART_FIELDS.length * 8);
+	const dv = new DataView(bytes.buffer);
+	dv.setUint8(0, ENCODE_VERSION);
+	dv.setUint8(1, PHASES.indexOf(world.phase));
+	dv.setUint8(2, world.laps);
+	dv.setUint8(3, n);
+	dv.setFloat64(4, world.tick, true);
+	dv.setFloat64(12, world.phaseTick, true);
+	let o = HEADER_BYTES;
+	for (let i = 0; i < n; i++) {
+		const k = world.karts[i] as unknown as Record<string, number>;
+		for (let f = 0; f < KART_FIELDS.length; f++) {
+			dv.setFloat64(o, k[KART_FIELDS[f] as string] as number, true);
+			o += 8;
+		}
+	}
+	return bytes;
 }
 
 export function decodeWorld(bytes: Uint8Array): World {
-	return JSON.parse(new TextDecoder().decode(bytes)) as World;
+	const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+	if (dv.getUint8(0) !== ENCODE_VERSION)
+		throw new Error("world snapshot version mismatch");
+	const phase = PHASES[dv.getUint8(1)] ?? "racing";
+	const laps = dv.getUint8(2);
+	const n = dv.getUint8(3);
+	const karts: KartState[] = [];
+	let o = HEADER_BYTES;
+	for (let i = 0; i < n; i++) {
+		const k = newKart(i);
+		const r = k as unknown as Record<string, number>;
+		for (let f = 0; f < KART_FIELDS.length; f++) {
+			r[KART_FIELDS[f] as string] = dv.getFloat64(o, true);
+			o += 8;
+		}
+		karts.push(k);
+	}
+	return {
+		tick: dv.getFloat64(4, true),
+		phase,
+		phaseTick: dv.getFloat64(12, true),
+		laps,
+		karts,
+	};
 }

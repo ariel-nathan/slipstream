@@ -1,0 +1,160 @@
+import { describe, expect, test } from "bun:test";
+import {
+	botInput,
+	COUNTDOWN_TICKS,
+	createWorld,
+	decodeWorld,
+	encodeWorld,
+	generateTrack,
+	type Input,
+	MAX_KARTS,
+	stepWorld,
+	TICK_RATE,
+	type Track,
+	type World,
+} from "../src/sim/index.ts";
+
+const skill = (i: number) => 0.55 + (0.4 * i) / (MAX_KARTS - 1);
+
+function step(world: World, track: Track, inputs: Input[]): void {
+	for (let i = 0; i < world.karts.length; i++)
+		inputs[i] = botInput(world, track, i, skill(i));
+	stepWorld(world, track, inputs);
+}
+
+function race(seed: number, maxTicks: number): { world: World; track: Track } {
+	const track = generateTrack(seed);
+	const world = createWorld(track, MAX_KARTS);
+	const inputs: Input[] = [];
+	while (world.phase !== "finished" && world.tick < maxTicks)
+		step(world, track, inputs);
+	return { world, track };
+}
+
+describe("determinism", () => {
+	test("a full 12-bot race replays bit-identically from scratch", () => {
+		for (const seed of [7, 1234]) {
+			const a = encodeWorld(race(seed, 20000).world);
+			const b = encodeWorld(race(seed, 20000).world);
+			expect(a).toEqual(b);
+		}
+	});
+
+	test("encode -> decode -> continue matches uninterrupted stepping", () => {
+		const track = generateTrack(99);
+		const live = createWorld(track, MAX_KARTS);
+		const inputs: Input[] = [];
+		const forkAt = COUNTDOWN_TICKS + 20 * TICK_RATE;
+		while (live.tick < forkAt) step(live, track, inputs);
+		const restored = decodeWorld(encodeWorld(live));
+		expect(encodeWorld(restored)).toEqual(encodeWorld(live));
+		const other: Input[] = [];
+		for (let t = 0; t < 15 * TICK_RATE; t++) {
+			step(live, track, inputs);
+			step(restored, track, other);
+		}
+		expect(encodeWorld(restored)).toEqual(encodeWorld(live));
+	});
+});
+
+describe("robustness", () => {
+	test("seeds 1..40: valid closed, non-self-intersecting tracks and every bot finishes", () => {
+		const budget = COUNTDOWN_TICKS + 3 * 75 * TICK_RATE;
+		for (let seed = 1; seed <= 40; seed++) {
+			const track = generateTrack(seed);
+			checkTrack(track);
+			const { world } = race(seed, budget);
+			const unfinished = world.karts
+				.filter((k) => k.finishTick < 0)
+				.map((k) => k.id);
+			if (unfinished.length)
+				throw new Error(`seed ${seed}: karts ${unfinished} did not finish`);
+			expect(world.phase).toBe("finished");
+		}
+	}, 120_000);
+});
+
+function checkTrack(t: Track): void {
+	const n = t.count;
+	expect(t.length).toBeGreaterThan(900);
+	expect(t.length).toBeLessThan(1500);
+	expect(Math.abs(n * t.spacing - t.length)).toBeLessThan(1e-6);
+	expect(t.gates.length).toBe(12);
+	expect(t.gates[0]).toBe(0);
+	const at = (a: Float64Array, i: number, c: number) => a[i * 3 + c] as number;
+	for (let i = 0; i < n; i++) {
+		const j = (i + 1) % n;
+		// Closed and evenly spaced (chord ~ spacing, including the seam).
+		const d = Math.hypot(
+			at(t.position, j, 0) - at(t.position, i, 0),
+			at(t.position, j, 1) - at(t.position, i, 1),
+			at(t.position, j, 2) - at(t.position, i, 2),
+		);
+		expect(Math.abs(d - t.spacing)).toBeLessThan(0.05);
+		const tx = at(t.tangent, i, 0);
+		const ty = at(t.tangent, i, 1);
+		const tz = at(t.tangent, i, 2);
+		const nx = at(t.normal, i, 0);
+		const ny = at(t.normal, i, 1);
+		const nz = at(t.normal, i, 2);
+		const rx = at(t.right, i, 0);
+		const ry = at(t.right, i, 1);
+		const rz = at(t.right, i, 2);
+		expect(Math.abs(Math.hypot(tx, ty, tz) - 1)).toBeLessThan(1e-9);
+		expect(Math.abs(Math.hypot(nx, ny, nz) - 1)).toBeLessThan(1e-9);
+		expect(Math.abs(tx * nx + ty * ny + tz * nz)).toBeLessThan(1e-9);
+		// right = tangent x normal; normal points up (<= 12 deg bank combined with hill/crest slope).
+		expect(Math.abs(ty * nz - tz * ny - rx)).toBeLessThan(1e-9);
+		expect(Math.abs(tz * nx - tx * nz - ry)).toBeLessThan(1e-9);
+		expect(Math.abs(tx * ny - ty * nx - rz)).toBeLessThan(1e-9);
+		expect(ny).toBeGreaterThan(0.93);
+		const w = t.width[i] as number;
+		expect(w).toBeGreaterThanOrEqual(14);
+		expect(w).toBeLessThanOrEqual(21);
+		expect(Math.abs(at(t.position, i, 1))).toBeLessThan(22);
+	}
+	// No two 4 m segments cross, and non-neighbouring road edges never overlap.
+	const step = 4;
+	const m = Math.floor(n / step);
+	const px = (k: number) => at(t.position, (k % m) * step, 0);
+	const pz = (k: number) => at(t.position, (k % m) * step, 2);
+	const cross = (
+		ax: number,
+		az: number,
+		bx: number,
+		bz: number,
+		cx: number,
+		cz: number,
+	) => (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+	for (let a = 0; a < m; a++) {
+		for (let b = a + 2; b < m; b++) {
+			if (a === 0 && b === m - 1) continue;
+			const d1 = cross(px(a), pz(a), px(a + 1), pz(a + 1), px(b), pz(b));
+			const d2 = cross(
+				px(a),
+				pz(a),
+				px(a + 1),
+				pz(a + 1),
+				px(b + 1),
+				pz(b + 1),
+			);
+			const d3 = cross(px(b), pz(b), px(b + 1), pz(b + 1), px(a), pz(a));
+			const d4 = cross(
+				px(b),
+				pz(b),
+				px(b + 1),
+				pz(b + 1),
+				px(a + 1),
+				pz(a + 1),
+			);
+			if (d1 * d2 < 0 && d3 * d4 < 0)
+				throw new Error(`track ${t.seed} self-intersects`);
+			const ring = Math.min(b - a, m - (b - a)) * step * t.spacing;
+			if (ring < 70) continue;
+			const need =
+				((t.width[a * step] as number) + (t.width[b * step] as number)) / 2;
+			if (Math.hypot(px(a) - px(b), pz(a) - pz(b)) < need)
+				throw new Error(`track ${t.seed} road overlaps itself`);
+		}
+	}
+}
