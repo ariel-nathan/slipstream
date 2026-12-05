@@ -9,10 +9,11 @@
  * cloud/api.ts) rooms live on the cloud Worker instead, and every join
  * carries a signed ticket naming the account.
  */
+import { RANKED_CODE_LENGTH } from "../net/cloud-api.ts";
 import type { Looks } from "../net/looks.ts";
 import { roomRules } from "../net/protocol.ts";
 import type { NetSession } from "../net/session.ts";
-import { cloud } from "./cloud/api.ts";
+import { CloudError, cloud } from "./cloud/api.ts";
 
 declare const __SLIPSTREAM_SERVER__: string | undefined;
 
@@ -67,17 +68,28 @@ export function linkedRoom(): string {
 	return cleanCode(new URLSearchParams(location.search).get("room"));
 }
 
-/** Shareable invite: this page with only ?room (and ?server, if set). */
+/**
+ * Shareable invite: this page with only ?room (and ?server / ?cloud, the
+ * development overrides, if set).
+ */
 export function inviteUrl(code: string): string {
 	const here = new URL(location.href);
 	const u = new URL(here.pathname, here.origin);
 	u.searchParams.set("room", code);
-	const server = here.searchParams.get("server");
-	if (server) u.searchParams.set("server", server);
+	for (const key of ["server", "cloud"]) {
+		const v = here.searchParams.get(key);
+		if (v) u.searchParams.set(key, v);
+	}
 	return u.href;
 }
 
-export type RoomErrorKind = "unreachable" | "missing" | "full" | "failed";
+/** "ended": a ranked room that has closed (it is never re-opened). */
+export type RoomErrorKind =
+	| "unreachable"
+	| "missing"
+	| "full"
+	| "failed"
+	| "ended";
 
 export class RoomError extends Error {
 	constructor(
@@ -90,6 +102,11 @@ export class RoomError extends Error {
 
 /** What the player reads when joining fails. */
 export function roomErrorText(e: unknown): string {
+	// The cloud's own words (rate limits, sign-in trouble), as a sentence.
+	if (e instanceof CloudError && e.message) {
+		const m = e.message.charAt(0).toUpperCase() + e.message.slice(1);
+		return /[.!?]$/.test(m) ? m : `${m}.`;
+	}
 	if (!(e instanceof RoomError)) return "Something went wrong. Try again.";
 	switch (e.kind) {
 		case "unreachable":
@@ -100,6 +117,8 @@ export function roomErrorText(e: unknown): string {
 			return `Room ${e.code} is full.`;
 		case "failed":
 			return `Couldn't join room ${e.code}.`;
+		case "ended":
+			return "That ranked race has ended. Your result is in your profile.";
 	}
 }
 
@@ -153,7 +172,8 @@ export async function createRoom(opts: JoinOptions): Promise<Joined> {
 
 /**
  * Join room `code`. A typed code must name a live room (catches typos); an
- * invite link (`mustExist` false) re-opens the room if it has expired.
+ * invite link (`mustExist` false) re-opens the room if it has expired,
+ * unless it was a ranked race (one race, then closed for good).
  */
 export async function joinRoom(
 	code: string,
@@ -162,8 +182,18 @@ export async function joinRoom(
 ): Promise<Joined> {
 	const status = await probe(code);
 	if (!status.exists && mustExist) throw new RoomError("missing", code);
+	if (!status.exists && isRankedCode(code)) throw new RoomError("ended", code);
 	if (status.players >= status.capacity) throw new RoomError("full", code);
 	return connect(code, opts);
+}
+
+/**
+ * The cloud makes ranked rooms under codes of their own length (private
+ * rooms, made by newRoomCode, are shorter), so this holds after the room
+ * has closed too, when the cloud no longer knows its kind.
+ */
+export function isRankedCode(code: string): boolean {
+	return cloud() !== null && code.length === RANKED_CODE_LENGTH;
 }
 
 /**
@@ -189,7 +219,10 @@ async function connect(
 	if (c && !ticket) {
 		try {
 			ticket = (await c.ticket(code)).ticket;
-		} catch {
+		} catch (e) {
+			// Only a network failure means the cloud is out of reach; a refusal
+			// (rate limit, sign-in) says why in its own words.
+			if (e instanceof CloudError && e.status !== 0) throw e;
 			throw new RoomError("unreachable", code);
 		}
 	}

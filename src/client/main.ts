@@ -21,7 +21,7 @@ import {
 	type World,
 } from "../sim/index.ts";
 import { GameAudio } from "./audio/index.ts";
-import { cloud } from "./cloud/api.ts";
+import { CloudError, cloud } from "./cloud/api.ts";
 import type { CloudUi } from "./cloud/ui.ts";
 import { dailyLabel, dailySeed } from "./daily.ts";
 import { GhostRacer } from "./ghost/index.ts";
@@ -669,10 +669,14 @@ function closeOnline() {
 	title.online.focus();
 }
 
-/** The name to race under online; a blank or default name gets a real one. */
+/**
+ * The name to race under online; a blank or default name gets the account's
+ * (cloud mode), else a generated one.
+ */
 function onlineName(): string {
 	let name = onlineScreen.driverName;
-	if (!name || name === "You") name = driverName(randomSeed(), 0).slice(0, 16);
+	if (!name || name === "You")
+		name = cloudApi?.profile?.name || driverName(randomSeed(), 0).slice(0, 16);
 	if (name !== settings.name) {
 		settings.name = name;
 		saveSettings(settings);
@@ -699,11 +703,18 @@ async function goOnline(
 	} catch (e) {
 		console.warn(`slipstream: ${roomErrorText(e)}`);
 		if (attempt !== joinAttempt) return; // backed out meanwhile
-		// A wrong code needs editing, not retrying.
+		// A wrong code needs editing, not retrying; a closed ranked race is
+		// gone for good (and its link with it); a rate limit needs a pause.
 		const typo = e instanceof RoomError && e.kind === "missing";
+		const ended = e instanceof RoomError && e.kind === "ended";
+		const limited = e instanceof CloudError && e.status === 429;
+		if (ended) {
+			onlineScreen.setCode("");
+			writeSeed(seed);
+		}
 		onlineScreen.setError(
 			roomErrorText(e),
-			typo ? null : () => void goOnline(busy, join),
+			typo || ended || limited ? null : () => void goOnline(busy, join),
 		);
 		if (typo) onlineScreen.code.select();
 	} finally {
@@ -731,7 +742,11 @@ if (cloudApi) {
 		join: goOnline,
 		opts,
 		openOnline,
-		driverName: onlineName,
+		// The saved name (the panel's field is still empty at this point).
+		driverName() {
+			onlineScreen.setName(settings.name);
+			return onlineName();
+		},
 		adoptName(name) {
 			if (name === settings.name) return;
 			settings.name = name;
@@ -763,6 +778,8 @@ function swapSession(next: Session) {
 }
 
 function enterRoom({ code, session: s }: Joined) {
+	// A ranked search still running would find a match nobody takes.
+	cloudUi?.reset();
 	swapSession(s);
 	room = code;
 	net = s;
@@ -829,22 +846,40 @@ lobbyScreen.onStart = () => net?.startNow();
 lobbyScreen.leave.addEventListener("click", () => void leaveRoom());
 lobbyScreen.replay.addEventListener("click", () => enterReplay());
 
+/** A leaveRoom() in progress (callers share it). */
+let leaving: Promise<void> | null = null;
+
 /** Back to solo: a fresh local session, then the title's attract race. */
-async function leaveRoom() {
-	if (!room) return;
-	room = null;
-	net = null;
-	roomMenus.set(null);
-	toasts.reset();
-	const { createLocalSession } = await import("../net/session.ts");
-	swapSession(
-		await createLocalSession({
+function leaveRoom(): Promise<void> {
+	if (!room) return Promise.resolve();
+	leaving ??= swapToSolo().finally(() => {
+		leaving = null;
+	});
+	return leaving;
+}
+
+async function swapToSolo() {
+	let solo: Session | null = null;
+	try {
+		const { createLocalSession } = await import("../net/session.ts");
+		solo = await createLocalSession({
 			seed,
 			karts: KARTS,
 			name: settings.name,
 			looks: playerLooks,
-		}),
-	);
+		});
+	} catch (e) {
+		console.warn("slipstream: couldn't start the solo race", e);
+	}
+	// Out of the room either way: without a solo race the title shows over
+	// the (closed) room session until the next one replaces it.
+	const old = net;
+	room = null;
+	net = null;
+	roomMenus.set(null);
+	toasts.reset();
+	if (solo) swapSession(solo);
+	else old?.close();
 	writeSeed(seed);
 	lostScreen.hide();
 	goTitle();
@@ -870,10 +905,10 @@ function showLost() {
 
 /** Per frame while in a room: dropped connection, the room's next race, UI. */
 function watchRoom(now: number) {
-	if (!room || !net) return;
+	if (!room || !net || leaving) return;
 	if (!net.connected) {
 		// A ranked room closes itself after its race: show the new rating.
-		if (cloudUi?.rankedOver(room, net)) {
+		if (cloudUi?.rankedOver(net)) {
 			void leaveRoom().then(() => cloudUi?.afterRanked());
 			return;
 		}
@@ -1167,8 +1202,9 @@ function menuBack(): boolean {
 	if (overlay === "settings") closeSettings();
 	else if (overlay === "garage") closeGarage();
 	else if (overlay === "pause") resume();
-	else if (overlay === "online") closeOnline();
-	else if (overlay === "lost") void leaveRoom();
+	else if (overlay === "online") {
+		if (!cloudUi?.back()) closeOnline();
+	} else if (overlay === "lost") void leaveRoom();
 	else if (overlay) return false;
 	else if (mode === "lobby") return lobbyScreen.unready();
 	else if (mode === "results") goTitle();

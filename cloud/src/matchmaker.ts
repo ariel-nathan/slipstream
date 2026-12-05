@@ -17,7 +17,11 @@
  *   write one rating.
  */
 import { DurableObject } from "cloudflare:workers";
-import type { PublicRoom, QueueMessage } from "../../src/net/cloud-api.ts";
+import {
+	type PublicRoom,
+	type QueueMessage,
+	RANKED_CODE_LENGTH,
+} from "../../src/net/cloud-api.ts";
 import { MAX_KARTS } from "../../src/sim/index.ts";
 import { accountRating } from "./db.ts";
 import {
@@ -263,12 +267,14 @@ export class MatchmakerDO extends DurableObject<Env> {
 		if (t?.r !== "ranked") return error(401, "bad ticket");
 		const pair = new WebSocketPair();
 		const [client, server] = [pair[0], pair[1]];
-		if (this.activeMatch(t.a)) {
-			// Told over the socket, so the page can show why.
+		const active = this.activeMatch(t.a);
+		if (active) {
+			// Told over the socket, so the page can show why (and offer to rejoin).
 			server.accept();
 			const msg: QueueMessage = {
 				type: "error",
 				message: "You're still in a ranked race. Finish it first.",
+				room: active,
 			};
 			server.send(JSON.stringify(msg));
 			server.close(4001, "in a match");
@@ -355,7 +361,7 @@ export class MatchmakerDO extends DurableObject<Env> {
 	}
 
 	private async startMatch(group: QueueEntry[]): Promise<void> {
-		const code = randomCode(8);
+		const code = randomCode(RANKED_CODE_LENGTH);
 		const players = group.map((e) => ({ id: e.q.id, name: e.q.name }));
 		const init: RoomInit = {
 			kind: "ranked",
