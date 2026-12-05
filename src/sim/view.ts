@@ -1,3 +1,4 @@
+import { HIT_SAFE_TICKS, HIT_TICKS } from "./items.ts";
 import type { KartState, KartView } from "./types.ts";
 
 const TAU = Math.PI * 2;
@@ -37,6 +38,8 @@ export function interpolateKart(
 	out.air = b.air > 3;
 	out.bump = b.bump;
 	out.ghost = b.grace > 0;
+	const hit = b.hit > 0 && a.hit > b.hit ? a.hit + (b.hit - a.hit) * t : b.hit;
+	out.knock = Math.max(0, Math.min(1, (hit - HIT_SAFE_TICKS) / HIT_TICKS));
 	return out;
 }
 
@@ -58,5 +61,6 @@ export function emptyKartView(): KartView {
 		air: false,
 		bump: 0,
 		ghost: false,
+		knock: 0,
 	};
 }

@@ -1,5 +1,5 @@
 /**
- * Headless 12-bot race: `bun scripts/sim-race.ts [seed] [--quiet]`.
+ * Headless 12-bot race: `bun scripts/sim-race.ts [seed] [--many] [--noitems]`.
  * Prints the track, lap times, results, driving stats and sim cost per tick.
  */
 import {
@@ -7,6 +7,8 @@ import {
 	createWorld,
 	DT,
 	generateTrack,
+	HIT_SAFE_TICKS,
+	HIT_TICKS,
 	type Input,
 	type KartState,
 	MAX_KARTS,
@@ -34,6 +36,9 @@ export interface RaceStats {
 	fizzles: number;
 	/** Start results: perfect / good boosts and stalls. */
 	starts: [number, number, number];
+	/** Item hits (knocks) and items used. */
+	hits: number;
+	itemsUsed: number;
 	/** Spearman rank correlation of skill with finishing order (1 = the most skilled always win). */
 	skillCorr: number;
 	usPerTickSim: number;
@@ -44,12 +49,16 @@ export function botSkill(i: number, n: number): number {
 	return 0.55 + (0.4 * i) / Math.max(1, n - 1);
 }
 
-export function runRace(seed: number, verbose: boolean): RaceStats {
+export function runRace(
+	seed: number,
+	verbose: boolean,
+	items = true,
+): RaceStats {
 	const t0 = performance.now();
 	const track = generateTrack(seed);
 	const genMs = performance.now() - t0;
 	const n = MAX_KARTS;
-	const world = createWorld(track, n);
+	const world = createWorld(track, n, { items });
 	const skills = Array.from({ length: n }, (_, i) => botSkill(n - 1 - i, n));
 	const inputs: Input[] = [];
 	const lapTicks: number[][] = Array.from({ length: n }, () => []);
@@ -58,6 +67,9 @@ export function runRace(seed: number, verbose: boolean): RaceStats {
 	const prevLevel = world.karts.map(() => 0);
 	const prevBoost = world.karts.map(() => 0);
 	const prevPlace = world.karts.map((k) => k.place);
+	const prevItem = world.karts.map(() => 0);
+	let hits = 0;
+	let itemsUsed = 0;
 	let placeChanges = 0;
 	let drifts = 0;
 	const driftBoosts: [number, number, number] = [0, 0, 0];
@@ -100,6 +112,9 @@ export function runRace(seed: number, verbose: boolean): RaceStats {
 			)
 				driftBoosts[lvl - 1] = (driftBoosts[lvl - 1] ?? 0) + 1;
 			if (k.grace === 90) respawns++;
+			if (k.hit === HIT_TICKS + HIT_SAFE_TICKS) hits++;
+			if (prevItem[i] !== 0 && k.item === 0) itemsUsed++;
+			prevItem[i] = k.item;
 			if (k.bump > 3) wallHits++;
 			if (k.air === 20) jumps++;
 			if (k.drift === 0 && prevDrift[i] !== 0 && prevLevel[i] === 0) fizzles++;
@@ -156,6 +171,8 @@ export function runRace(seed: number, verbose: boolean): RaceStats {
 		jumps,
 		fizzles,
 		starts,
+		hits,
+		itemsUsed,
 		skillCorr,
 		usPerTickSim: (simTime * 1000) / world.tick,
 		usPerTickBots: (botTime * 1000) / world.tick,
@@ -172,7 +189,7 @@ export function runRace(seed: number, verbose: boolean): RaceStats {
 			);
 		}
 		console.log(
-			`  best lap ${bestLap.toFixed(2)} s · place changes ${placeChanges} · drifts ${drifts} (boosts L1/L2/L3 ${driftBoosts.join("/")}) · respawns ${respawns} · hard bumps ${wallHits} · jumps ${jumps} · fizzled drifts ${fizzles} · starts perfect/good/stall ${starts.join("/")} · skill/result correlation ${skillCorr.toFixed(2)}`,
+			`  best lap ${bestLap.toFixed(2)} s · place changes ${placeChanges} · drifts ${drifts} (boosts L1/L2/L3 ${driftBoosts.join("/")}) · respawns ${respawns} · hard bumps ${wallHits} · jumps ${jumps} · fizzled drifts ${fizzles} · starts perfect/good/stall ${starts.join("/")} · items used ${itemsUsed} · hits ${hits} · skill/result correlation ${skillCorr.toFixed(2)}`,
 		);
 		console.log(
 			`  sim ${stats.usPerTickSim.toFixed(1)} µs/tick · bots ${stats.usPerTickBots.toFixed(1)} µs/tick · ${world.tick} ticks`,
@@ -184,22 +201,23 @@ export function runRace(seed: number, verbose: boolean): RaceStats {
 if (import.meta.main) {
 	const args = process.argv.slice(2);
 	const seedArg = args.find((a) => !a.startsWith("--"));
+	const items = !args.includes("--noitems");
 	if (args.includes("--many")) {
 		const count = Number(seedArg ?? 20);
 		const all: RaceStats[] = [];
 		for (let s = 1; s <= count; s++) {
-			const r = runRace(s, false);
+			const r = runRace(s, false, items);
 			all.push(r);
 			console.log(
-				`${String(s).padStart(3)} ${r.name.padEnd(28)} ${r.length.toFixed(0).padStart(5)} m  fin ${r.finished}/12  win ${r.winnerTime.toFixed(1)}s last ${r.lastTime.toFixed(1)}s best ${r.bestLap.toFixed(1)}s  pc ${r.placeChanges}  drifts ${r.drifts} (${r.driftBoosts.join("/")}) resp ${r.respawns} bumps ${r.wallHits} jumps ${r.jumps} fizz ${r.fizzles} start ${r.starts.join("/")} skill ${r.skillCorr.toFixed(2)}  ${r.usPerTickSim.toFixed(0)}+${r.usPerTickBots.toFixed(0)}µs`,
+				`${String(s).padStart(3)} ${r.name.padEnd(28)} ${r.length.toFixed(0).padStart(5)} m  fin ${r.finished}/12  win ${r.winnerTime.toFixed(1)}s last ${r.lastTime.toFixed(1)}s best ${r.bestLap.toFixed(1)}s  pc ${r.placeChanges}  drifts ${r.drifts} (${r.driftBoosts.join("/")}) resp ${r.respawns} bumps ${r.wallHits} jumps ${r.jumps} fizz ${r.fizzles} start ${r.starts.join("/")} items ${r.itemsUsed} hits ${r.hits} skill ${r.skillCorr.toFixed(2)}  ${r.usPerTickSim.toFixed(0)}+${r.usPerTickBots.toFixed(0)}µs`,
 			);
 		}
 		const avg = (f: (r: RaceStats) => number) =>
 			all.reduce((a, r) => a + f(r), 0) / all.length;
 		console.log(
-			`avg best lap ${avg((r) => r.bestLap).toFixed(1)} s, spread ${avg((r) => r.lastTime - r.winnerTime).toFixed(1)} s, place changes ${avg((r) => r.placeChanges).toFixed(1)}, respawns ${avg((r) => r.respawns).toFixed(2)}, drifts ${avg((r) => r.drifts).toFixed(0)}, boosts ${avg((r) => r.driftBoosts[0] + r.driftBoosts[1] + r.driftBoosts[2]).toFixed(0)}, fizz ${avg((r) => r.fizzles).toFixed(1)}, bumps ${avg((r) => r.wallHits).toFixed(0)}, skill corr ${avg((r) => r.skillCorr).toFixed(2)}, sim ${avg((r) => r.usPerTickSim).toFixed(0)} µs/tick`,
+			`avg best lap ${avg((r) => r.bestLap).toFixed(1)} s, spread ${avg((r) => r.lastTime - r.winnerTime).toFixed(1)} s, place changes ${avg((r) => r.placeChanges).toFixed(1)}, respawns ${avg((r) => r.respawns).toFixed(2)}, drifts ${avg((r) => r.drifts).toFixed(0)}, boosts ${avg((r) => r.driftBoosts[0] + r.driftBoosts[1] + r.driftBoosts[2]).toFixed(0)}, fizz ${avg((r) => r.fizzles).toFixed(1)}, bumps ${avg((r) => r.wallHits).toFixed(0)}, items ${avg((r) => r.itemsUsed).toFixed(0)}, hits ${avg((r) => r.hits).toFixed(1)}, finished ${avg((r) => r.finished).toFixed(2)}/12, skill corr ${avg((r) => r.skillCorr).toFixed(2)}, sim ${avg((r) => r.usPerTickSim).toFixed(0)} µs/tick`,
 		);
 	} else {
-		runRace(Number(seedArg ?? 1), true);
+		runRace(Number(seedArg ?? 1), true, items);
 	}
 }

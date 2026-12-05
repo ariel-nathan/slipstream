@@ -1,16 +1,23 @@
 import { describe, expect, test } from "bun:test";
 import {
+	Button,
 	botInput,
 	COUNTDOWN_TICKS,
 	createWorld,
 	decodeWorld,
+	emptyTrackSample,
 	encodeWorld,
 	generateTrack,
 	type Input,
+	Item,
+	type KartState,
 	MAX_KARTS,
+	NEUTRAL_INPUT,
+	sampleTrack,
 	stepWorld,
 	TICK_RATE,
 	type Track,
+	trackYaw,
 	type World,
 } from "../src/sim/index.ts";
 
@@ -54,6 +61,54 @@ describe("determinism", () => {
 			step(restored, track, other);
 		}
 		expect(encodeWorld(restored)).toEqual(encodeWorld(live));
+	});
+});
+
+describe("items", () => {
+	test("a gust knocks the kart ahead, and a rollback mid-flight replays it exactly", () => {
+		const track = generateTrack(7);
+		const go: Input = { steer: 0, buttons: Button.Accel };
+		const fire: Input = { steer: 0, buttons: Button.Accel | Button.Item };
+		const run = (armed: boolean) => {
+			const world = createWorld(track, 2);
+			while (world.phase === "countdown")
+				stepWorld(world, track, [NEUTRAL_INPUT, NEUTRAL_INPUT]);
+			// Both on the centreline near the line, kart 1 25 m ahead of kart 0.
+			const S = emptyTrackSample();
+			for (const [k, s] of [
+				[world.karts[0], 20],
+				[world.karts[1], 45],
+			] as const) {
+				if (!k) throw new Error("no kart");
+				sampleTrack(track, s, S);
+				Object.assign(k, { x: S.x, y: S.y, z: S.z, s, lateral: 0 });
+				k.yaw = trackYaw(track, s);
+			}
+			if (armed) (world.karts[0] as KartState).item = Item.Gust;
+			const snaps = new Map<number, Uint8Array>();
+			let knockedAt = -1;
+			for (let t = 0; t < 90; t++) {
+				stepWorld(world, track, [t === 5 ? fire : go, go]);
+				snaps.set(t, encodeWorld(world));
+				const k1 = world.karts[1] as KartState;
+				if (knockedAt < 0 && k1.hit > 0) knockedAt = t;
+			}
+			return { world, snaps, knockedAt };
+		};
+		const hit = run(true);
+		const clean = run(false);
+		const speed = (w: World) =>
+			Math.hypot(w.karts[1]?.vx ?? 0, w.karts[1]?.vz ?? 0);
+		expect(clean.knockedAt).toBe(-1);
+		expect(hit.knockedAt).toBeGreaterThan(5);
+		expect(hit.knockedAt).toBeLessThan(5 + TICK_RATE);
+		expect(speed(hit.world)).toBeLessThan(speed(clean.world) - 3);
+		// Roll back to a tick with the gust in flight and replay the same inputs.
+		const from = hit.knockedAt - 3;
+		const replay = decodeWorld(hit.snaps.get(from) as Uint8Array);
+		expect(replay.things.some((t) => t.kind === Item.Gust)).toBe(true);
+		for (let t = from + 1; t < 90; t++) stepWorld(replay, track, [go, go]);
+		expect(encodeWorld(replay)).toEqual(encodeWorld(hit.world));
 	});
 });
 

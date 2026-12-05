@@ -5,6 +5,16 @@
  * outside World (module scratch is fully rewritten every call).
  */
 import { COUNTDOWN_TICKS, DT, LAPS, TICK_RATE } from "./constants.ts";
+import {
+	emptyThing,
+	HIT_KEEP,
+	HIT_STEER,
+	initItems,
+	knocked,
+	MAX_THINGS,
+	stepItems,
+	useItem,
+} from "./items.ts";
 import { atan2, clamp, cos, mod, sin, wrapAngle } from "./math.ts";
 import { emptyTrackSample, projectInto, sampleTrack } from "./track.ts";
 import {
@@ -42,6 +52,7 @@ import {
 import {
 	Button,
 	type Input,
+	type ItemThing,
 	type KartState,
 	NEUTRAL_INPUT,
 	type Track,
@@ -95,6 +106,7 @@ const S = emptyTrackSample();
 const proj: TrackProjection = { s: 0, lateral: 0, height: 0 };
 const order: number[] = [];
 const prevS: number[] = [];
+const knockInput: Input = { steer: 0, buttons: 0 };
 
 function newKart(id: number): KartState {
 	return {
@@ -133,11 +145,23 @@ function newKart(id: number): KartState {
 		startHold: 0,
 		stall: 0,
 		driftTurn: 0,
+		item: 0,
+		itemRoll: 0,
+		hit: 0,
 	};
 }
 
+export interface WorldOptions {
+	/** Items on (default true). Off: pure racing. */
+	items?: boolean;
+}
+
 /** Grid: two staggered columns behind gates[0], first row 6 m back. */
-export function createWorld(track: Track, kartCount: number): World {
+export function createWorld(
+	track: Track,
+	kartCount: number,
+	opts: WorldOptions = {},
+): World {
 	const karts: KartState[] = [];
 	const L = track.length;
 	for (let i = 0; i < kartCount; i++) {
@@ -165,7 +189,11 @@ export function createWorld(track: Track, kartCount: number): World {
 		phaseTick: 0,
 		laps: LAPS,
 		karts,
+		items: opts.items ?? true,
+		pods: [],
+		things: [],
 	};
+	initItems(world, track);
 	updatePlaces(world);
 	return world;
 }
@@ -208,7 +236,9 @@ export function stepWorld(
 	for (let i = 0; i < n; i++) {
 		const k = karts[i] as KartState;
 		prevS[i] = k.s;
-		drive(k, inputs[k.id] ?? NEUTRAL_INPUT, track);
+		const input = inputs[k.id] ?? NEUTRAL_INPUT;
+		if (world.items) useItem(world, track, k, input);
+		drive(k, input, track);
 	}
 	interact(karts);
 	const racing = world.phase === "racing";
@@ -219,6 +249,7 @@ export function stepWorld(
 			advanceRace(k, track, world, prevS[i] as number);
 		watchdog(k, track);
 	}
+	stepItems(world, track);
 	if (racing) {
 		updatePlaces(world);
 		let first = -1;
@@ -252,16 +283,22 @@ function drive(k: KartState, input: Input, track: Track): void {
 		respawn(k, track, (b & Button.Drift) !== 0);
 		return;
 	}
-	let accel = (b & Button.Accel) !== 0;
+	// Knocked by an item: engine off, no drift, little steering (items.ts).
+	const spun = knocked(k);
+	let accel = !spun && (b & Button.Accel) !== 0;
 	if (k.stall > 0) {
 		k.stall--;
 		accel = false;
 	}
-	const brake = (b & Button.Brake) !== 0;
+	const brake = !spun && (b & Button.Brake) !== 0;
 	k.brakeHold = brake ? Math.min(k.brakeHold + 1, 255) : 0;
-	const driftHeld = (b & Button.Drift) !== 0;
-	const steerIn = clamp(input.steer, -127, 127) / 127;
-	slewSteer(k, input);
+	const driftHeld = !spun && (b & Button.Drift) !== 0;
+	let steerIn = clamp(input.steer, -127, 127) / 127;
+	if (spun) {
+		steerIn *= HIT_STEER;
+		knockInput.steer = input.steer * HIT_STEER;
+		slewSteer(k, knockInput);
+	} else slewSteer(k, input);
 
 	sampleTrack(track, k.s, S);
 	const nx = S.nx;
@@ -398,6 +435,10 @@ function drive(k: KartState, input: Input, track: Track): void {
 		);
 		vf = vfN * (1 - loss);
 		vs = vsN * (1 - loss);
+		if (spun) {
+			vf *= HIT_KEEP;
+			vs *= HIT_KEEP;
+		}
 
 		// Engine / brakes.
 		const boosting = k.boost > 0;
@@ -720,6 +761,7 @@ function respawn(k: KartState, track: Track, driftHeld: boolean): void {
 	k.boost = 0;
 	k.air = 0;
 	k.stuck = 0;
+	k.hit = 0;
 	k.grace = GRACE_TICKS;
 }
 
@@ -753,31 +795,51 @@ function updatePlaces(world: World): void {
 const KART_FIELDS = Object.keys(newKart(0)) as (keyof KartState)[];
 const PHASES = ["countdown", "racing", "finished"] as const;
 const HEADER_BYTES = 4 + 8 + 8;
-const ENCODE_VERSION = 4;
+const ENCODE_VERSION = 5;
+/** Phase byte flag: items are on. */
+const ITEMS_FLAG = 0x80;
+/** Encoded live item: u8 slot, kind, owner, bounces; u16 age; f64 s, lat, vs, vl. */
+const THING_BYTES = 4 + 2 + 4 * 8;
 
 export function cloneWorld(world: World): World {
 	const karts: KartState[] = new Array(world.karts.length);
 	for (let i = 0; i < world.karts.length; i++)
 		karts[i] = { ...(world.karts[i] as KartState) };
+	const things: ItemThing[] = new Array(world.things.length);
+	for (let i = 0; i < world.things.length; i++)
+		things[i] = { ...(world.things[i] as ItemThing) };
 	return {
 		tick: world.tick,
 		phase: world.phase,
 		phaseTick: world.phaseTick,
 		laps: world.laps,
 		karts,
+		items: world.items,
+		pods: world.pods.slice(),
+		things,
 	};
 }
 
 /**
- * Exact binary snapshot: a small header then every kart field as Float64.
- * Layout: u8 version, u8 phase, u8 laps, u8 kartCount, f64 tick, f64 phaseTick, karts...
+ * Exact binary snapshot: a small header, every kart field as Float64, then
+ * (items on) the pod timers and the live items (free slots are skipped).
+ * Layout: u8 version, u8 phase (| ITEMS_FLAG), u8 laps, u8 kartCount,
+ * f64 tick, f64 phaseTick, karts..., u8 podCount, u16 pods..., u8 thingCount,
+ * things...
  */
 export function encodeWorld(world: World): Uint8Array {
 	const n = world.karts.length;
-	const bytes = new Uint8Array(HEADER_BYTES + n * KART_FIELDS.length * 8);
+	let live = 0;
+	for (const t of world.things) if (t.kind !== 0) live++;
+	const itemBytes = world.items
+		? 1 + world.pods.length * 2 + 1 + live * THING_BYTES
+		: 0;
+	const bytes = new Uint8Array(
+		HEADER_BYTES + n * KART_FIELDS.length * 8 + itemBytes,
+	);
 	const dv = new DataView(bytes.buffer);
 	dv.setUint8(0, ENCODE_VERSION);
-	dv.setUint8(1, PHASES.indexOf(world.phase));
+	dv.setUint8(1, PHASES.indexOf(world.phase) | (world.items ? ITEMS_FLAG : 0));
 	dv.setUint8(2, world.laps);
 	dv.setUint8(3, n);
 	dv.setFloat64(4, world.tick, true);
@@ -790,6 +852,27 @@ export function encodeWorld(world: World): Uint8Array {
 			o += 8;
 		}
 	}
+	if (!world.items) return bytes;
+	dv.setUint8(o++, world.pods.length);
+	for (const p of world.pods) {
+		dv.setUint16(o, p, true);
+		o += 2;
+	}
+	dv.setUint8(o++, live);
+	for (let i = 0; i < world.things.length; i++) {
+		const t = world.things[i] as ItemThing;
+		if (t.kind === 0) continue;
+		dv.setUint8(o, i);
+		dv.setUint8(o + 1, t.kind);
+		dv.setUint8(o + 2, t.owner);
+		dv.setUint8(o + 3, t.bounces);
+		dv.setUint16(o + 4, t.age, true);
+		dv.setFloat64(o + 6, t.s, true);
+		dv.setFloat64(o + 14, t.lat, true);
+		dv.setFloat64(o + 22, t.vs, true);
+		dv.setFloat64(o + 30, t.vl, true);
+		o += THING_BYTES;
+	}
 	return bytes;
 }
 
@@ -797,7 +880,9 @@ export function decodeWorld(bytes: Uint8Array): World {
 	const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 	if (dv.getUint8(0) !== ENCODE_VERSION)
 		throw new Error("world snapshot version mismatch");
-	const phase = PHASES[dv.getUint8(1)] ?? "racing";
+	const pb = dv.getUint8(1);
+	const phase = PHASES[pb & ~ITEMS_FLAG] ?? "racing";
+	const items = (pb & ITEMS_FLAG) !== 0;
 	const laps = dv.getUint8(2);
 	const n = dv.getUint8(3);
 	const karts: KartState[] = [];
@@ -811,11 +896,37 @@ export function decodeWorld(bytes: Uint8Array): World {
 		}
 		karts.push(k);
 	}
+	const pods: number[] = [];
+	const things: ItemThing[] = [];
+	if (items) {
+		const pc = dv.getUint8(o++);
+		for (let i = 0; i < pc; i++) {
+			pods.push(dv.getUint16(o, true));
+			o += 2;
+		}
+		for (let i = 0; i < MAX_THINGS; i++) things.push(emptyThing());
+		const live = dv.getUint8(o++);
+		for (let i = 0; i < live; i++) {
+			const t = things[dv.getUint8(o)] as ItemThing;
+			t.kind = dv.getUint8(o + 1);
+			t.owner = dv.getUint8(o + 2);
+			t.bounces = dv.getUint8(o + 3);
+			t.age = dv.getUint16(o + 4, true);
+			t.s = dv.getFloat64(o + 6, true);
+			t.lat = dv.getFloat64(o + 14, true);
+			t.vs = dv.getFloat64(o + 22, true);
+			t.vl = dv.getFloat64(o + 30, true);
+			o += THING_BYTES;
+		}
+	}
 	return {
 		tick: dv.getFloat64(4, true),
 		phase,
 		phaseTick: dv.getFloat64(12, true),
 		laps,
 		karts,
+		items,
+		pods,
+		things,
 	};
 }

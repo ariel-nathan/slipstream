@@ -61,6 +61,8 @@ export interface RoomOptions {
 	 * Default false; a new race always starts unpaused.
 	 */
 	pausable?: boolean;
+	/** Items on (default true); a client Restart may change it. */
+	items?: boolean;
 	/** Called after every authoritative step (tests, replays). */
 	onStep?: (world: World) => void;
 }
@@ -96,12 +98,16 @@ export class Room {
 	private acc = 0;
 	private closed = false;
 	private paused = false;
+	private items: boolean;
 
 	constructor(private readonly opts: RoomOptions) {
+		this.items = opts.items ?? true;
 		this.kartCount = Math.max(1, Math.min(opts.karts ?? MAX_KARTS, MAX_KARTS));
 		this.seed = opts.seed >>> 0;
 		this.track = generateTrack(this.seed);
-		this.world = createWorld(this.track, this.kartCount);
+		this.world = createWorld(this.track, this.kartCount, {
+			items: this.items,
+		});
 		this.seats = new Array(this.kartCount).fill(null);
 		this.names = Array.from({ length: this.kartCount }, (_, i) => botName(i));
 		this.applied = Array.from({ length: this.kartCount }, () => ({
@@ -154,7 +160,7 @@ export class Room {
 					break;
 				case Msg.Restart:
 					if (this.opts.restart === "anyone" || this.players.length === 1)
-						this.newRace(m.seed ?? undefined);
+						this.newRace(m.seed ?? undefined, m.items ?? undefined);
 					break;
 				case Msg.Pause:
 					if (this.opts.pausable) this.paused = m.paused;
@@ -311,6 +317,7 @@ export class Room {
 			kartIndex: p.kart,
 			names: [...this.names],
 			bots: this.botMask(),
+			items: this.world.items,
 		};
 	}
 
@@ -352,14 +359,17 @@ export class Room {
 		}
 	}
 
-	private newRace(seed?: number): void {
+	private newRace(seed?: number, items?: boolean): void {
+		if (items !== undefined) this.items = items;
 		if (seed !== undefined && seed >>> 0 !== this.seed) {
 			this.seed = seed >>> 0;
 			this.track = generateTrack(this.seed);
 		}
 		this.raceId = (this.raceId + 1) & 0xffff;
 		this.paused = false;
-		this.world = createWorld(this.track, this.kartCount);
+		this.world = createWorld(this.track, this.kartCount, {
+			items: this.items,
+		});
 		this.seats.fill(null);
 		for (let k = 0; k < this.kartCount; k++) {
 			this.names[k] = botName(k);

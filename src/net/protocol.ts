@@ -48,6 +48,8 @@ export interface RaceInfo {
 	names: string[];
 	/** Bit k set = kart k is driven by a bot (empty seat or disconnected player). */
 	bots: number;
+	/** Items are on this race (World.items). */
+	items: boolean;
 }
 
 export type ClientMsg =
@@ -60,7 +62,12 @@ export type ClientMsg =
 			inputs: Input[];
 	  }
 	| { type: typeof Msg.Ping; time: number }
-	| { type: typeof Msg.Restart; seed: number | null }
+	| {
+			type: typeof Msg.Restart;
+			seed: number | null;
+			/** Turn items on/off from this race on (null = keep). */
+			items?: boolean | null;
+	  }
 	| { type: typeof Msg.Pause; paused: boolean };
 
 export type ServerMsg =
@@ -248,6 +255,9 @@ class Reader {
 		this.pos += n;
 		return s;
 	}
+	more(): boolean {
+		return this.pos < this.buf.length;
+	}
 	rest(): Uint8Array {
 		const b = this.buf.slice(this.pos);
 		this.pos = this.buf.length;
@@ -265,6 +275,7 @@ function clampSteer(s: number): number {
 
 function writeRace(w: Writer, r: RaceInfo): void {
 	w.u16(r.raceId).u32(r.seed).u8(r.kartCount).i8(r.kartIndex).u16(r.bots);
+	w.u8(r.items ? 1 : 0);
 	for (let i = 0; i < r.kartCount; i++) w.str(r.names[i] ?? "");
 }
 
@@ -274,9 +285,10 @@ function readRace(r: Reader): RaceInfo {
 	const kartCount = r.u8();
 	const kartIndex = r.i8();
 	const bots = r.u16();
+	const items = r.u8() !== 0;
 	const names: string[] = [];
 	for (let i = 0; i < kartCount; i++) names.push(r.str());
-	return { raceId, seed, kartCount, kartIndex, names, bots };
+	return { raceId, seed, kartCount, kartIndex, names, bots, items };
 }
 
 export function encodeClient(m: ClientMsg): Uint8Array {
@@ -293,7 +305,9 @@ export function encodeClient(m: ClientMsg): Uint8Array {
 			w.f64(m.time);
 			break;
 		case Msg.Restart:
-			w.u8(m.seed === null ? 0 : 1).u32(m.seed ?? 0);
+			w.u8(m.seed === null ? 0 : 1)
+				.u32(m.seed ?? 0)
+				.u8(m.items == null ? 0 : m.items ? 2 : 1);
 			break;
 		case Msg.Pause:
 			w.u8(m.paused ? 1 : 0);
@@ -326,7 +340,12 @@ export function decodeClient(data: Uint8Array): ClientMsg | null {
 			case Msg.Restart: {
 				const has = r.u8();
 				const seed = r.u32();
-				return { type, seed: has ? seed : null };
+				const items = r.more() ? r.u8() : 0;
+				return {
+					type,
+					seed: has ? seed : null,
+					items: items === 0 ? null : items === 2,
+				};
 			}
 			case Msg.Pause:
 				return { type, paused: r.u8() !== 0 };

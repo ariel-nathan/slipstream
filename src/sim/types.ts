@@ -28,6 +28,39 @@ export interface Input {
 export const NEUTRAL_INPUT: Readonly<Input> = { steer: 0, buttons: 0 };
 
 /**
+ * Held items (KartState.item). Gust: a ball of wind fired along the track.
+ * Eddy: a little whirlwind left on the road. Tailwind: a strong short boost.
+ * See src/sim/items.ts.
+ */
+export const Item = {
+	None: 0,
+	Gust: 1,
+	Eddy: 2,
+	Tailwind: 3,
+} as const;
+
+/**
+ * A live item on the track (a fired Gust or a dropped Eddy), in track space.
+ * World.things has a fixed number of slots; kind 0 marks a free one.
+ */
+export interface ItemThing {
+	/** 0 free, Item.Gust or Item.Eddy. */
+	kind: number;
+	/** Kart id that used it. */
+	owner: number;
+	/** Arc length and lateral offset (see TrackProjection). */
+	s: number;
+	lat: number;
+	/** Velocity along s and across the road, m/s (0 for an Eddy). */
+	vs: number;
+	vl: number;
+	/** Ticks since it appeared. */
+	age: number;
+	/** Wall bounces left (Gust). */
+	bounces: number;
+}
+
+/**
  * A closed track built from one seeded curve. Everything (road mesh,
  * collision, bots, laps, minimap) derives from these samples.
  * Per-sample vectors are packed xyz in Float64Arrays of length count*3.
@@ -176,6 +209,16 @@ export interface KartState {
 	 * tight (steering in). Eases toward the stick (DRIFT_TURN_EASE); 0 when not drifting.
 	 */
 	driftTurn: number;
+	/** Held item (Item.*), 0 = empty slot. */
+	item: number;
+	/** Ticks of the pickup roll left; the item can be used once it reaches 0. */
+	itemRoll: number;
+	/**
+	 * Ticks left after an item hit. While above HIT_SAFE_TICKS the kart is
+	 * knocked (spin, engine off, scrubbing speed); the rest is a short window
+	 * in which items pass through it. See items.ts.
+	 */
+	hit: number;
 }
 
 /**
@@ -196,6 +239,15 @@ export interface World {
 	/** Laps to complete. */
 	laps: number;
 	karts: KartState[];
+	/** Items are on for this race (off = pure racing: no pods, no items). */
+	items: boolean;
+	/**
+	 * Per item pod (see podSpots in items.ts): ticks until it is back, 0 = there.
+	 * Empty when items are off.
+	 */
+	pods: number[];
+	/** Live gusts and eddies, MAX_THINGS slots (empty when items are off). */
+	things: ItemThing[];
 }
 
 /** Renderer-facing, interpolated kart pose. See src/sim/view.ts. */
@@ -217,4 +269,6 @@ export interface KartView {
 	bump: number;
 	/** Respawn grace (blink the kart; it passes through others). */
 	ghost: boolean;
+	/** Item knock left, 1 at the hit -> 0 (the renderer spins the kart once). */
+	knock: number;
 }
