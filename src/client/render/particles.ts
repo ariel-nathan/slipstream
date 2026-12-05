@@ -221,9 +221,11 @@ export class Particles {
 			// Self-lit and a little over 1 so tone mapping keeps it white.
 			return vec4(pcol.rgb.mul(tone).mul(1.45), pcol.a.mul(rim));
 		})();
+		// Alpha 1: overwrite under the puff's normal blending (the scene pass
+		// blends these targets per material), hiding glow and ink behind it.
 		pm.mrtNode = mrt({
-			emissive: vec4(0, 0, 0, 0),
-			normal: vec4(0, 0, 0, 0),
+			emissive: vec4(0, 0, 0, 1),
+			normal: vec4(0, 0, 0, 1),
 		});
 		const puffMesh = new THREE.Mesh(this.puffGeo, pm);
 		puffMesh.frustumCulled = false;

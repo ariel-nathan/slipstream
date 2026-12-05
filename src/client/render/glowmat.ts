@@ -4,13 +4,15 @@
 // vertex or per instance. No lighting, no shadows: cheap on phones.
 //
 // - solid: opaque, unlit. Lamp posts (w = 0), bulbs, sparks, lanes.
-// - pool: additive, soft. Fake light on the road: lamp pools and headlight
-//   cones. Falloff is radial from uv (0.5, 0): length(2u - 1, v) = 1 at the rim.
+// - pool / cone: additive, soft. Fake light on the road: lamp pools and
+//   headlight cones. Falloff is radial from uv (0.5, 0): length(2u - 1, v) = 1
+//   at the rim.
 import {
 	attribute,
 	clamp,
+	dot,
 	Fn,
-	length,
+	float,
 	mix,
 	mrt,
 	smoothstep,
@@ -24,6 +26,8 @@ import * as THREE from "three/webgpu";
 export interface GlowMaterials {
 	solid: THREE.MeshBasicNodeMaterial;
 	pool: THREE.MeshBasicNodeMaterial;
+	/** `pool` that also fades in from its near end (headlight cones). */
+	cone: THREE.MeshBasicNodeMaterial;
 	dispose(): void;
 }
 
@@ -39,34 +43,69 @@ export function createGlowMaterials(): GlowMaterials {
 	);
 	solid.mrtNode = mrt({ emissive: vec4(c.rgb.mul(c.w), 1) });
 
-	const pool = new THREE.MeshBasicNodeMaterial({
+	const pool = poolMaterial("rules-pool", false);
+	const cone = poolMaterial("rules-cone", true);
+
+	return {
+		solid,
+		pool,
+		cone,
+		dispose() {
+			solid.dispose();
+			pool.dispose();
+			cone.dispose();
+		},
+	};
+}
+
+/**
+ * Additive fake light that must not touch the normals, or the ink pass
+ * outlines the pool's mesh (see sceneMRT in post.ts).
+ * Falloff (1 - r^2)^2 has no edge: zero with zero slope at the rim.
+ * `cone`: a headlight beam on poolCone's trapezoid instead: soft across the
+ * beam (relative to its width at that distance), fading in from the kart's
+ * nose and out toward the far end.
+ */
+function poolMaterial(
+	name: string,
+	cone: boolean,
+): THREE.MeshBasicNodeMaterial {
+	const m = new THREE.MeshBasicNodeMaterial({
 		transparent: true,
 		depthWrite: false,
 		blending: THREE.AdditiveBlending,
 		fog: false,
 		side: THREE.DoubleSide,
 	});
-	pool.name = "rules-pool";
+	m.name = name;
 	const pc = attribute("lcol", "vec4");
 	const fall = Fn(() => {
 		const u = uv();
-		const r = length(vec2(u.x.mul(2).sub(1), u.y));
-		return smoothstep(1, 0.15, r);
+		if (cone) {
+			// Half width in u at distance v (poolCone's linear uv map).
+			const near = CONE_NEAR / (2 * CONE_FAR);
+			const hw = mix(float(near), float(0.5), u.y);
+			const t = u.x.sub(0.5).abs().div(hw);
+			const side = clamp(float(1).sub(t.mul(t)), 0, 1);
+			const along = clamp(float(1).sub(u.y.mul(u.y)), 0, 1);
+			return side
+				.mul(side)
+				.mul(along.mul(along))
+				.mul(smoothstep(0, 0.15, u.y));
+		}
+		const p = vec2(u.x.mul(2).sub(1), u.y);
+		const f = clamp(float(1).sub(dot(p, p)), 0, 1);
+		return f.mul(f);
 	})();
-	pool.colorNode = vec4(pc.rgb.mul(pc.w).mul(fall), fall);
-	pool.mrtNode = mrt({
-		emissive: vec4(pc.rgb.mul(pc.w).mul(fall).mul(0.25), fall),
+	const light = pc.rgb.mul(pc.w).mul(fall);
+	m.colorNode = vec4(light, fall);
+	// The scene pass blends these targets by the material's blending
+	// (post.ts), so this adds to the glow and adds nothing to the normals.
+	m.mrtNode = mrt({
+		emissive: vec4(light.mul(0.25), 1),
 		normal: vec4(0, 0, 0, 0),
 	});
-
-	return {
-		solid,
-		pool,
-		dispose() {
-			solid.dispose();
-			pool.dispose();
-		},
-	};
+	return m;
 }
 
 /** An instanced mesh on `material` with a per-instance "lcol" (hidden until placed). */
@@ -113,11 +152,17 @@ export function poolDisc(segments = 20): THREE.BufferGeometry {
 	return g;
 }
 
+/** poolCone's half widths at its near (z = 0) and far (z = 1) ends. */
+const CONE_NEAR = 0.05;
+const CONE_FAR = 0.5;
+
 /**
  * A headlight cone on the road: a trapezoid from width `near` at z = 0 to
  * `far` at z = 1 (scale z for length), soft toward the far end and sides.
  */
-export function poolCone(near = 0.18, far = 0.5): THREE.BufferGeometry {
+export function poolCone(): THREE.BufferGeometry {
+	const near = CONE_NEAR;
+	const far = CONE_FAR;
 	const g = new THREE.BufferGeometry();
 	g.setAttribute(
 		"position",
@@ -128,7 +173,11 @@ export function poolCone(near = 0.18, far = 0.5): THREE.BufferGeometry {
 	);
 	g.setAttribute(
 		"uv",
-		new THREE.Float32BufferAttribute([0.2, 0, 0.8, 0, 0, 1, 1, 1], 2),
+		// u = 0.5 + x / (2 far): one linear map over both triangles, no crease.
+		new THREE.Float32BufferAttribute(
+			[0.5 - near / (2 * far), 0, 0.5 + near / (2 * far), 0, 0, 1, 1, 1],
+			2,
+		),
 	);
 	g.setIndex([0, 2, 1, 1, 2, 3]);
 	return g;
