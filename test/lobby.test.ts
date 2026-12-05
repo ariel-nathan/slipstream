@@ -1,6 +1,7 @@
 // Lobby rooms: ready -> countdown -> race -> back to the lobby, and host
 // migration, driving a Room directly over in-memory connections.
 import { expect, test } from "bun:test";
+import { NetClient } from "../src/net/client.ts";
 import {
 	type ClientMsg,
 	decodeServer,
@@ -172,4 +173,51 @@ test("the host passes to the longest-present member, and a lone member starts at
 	expect(d.kart()).toBe(-1);
 	c.leave();
 	expect(d.lobby()).toMatchObject({ phase: "lobby", hostId: d.id });
+});
+
+test("the lobby preview runs in the client: the room neither steps nor snapshots it", () => {
+	const room = new Room({ seed: 3, karts: 2, laps: 1, lobby: true });
+	let now = 0;
+	const toClient: ((d: Uint8Array) => void)[] = [];
+	let toRoom: (d: Uint8Array) => void = () => {};
+	let snapshots = 0;
+	room.join({
+		send: (d) => {
+			if (decodeServer(d)?.type === Msg.Snapshot) snapshots++;
+			for (const fn of toClient) fn(d);
+		},
+		onMessage: (fn) => {
+			toRoom = (d) => fn(d, true);
+		},
+		onClose: () => {},
+		close: () => {},
+	});
+	const client = new NetClient(
+		{
+			send: (d) => toRoom(d),
+			onMessage: (fn) => {
+				toClient.push((d) => fn(d, true));
+			},
+			onClose: () => {},
+			close: () => {},
+		},
+		{ name: "Ada", now: () => now },
+	);
+	const raceId = client.raceId;
+	let finished = false;
+	let looped = false;
+	for (let i = 0; i < 20 * 60 * TICK_RATE && !looped; i++) {
+		now += TICK_MS;
+		room.advance(now);
+		const before = client.tick;
+		const { curr } = client.update(now);
+		if (curr.phase === "finished") finished = true;
+		if (client.tick < before) looped = true;
+	}
+	expect(finished).toBe(true); // the bots raced it to the end, client-side
+	expect(looped).toBe(true); // ...and it started over
+	expect(client.raceId).toBe(raceId); // without a new race from the room
+	expect(room.tick).toBe(0);
+	expect(snapshots).toBe(0);
+	expect(room.msUntilNextTick()).toBeGreaterThan(TICK_MS);
 });

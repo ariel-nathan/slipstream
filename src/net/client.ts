@@ -11,6 +11,9 @@
  *   happens; otherwise it replaces T and re-simulates T -> now (rollback).
  *   The visual jump is folded into a per-kart render offset that decays in
  *   ~100 ms; the offset is applied to copies, never to sim history.
+ * - Lobby rooms: the room sends its bots-only preview of the next track as a
+ *   race at tick 0 and never steps it. Every kart is a bot, so prediction
+ *   alone runs it exactly; the client loops it after the finish by itself.
  * - Clock sync: nudges the local tick rate by up to ±2% to hold the
  *   server-reported input slack near TARGET_SLACK. When far off it jumps
  *   forward (behind) or drains the excess lead at reduced speed (ahead), so
@@ -58,6 +61,8 @@ const MAX_STEPS_PER_UPDATE = 60;
 const MAX_FRAME_MS = 1000;
 /** Render offset time constant: ~95% of a correction is gone after 150 ms. */
 const SMOOTH_TAU_MS = 50;
+/** A lobby preview nobody finishes (bots stuck) starts over after this. */
+const PREVIEW_MAX_TICKS = 5 * 60 * TICK_RATE;
 /** Corrections bigger than this snap instead of smoothing (respawns). */
 const SNAP_DISTANCE = 8;
 /** Slack error (ticks) that triggers a hard clock resync. */
@@ -158,6 +163,9 @@ export class NetClient {
 	private readonly now: () => number;
 	private bots = 0;
 	private follow = 0;
+	/** The current race's setup, to start the lobby preview over. */
+	private raceItems = true;
+	private raceLaps = 0;
 
 	private world!: World;
 	/** False until we have a world that matches the server's race (mid-race join). */
@@ -392,6 +400,7 @@ export class NetClient {
 			}
 			if (this.world.tick < target) this.tickF = this.world.tick + 0.999;
 			if (steps > 0) this.sendInputs();
+			this.loopPreview();
 		}
 
 		const decay = Math.exp(-dtMs / SMOOTH_TAU_MS);
@@ -477,6 +486,8 @@ export class NetClient {
 		if (race.raceId === this.raceId) return; // roster update only
 		this.raceId = race.raceId;
 		this.kartCount = race.kartCount;
+		this.raceItems = race.items;
+		this.raceLaps = race.laps;
 		if (!this.track || race.seed !== this.seed) {
 			this.seed = race.seed;
 			this.track = generateTrack(race.seed);
@@ -505,6 +516,32 @@ export class NetClient {
 		this.synced = serverTick === 0;
 		if (this.synced) this.storeHistory(this.world);
 		this.resync(serverTick);
+	}
+
+	/**
+	 * Lobby: the room doesn't run its preview race, so start it over here
+	 * once it has been finished for the usual intermission (or runs too long).
+	 */
+	private loopPreview(): void {
+		if (this.racer >= 0 || this.lobby?.phase !== "lobby") return;
+		const w = this.world;
+		const over =
+			w.phase === "finished"
+				? w.tick - w.phaseTick >= INTERMISSION_TICKS
+				: w.tick >= PREVIEW_MAX_TICKS;
+		if (!over) return;
+		const frac = Math.max(0, this.tickF - w.tick);
+		this.world = createWorld(this.track, this.kartCount, {
+			items: this.raceItems,
+			laps: this.raceLaps,
+		});
+		this.worlds.fill(undefined);
+		this.storeHistory(this.world);
+		for (const o of this.offsets) o.x = o.y = o.z = o.yaw = 0;
+		this.tickF = frac;
+		this.drain = 0;
+		this.follow = 0;
+		this.outPrev = this.outCurr = null;
 	}
 
 	/**

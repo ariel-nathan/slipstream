@@ -6,8 +6,10 @@
  *
  * A 60 Hz authoritative sim cannot hibernate: while anyone is connected the
  * DO runs a self-scheduling timer (like the solo worker) and is billed for
- * that wall-clock time. With nobody left it waits a grace period, then
- * stops the timer and forgets the room, so an idle room costs nothing.
+ * that wall-clock time. In the lobby the room only wakes for its refreshes
+ * and countdown (the bots' preview race runs in each client). With nobody
+ * left it waits a grace period, then stops the timer and forgets the room,
+ * so an idle room costs nothing.
  *
  * Every room has the pre-race lobby; its kind sets the rules (roomRules):
  * - private: created by the first connection to a code (?seed&karts&items);
@@ -184,15 +186,13 @@ export class RoomDO extends DurableObject<Env> {
 			lobby: true,
 			kind: init.kind,
 			restart: ranked ? "never" : "alone",
+			// Only called while a race runs: the lobby's preview isn't stepped.
 			onStep: (w) => {
 				if (w.tick % 30 !== 0 && w.phase !== "finished") return;
-				const racing = this.room?.lobby.phase === "race";
-				this.phase = racing ? w.phase : "lobby";
-				if (racing) this.raced = true;
+				this.raced = true;
 				// One race per ranked match: close before it would go back to the lobby.
 				if (
 					ranked &&
-					racing &&
 					w.phase === "finished" &&
 					w.tick - w.phaseTick >= INTERMISSION_TICKS - TICK_RATE
 				)
@@ -260,6 +260,8 @@ export class RoomDO extends DurableObject<Env> {
 				this.raced = true;
 				this.room.restart();
 			}
+			this.phase =
+				this.room.lobby.phase === "race" ? this.room.state.phase : "lobby";
 			const racing = this.phase !== "lobby";
 			if (racing) {
 				this.lastRaceAt = now;

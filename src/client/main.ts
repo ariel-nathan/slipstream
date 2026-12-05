@@ -340,6 +340,8 @@ let room: string | null = null;
 let net: NetSession | null = null;
 /** Online: the race the shell is showing; the room moves on by itself. */
 let shownRace = -1;
+/** Sim tick drawn last frame (spots the lobby preview starting over). */
+let lastTick = 0;
 let joining = false;
 let roomUiAt = 0;
 let namesRoster: unknown = null;
@@ -1382,6 +1384,12 @@ function frame(now: number) {
 
 	if (!paused) simClock += dt * 1000;
 	const { prev, curr, alpha } = session.update(simClock);
+	// The lobby's preview race starts over by itself (tick back to 0).
+	if (mode === "lobby" && curr.tick < lastTick) {
+		tracker.reset();
+		itemFx.reset();
+	}
+	lastTick = curr.tick;
 	lastWorld = curr;
 	syncTrack();
 	const n = curr.karts.length;

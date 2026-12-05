@@ -20,8 +20,10 @@
  *   request (Msg.ReplayRequest), so a client can watch while the room moves on.
  *
  * Lobby (online rooms):
- * - phase "lobby": no race. Bots race a preview of the next track (not
- *   recorded) that everyone watches without a seat. Members toggle Ready;
+ * - phase "lobby": no race. Members are sent a bots-only preview of the next
+ *   track (a Race with no seats, at tick 0) that each client simulates and
+ *   loops by itself: the room doesn't step or snapshot it, so a lobby costs
+ *   the host one cheap tick per refresh, not a 60 Hz sim. Members toggle Ready;
  *   once every member who isn't watching is ready, LOBBY_COUNTDOWN_TICKS
  *   count down (an un-ready, a newcomer or a settings change cancels) and the
  *   race starts. A lone member, or the host if the kind allows, may Start now.
@@ -201,6 +203,8 @@ export class Room {
 	private phase: "lobby" | "race";
 	/** Lobby countdown ticks left, -1 = not counting down. */
 	private countdown = -1;
+	/** Ticks spent in the lobby (paces its refreshes; the world stays put). */
+	private lobbyTicks = 0;
 	private hostId = 0;
 
 	constructor(private readonly opts: RoomOptions) {
@@ -355,13 +359,22 @@ export class Room {
 		this.last = nowMs;
 		while (this.acc >= TICK_MS) {
 			this.acc -= TICK_MS;
-			this.step();
+			if (this.phase === "lobby") this.lobbyStep();
+			else this.step();
 		}
 	}
 
-	/** Milliseconds until the next tick is due (for host scheduling). */
+	/**
+	 * Milliseconds until the room next has work to do (for host scheduling).
+	 * In the lobby that is the next refresh or the end of the countdown.
+	 */
 	msUntilNextTick(): number {
-		return Math.max(0, TICK_MS - this.acc);
+		let ticks = 1;
+		if (this.phase === "lobby") {
+			ticks = LOBBY_REFRESH_TICKS - (this.lobbyTicks % LOBBY_REFRESH_TICKS);
+			if (this.countdown > 0) ticks = Math.min(ticks, this.countdown);
+		}
+		return Math.max(0, ticks * TICK_MS - this.acc);
 	}
 
 	/** Start a new race now (optionally on a new seed). */
@@ -591,17 +604,20 @@ export class Room {
 		)
 			this.reportResult();
 		if (w.tick % SNAPSHOT_INTERVAL === 0) this.broadcastSnapshot();
-		if (this.phase === "lobby") {
-			if (this.countdown > 0 && --this.countdown === 0) {
-				this.startRace();
-				return;
-			}
-			if (w.tick % LOBBY_REFRESH_TICKS === 0) this.broadcastLobby();
-		}
 		if (w.phase === "finished" && w.tick - w.phaseTick >= INTERMISSION_TICKS) {
-			if (this.lobbyOn && this.phase === "race") this.toLobby();
-			else this.newRace(); // next race, or the lobby preview loops
+			if (this.lobbyOn) this.toLobby();
+			else this.newRace();
 		}
+	}
+
+	/** One lobby tick: the countdown and the members' refresh, no sim. */
+	private lobbyStep(): void {
+		this.lobbyTicks++;
+		if (this.countdown > 0 && --this.countdown === 0) {
+			this.startRace();
+			return;
+		}
+		if (this.lobbyTicks % LOBBY_REFRESH_TICKS === 0) this.broadcastLobby();
 	}
 
 	private reportResult(): void {
