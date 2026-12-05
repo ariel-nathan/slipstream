@@ -24,8 +24,8 @@
 // Use it: `new CelMaterial()` (a MeshToonNodeMaterial with this lighting
 // model) or `toon(palette)` for a palette-UV material; set colorNode /
 // positionNode / emissiveNode as usual, and don't override
-// setupLightingModel. Rim light or extra shading belongs in colorNode or
-// emissiveNode, scaled by CEL values, never a second lighting model. The CEL
+// setupLightingModel. Rim light or extra shading belongs in colorNode (see
+// celRim) or emissiveNode (feeds bloom), never a second lighting model. The CEL
 // uniforms are shared by every material; the renderer writes them from the
 // environment's Mood (looks.ts), so day/night variants change them in one go.
 import {
@@ -93,6 +93,24 @@ export const CEL = {
 function band(ndl: THREE.Node<"float">): THREE.Node<"float"> {
 	const w = max(fwidth(ndl), CEL.softness);
 	return smoothstep(CEL.terminator.sub(w), CEL.terminator.add(w), ndl);
+}
+
+/**
+ * Hook for rim light / finishes (kart RIM, PEARL...): a hard-edged cel rim
+ * mask, 0 inside and 1 within `width` (0..1 of 1 - N.V) of the silhouette,
+ * anti-aliased like the terminator. Mix it into colorNode so it is lit and
+ * shadow-tinted like everything else:
+ *   mat.colorNode = mix(base, RIM, celRim(0.25).mul(strength))
+ * (emissiveNode would feed the bloom pass; keep that for real glow).
+ */
+export function celRim(
+	width: number | THREE.Node<"float">,
+): THREE.Node<"float"> {
+	const ndv = dot(normalView, positionView.negate().normalize());
+	const r = float(1).sub(ndv.max(0));
+	const edge = float(1).sub(width);
+	const w = max(fwidth(r), CEL.softness);
+	return smoothstep(edge.sub(w), edge.add(w), r);
 }
 
 /** Two-band cel lighting with a tinted shadow floor (see the file header). */

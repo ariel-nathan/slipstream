@@ -21,6 +21,12 @@
 		-apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
 	--mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
 	--ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+	/* Springy overshoot for things that arrive (buttons, panels, toasts,
+	   pop labels). Calm mode and reduced motion swap it for --ease. */
+	--spring: cubic-bezier(0.22, 1.5, 0.36, 1);
+	--spring-t: 0.28s;
+	/* Pop-label outline: the world's ink (dark teal-navy). */
+	--pop-ink: #12283a;
 	--st: env(safe-area-inset-top, 0px);
 	--sr: env(safe-area-inset-right, 0px);
 	--sb: env(safe-area-inset-bottom, 0px);
@@ -160,7 +166,7 @@ kbd {
 	letter-spacing: 0.01em;
 	cursor: pointer;
 	transition:
-		transform 0.18s var(--ease),
+		transform var(--spring-t) var(--spring),
 		background 0.18s ease,
 		border-color 0.18s ease,
 		opacity 0.2s ease,
@@ -173,40 +179,77 @@ kbd {
 	.btn:hover {
 		background: rgba(255, 255, 255, 0.12);
 		border-color: var(--line-2);
+		transform: translateY(-2px) scale(1.03);
 	}
 }
 .btn:active {
-	transform: scale(0.97);
+	transform: scale(0.95);
+	transition-duration: 0.08s;
 }
 .btn:disabled {
 	opacity: 0.45;
 	cursor: default;
+	transform: none;
 }
 /* Centre the cap height rather than the font's line box, so labels sit
    optically centred and line up with icons like the primary arrow. */
 .btn-label {
 	text-box: trim-both cap alphabetic;
 }
+/* Primary: a hand-cut irregular plate instead of a pill. The fill lives on
+   ::before so the cut (clip-path) does not clip the glow, which is a
+   drop-shadow on the button and so follows the cut shape. Three cuts,
+   picked by context (--cut), so screens don't all repeat one shape. */
 .btn-primary {
+	--cut: polygon(1.5% 9%, 98.5% 0, 100% 86%, 3% 100%);
+	isolation: isolate;
 	height: 64px;
 	padding: 0 46px;
 	border: 0;
-	background: var(--accent);
-	background-size: 160% 100%;
-	background-position: 0% 0;
+	border-radius: 10px;
+	background: none;
+	backdrop-filter: none;
+	-webkit-backdrop-filter: none;
 	color: #fff;
 	font-size: 21px;
 	font-weight: 800;
 	letter-spacing: 0.02em;
 	text-shadow: 0 1px 8px rgba(40, 0, 80, 0.35);
-	box-shadow:
-		0 1px 0 rgba(255, 255, 255, 0.45) inset,
-		0 14px 40px -10px rgba(143, 123, 255, 0.75);
+	filter: drop-shadow(0 10px 16px rgba(143, 123, 255, 0.5));
 	transition:
-		transform 0.18s var(--ease),
-		background-position 0.5s var(--ease),
-		box-shadow 0.25s ease,
+		transform var(--spring-t) var(--spring),
+		filter 0.25s ease,
 		opacity 0.2s ease;
+}
+.btn-primary::before {
+	content: "";
+	position: absolute;
+	inset: 0;
+	z-index: -1;
+	background: var(--accent);
+	background-size: 160% 100%;
+	background-position: 0% 0;
+	box-shadow: 0 2px 0 rgba(255, 255, 255, 0.45) inset;
+	clip-path: var(--cut);
+	transition: background-position 0.5s var(--ease);
+}
+.panel-foot .btn-primary,
+.lobby .btn-primary {
+	--cut: polygon(0 4%, 97% 11%, 99.5% 100%, 2.5% 93%);
+}
+.stack .btn-primary,
+.online .btn-primary,
+.garage .btn-primary {
+	--cut: polygon(2.5% 0, 100% 7%, 97.5% 95%, 0 100%);
+}
+@media (hover: hover) {
+	.btn-primary:hover {
+		background: none;
+		filter: drop-shadow(0 12px 20px rgba(143, 123, 255, 0.7));
+	}
+	.btn-primary:hover::before {
+		background-position: 100% 0;
+	}
 }
 .btn-primary::after {
 	content: "";
@@ -219,11 +262,6 @@ kbd {
 	transition: transform 0.25s var(--ease);
 }
 @media (hover: hover) {
-	.btn-primary:hover {
-		background: var(--accent);
-		background-size: 160% 100%;
-		background-position: 100% 0;
-	}
 	.btn-primary:hover::after {
 		transform: translateX(3px);
 	}
@@ -457,8 +495,8 @@ kbd {
 	flex-direction: column;
 	padding: 28px;
 	border-radius: 26px;
-	transform: translateY(10px) scale(0.98);
-	transition: transform 0.4s var(--ease);
+	transform: translateY(16px) scale(0.94);
+	transition: transform var(--spring-t) var(--spring);
 }
 .screen.on .panel {
 	transform: none;
@@ -1206,7 +1244,7 @@ html.paused .hud {
 	transition:
 		opacity 0.3s ease,
 		filter 0.3s ease,
-		transform 0.45s var(--ease),
+		transform var(--spring-t) var(--spring),
 		border-color 0.25s ease;
 }
 .tip.on {
@@ -1419,6 +1457,50 @@ html.paused .hud {
 .startpop.stall {
 	border-color: rgba(255, 77, 106, 0.55);
 	color: var(--red);
+}
+
+/* Big outlined pop labels: drift tier, boost, overtakes (Hud.pop). Solid
+   fill, a thick ink outline drawn under the fill (paint-order) and a hard
+   offset shadow, so they read over any sky or road at a glance. */
+.hudpop {
+	position: absolute;
+	left: 50%;
+	top: 30%;
+	color: #fff;
+	font-size: clamp(30px, 6.4vmin, 60px);
+	font-weight: 900;
+	font-style: italic;
+	letter-spacing: 0.03em;
+	line-height: 1;
+	text-transform: uppercase;
+	white-space: nowrap;
+	-webkit-text-stroke: 0.2em var(--pop-ink);
+	paint-order: stroke fill;
+	text-shadow: 0 0.11em 0 var(--pop-ink);
+	opacity: 0;
+	transform: translateX(-50%) rotate(-4deg);
+	pointer-events: none;
+}
+.hudpop.t1 {
+	color: var(--cyan);
+}
+.hudpop.t2 {
+	color: var(--amber);
+}
+.hudpop.t3 {
+	color: var(--magenta);
+}
+.hudpop.boost {
+	color: #ffe14d;
+}
+.hudpop.pass {
+	color: #7dffb0;
+}
+@keyframes pop-in {
+	from {
+		opacity: 0;
+		transform: translateY(8px) scale(0.85);
+	}
 }
 
 .fps,
@@ -1690,6 +1772,26 @@ html[data-hand="left"] .touch-brake {
 }
 
 /* ---- Calm mode --------------------------------------------------------------- */
+
+/* No overshoot, and buttons don't jump on hover. */
+html.calm {
+	--spring: var(--ease);
+}
+html.calm .btn:hover {
+	transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+	:root {
+		--spring: var(--ease);
+	}
+	.btn:hover,
+	.btn:active {
+		transform: none;
+	}
+	.panel {
+		transform: none;
+	}
+}
 
 html.calm .wordmark {
 	animation: none;
