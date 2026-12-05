@@ -24,7 +24,6 @@ export interface HudState {
 
 const GAUGE_MAX_KMH = 160;
 /** Pop label per drift tier (driftLevel 1..3). */
-const DRIFT_TEXT = ["", "Drift!", "Super drift!", "Ultra drift!"];
 
 /** Result of the launch at GO (see sim startTier). */
 export type StartResult = "perfect" | "good" | "stall";
@@ -69,12 +68,6 @@ export class Hud {
 	private visible: Flag;
 	private placeEl: HTMLElement;
 	private lastPlace = 0;
-	private popEl: HTMLDivElement;
-	private popPrio = 0;
-	private popUntil = 0;
-	private lastLevel = 0;
-	private lastBoost = false;
-	private reduced = matchMedia("(prefers-reduced-motion: reduce)");
 
 	constructor(parent: HTMLElement) {
 		const placeN = h("span", "place-n", "1");
@@ -115,9 +108,6 @@ export class Hud {
 		this.countdownEl = h("div", "countdown");
 		this.bannerEl = h("div", "banner");
 		this.startEl = h("div", "startpop");
-		// Decorative echo of what the HUD already shows (place, pips, gauge).
-		this.popEl = h("div", "hudpop");
-		this.popEl.setAttribute("aria-hidden", "true");
 		this.fpsEl = h("div", "fps");
 		const status = h("div", "status");
 
@@ -144,7 +134,6 @@ export class Hud {
 			this.countdownEl,
 			this.bannerEl,
 			this.startEl,
-			this.popEl,
 			status,
 		);
 		parent.append(this.el, this.fpsEl);
@@ -178,8 +167,6 @@ export class Hud {
 		this.placeSuf.set(ordinal(s.place));
 		this.placeOf.set(`/${s.total}`);
 		if (s.place !== this.lastPlace) {
-			if (this.lastPlace !== 0 && s.place < this.lastPlace)
-				this.pop(s.place === 1 ? "Into the lead!" : "Overtake!", "pass", 3);
 			if (this.lastPlace !== 0 && !this.calm)
 				this.placeEl.animate(
 					[
@@ -202,16 +189,6 @@ export class Hud {
 		this.boost.set(s.boosting);
 		this.pipOn.set(s.drift !== 0 || s.driftLevel > 0);
 		const lvl = Math.max(0, Math.min(3, s.driftLevel));
-		// Drift tier reached, then the boost it (or a pad) fires.
-		if (lvl > this.lastLevel) this.pop(DRIFT_TEXT[lvl] ?? "", `t${lvl}`, 1);
-		if (s.boosting && !this.lastBoost)
-			this.pop(
-				"Boost!",
-				this.lastLevel > 0 ? `t${this.lastLevel}` : "boost",
-				2,
-			);
-		this.lastLevel = lvl;
-		this.lastBoost = s.boosting;
 		if (lvl !== this.pipLevel) {
 			this.pipLevel = lvl;
 			this.pips.dataset.level = String(lvl);
@@ -302,51 +279,9 @@ export class Hud {
 		});
 	}
 
-	/**
-	 * Big outlined label that springs in and floats off (drift tier, boost,
-	 * overtake). A lower-priority pop does not cut off a higher one that is
-	 * still on screen. Calm mode / reduced motion: a plain fade.
-	 */
-	private pop(text: string, kind: string, prio: number): void {
-		const now = performance.now();
-		if (now < this.popUntil && prio < this.popPrio) return;
-		this.popPrio = prio;
-		this.popUntil = now + 520;
-		const el = this.popEl;
-		el.className = `hudpop ${kind}`;
-		el.textContent = text;
-		el.getAnimations().forEach((a) => {
-			a.cancel();
-		});
-		const still = this.calm || this.reduced.matches;
-		const at = (y: number, s: number, r: number) =>
-			`translateX(-50%) translateY(${y}px) scale(${s}) rotate(${r}deg)`;
-		const frames: Keyframe[] = still
-			? [
-					{ opacity: 0, transform: at(0, 1, -4) },
-					{ opacity: 1, offset: 0.15 },
-					{ opacity: 1, offset: 0.75 },
-					{ opacity: 0, transform: at(0, 1, -4) },
-				]
-			: [
-					{
-						opacity: 0,
-						transform: at(10, 0.35, -10),
-						easing: "cubic-bezier(.22,1.5,.36,1)",
-					},
-					{ opacity: 1, transform: at(0, 1, -4), offset: 0.28 },
-					{ opacity: 1, transform: at(-6, 1, -4), offset: 0.72 },
-					{ opacity: 0, transform: at(-26, 0.92, -4) },
-				];
-		el.animate(frames, { duration: 1000, fill: "forwards" });
-	}
-
 	/** Small pop under the top edge at GO: how the launch went. */
 	start(result: StartResult): void {
 		const el = this.startEl;
-		// Keep the launch boost's pop from stacking on this one.
-		this.popPrio = 9;
-		this.popUntil = performance.now() + 1400;
 		el.className = `startpop ${result}`;
 		el.textContent = START_TEXT[result];
 		el.getAnimations().forEach((a) => {

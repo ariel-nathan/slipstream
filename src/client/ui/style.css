@@ -26,7 +26,6 @@
 	--spring: cubic-bezier(0.22, 1.5, 0.36, 1);
 	--spring-t: 0.28s;
 	/* Pop-label outline: the world's ink (dark teal-navy). */
-	--pop-ink: #12283a;
 	--st: env(safe-area-inset-top, 0px);
 	--sr: env(safe-area-inset-right, 0px);
 	--sb: env(safe-area-inset-bottom, 0px);
@@ -1459,43 +1458,6 @@ html.paused .hud {
 	color: var(--red);
 }
 
-/* Big outlined pop labels: drift tier, boost, overtakes (Hud.pop). Solid
-   fill, a thick ink outline drawn under the fill (paint-order) and a hard
-   offset shadow, so they read over any sky or road at a glance. */
-.hudpop {
-	position: absolute;
-	left: 50%;
-	top: 30%;
-	color: #fff;
-	font-size: clamp(30px, 6.4vmin, 60px);
-	font-weight: 900;
-	font-style: italic;
-	letter-spacing: 0.03em;
-	line-height: 1;
-	text-transform: uppercase;
-	white-space: nowrap;
-	-webkit-text-stroke: 0.2em var(--pop-ink);
-	paint-order: stroke fill;
-	text-shadow: 0 0.11em 0 var(--pop-ink);
-	opacity: 0;
-	transform: translateX(-50%) rotate(-4deg);
-	pointer-events: none;
-}
-.hudpop.t1 {
-	color: var(--cyan);
-}
-.hudpop.t2 {
-	color: var(--amber);
-}
-.hudpop.t3 {
-	color: var(--magenta);
-}
-.hudpop.boost {
-	color: #ffe14d;
-}
-.hudpop.pass {
-	color: #7dffb0;
-}
 @keyframes pop-in {
 	from {
 		opacity: 0;

@@ -110,12 +110,7 @@ export class RuleHud {
 	private surgeKey: Text;
 	private surgeDevice: Device | null = null;
 	private lastSurge = 0;
-	private pop: HTMLElement;
 	private lastSparks = -1;
-	private lastDraft = 0;
-	private lastGlow = 0;
-	private lastCool = 0;
-	private lastBoost = 0;
 	calm = false;
 	/** Touch: the surge meter is the button (held = true). */
 	onSurge: (held: boolean) => void = () => {};
@@ -174,7 +169,6 @@ export class RuleHud {
 		this.surgeEl.addEventListener("pointerup", release);
 		this.surgeEl.addEventListener("pointercancel", release);
 		this.surgeEl.addEventListener("pointerleave", release);
-		this.pop = h("div", "rh-pop");
 		this.el = h(
 			"div",
 			"rulehud",
@@ -183,7 +177,6 @@ export class RuleHud {
 			draft,
 			glow,
 			this.surgeEl,
-			this.pop,
 		);
 		this.surgeOn = new Flag(this.surgeEl, "on");
 		this.shieldOn = new Flag(this.surgeEl, "shield");
@@ -200,8 +193,6 @@ export class RuleHud {
 
 	reset(): void {
 		this.lastSparks = -1;
-		this.lastDraft = 0;
-		this.lastGlow = 0;
 		this.lastSurge = 0;
 	}
 
@@ -221,7 +212,6 @@ export class RuleHud {
 			if (this.lastSparks >= 0 && s.sparks !== this.lastSparks) {
 				const lost = s.sparks < this.lastSparks;
 				this.flash(this.sparksEl, lost ? "lose" : "gain");
-				if (lost) this.say(`−${this.lastSparks - s.sparks} ◆`, "lose");
 			}
 			this.lastSparks = s.sparks;
 		}
@@ -229,22 +219,10 @@ export class RuleHud {
 		const d = r.draft ? s.draft / DRAFT_CHARGE_TICKS : 0;
 		this.draftOn.set(d > 0.04);
 		this.draftFill.set(d.toFixed(3));
-		if (r.draft && this.lastDraft > 0.9 && s.draft === 0)
-			this.say("Slingshot!", "draft");
-		this.lastDraft = d;
 
 		const g = r.neon && s.night ? s.glow / NEON_CHARGE : 0;
 		this.glowOn.set(g > 0.04);
 		this.glowFill.set(g.toFixed(3));
-		if (this.lastGlow > 0.85 && s.glow === 0 && g === 0 && s.night)
-			this.say("Neon boost!", "glow");
-		this.lastGlow = g;
-
-		// A trade starts both karts' bump cooldown; the winner gets a boost
-		// (or surge, with that rule).
-		const paid = r.surge ? s.surge > this.lastSurge : s.boost > this.lastBoost;
-		if (r.bumpTrade && s.bumpCool > this.lastCool && paid)
-			this.say("Bump won!", "trade");
 
 		this.surgeOn.set(r.surge);
 		if (r.surge) {
@@ -269,33 +247,6 @@ export class RuleHud {
 				this.flash(this.surgeEl, "gain");
 			this.lastSurge = s.surge;
 		}
-		this.lastCool = s.bumpCool;
-		this.lastBoost = s.boost;
-	}
-
-	/** A short pop under the meters ("Bump won!", "Slingshot!"). */
-	say(text: string, kind: string): void {
-		const el = this.pop;
-		el.className = `rh-pop ${kind}`;
-		el.textContent = text;
-		el.getAnimations().forEach((a) => {
-			a.cancel();
-		});
-		el.animate(
-			this.calm
-				? [{ opacity: 1 }, { opacity: 1, offset: 0.8 }, { opacity: 0 }]
-				: [
-						{ opacity: 0, transform: "translateY(6px) scale(0.8)" },
-						{
-							opacity: 1,
-							transform: "translateY(0) scale(1.06)",
-							offset: 0.12,
-						},
-						{ opacity: 1, transform: "scale(1)", offset: 0.75 },
-						{ opacity: 0, transform: "translateY(-6px)" },
-					],
-			{ duration: 1200, easing: "ease-out", fill: "forwards" },
-		);
 	}
 
 	private flash(el: HTMLElement, kind: string): void {
