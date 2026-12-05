@@ -441,3 +441,39 @@ test("a racer who drops out mid-race gets their kart back on rejoining", () => {
 		["b", true],
 	]);
 });
+
+test("casual: an idle member can't hold the race; the ready ones start and the idle one watches", () => {
+	const room = new Room({ seed: 4, karts: 3, lobby: true, kind: "casual" });
+	const run = clock(room);
+	const a = connect(room, "A");
+	const b = connect(room, "B");
+	const idle = connect(room, "Idle");
+	a.send({ type: Msg.Ready, ready: true, watch: false });
+	b.send({ type: Msg.Ready, ready: true, watch: false });
+	const deadline = room.lobby.countdown;
+	expect(deadline).toBeGreaterThan(LOBBY_COUNTDOWN_TICKS);
+	// Newcomers coming and going don't push the deadline back.
+	run(deadline - 10);
+	connect(room, "X").leave();
+	expect(room.lobby.phase).toBe("lobby");
+	run(20);
+	expect(a.lobby().phase).toBe("race");
+	expect([a.kart(), b.kart(), idle.kart()]).toEqual([0, 1, -1]);
+});
+
+test("a join/leave loop doesn't freeze the lobby countdown", () => {
+	const room = new Room({ seed: 4, karts: 2, lobby: true });
+	const run = clock(room);
+	const a = connect(room, "A");
+	const b = connect(room, "B");
+	a.send({ type: Msg.Ready, ready: true, watch: false });
+	b.send({ type: Msg.Ready, ready: true, watch: false });
+	// Each newcomer holds the count for a tick; it still runs out.
+	for (let i = 0; i < 600 && room.lobby.phase === "lobby"; i++) {
+		const x = connect(room, "X");
+		run(1);
+		x.leave();
+		run(1);
+	}
+	expect(room.lobby.phase).toBe("race");
+});
