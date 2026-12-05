@@ -231,7 +231,7 @@ export const LOOKS: Record<Environment, Look> = {
 			glow: 0xffb47a,
 			glowStrength: 0.4,
 			cloud: 0xfff4e8,
-			cloudShade: 0xc4a8c8,
+			cloudShade: 0xd9c6dc,
 			cloudCover: 0.3,
 		},
 		fog: { color: 0xe6d2dc, start: 80, dense: 650, max: 0.9, height: 240 },

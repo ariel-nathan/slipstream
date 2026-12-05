@@ -140,6 +140,42 @@ export const celFogFactor = Fn(() => {
 	return f.mul(CEL.fogMax).mul(float(1).sub(thin));
 });
 
+/**
+ * Value multiplier (~1 +- 5%) that breaks up flat plastic: a broad splotch
+ * (~15 m) and a finer grain (~2 m) from nested sines in world space.
+ * Smooth (no hash blocks to shimmer) and varies along every axis, so it needs
+ * no triplanar blend. About a dozen ALU ops, no texture.
+ */
+export function surfaceGrain(): THREE.Node<"float"> {
+	const p = positionWorld;
+	const splotch = sin(p.x.mul(0.37).add(sin(p.z.mul(0.29)).mul(1.8)))
+		.mul(
+			sin(
+				p.z
+					.mul(0.41)
+					.add(p.y.mul(0.33))
+					.add(sin(p.x.mul(0.23))),
+			),
+		)
+		.mul(0.035);
+	const grain = sin(
+		p.x
+			.mul(3.1)
+			.add(p.y.mul(2.3))
+			.add(sin(p.z.mul(2.7))),
+	)
+		.mul(
+			sin(
+				p.z
+					.mul(3.7)
+					.sub(p.y.mul(1.9))
+					.add(sin(p.x.mul(2.2))),
+			),
+		)
+		.mul(0.02);
+	return splotch.add(grain).add(1);
+}
+
 /** Legacy 2-band ramp texture (for anything left on MeshToonNodeMaterial). */
 export function createRamp(): THREE.DataTexture {
 	// 8 texels across [-1, 1]: shadow side, then lit (no mid band).
@@ -194,6 +230,7 @@ export function createMaterials(palette: THREE.DataTexture): Materials {
 
 	const world = toon(palette);
 	world.name = "world";
+	world.colorNode = texture(palette, uv()).mul(surfaceGrain());
 
 	const paint = toon(palette);
 	paint.name = "paint";
