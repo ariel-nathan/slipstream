@@ -2,6 +2,7 @@
 import { mkdir, rm } from "node:fs/promises";
 import { buildWorker } from "../src/server/bundle.ts";
 import { buildFaust } from "./faust.ts";
+import { pwaFiles } from "./pwa.ts";
 
 await rm("./dist", { recursive: true, force: true });
 await mkdir("./dist", { recursive: true });
@@ -27,6 +28,11 @@ const audioFiles = {
 };
 await Bun.write(`./dist/${audioFiles.worklet}`, workletBytes);
 await Bun.write(`./dist/${audioFiles.wasm}`, faust.wasm);
+
+// Web app manifest and home-screen icons at fixed paths (linked at run time).
+const pwa = pwaFiles();
+for (const [path, f] of Object.entries(pwa))
+	await Bun.write(`./dist/${path}`, f.body);
 
 const result = await Bun.build({
 	entrypoints: ["./index.html"],
@@ -56,5 +62,9 @@ const kb = (n: number) => (n / 1024).toFixed(1).padStart(8);
 console.log(`${kb(workerBytes.length)} KB  dist/${workerFile}`);
 console.log(`${kb(workletBytes.length)} KB  dist/${audioFiles.worklet}`);
 console.log(`${kb(faust.wasm.length)} KB  dist/${audioFiles.wasm}`);
+for (const [path, f] of Object.entries(pwa))
+	console.log(
+		`${kb(typeof f.body === "string" ? f.body.length : f.body.byteLength)} KB  dist/${path}`,
+	);
 for (const out of result.outputs)
 	console.log(`${kb(out.size)} KB  ${out.path}`);

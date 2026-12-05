@@ -132,8 +132,20 @@ export class TitleScreen extends Screen {
 	}
 
 	/** A quiet one-line note under the buttons (e.g. why the game is slow). */
-	showNotice(text: string): void {
+	showNotice(text: string, action?: { label: string; run: () => void }): void {
 		this.notice.textContent = text;
+		if (action) {
+			const b = h(
+				"button",
+				{ class: "chip-btn notice-btn", type: "button" },
+				action.label,
+			);
+			b.addEventListener("click", () => {
+				action.run();
+				b.remove();
+			});
+			this.notice.append(" ", b);
+		}
 		this.notice.classList.add("on");
 	}
 
@@ -221,6 +233,8 @@ export class SettingsScreen extends Screen {
 	/** Rebinding rows (ui/controls.ts) mount here, in the Controls section. */
 	readonly controlsSlot = h("div", "controls-slot");
 	onChange: (s: Settings, key: keyof Settings) => void = () => {};
+	/** Under Graphics: what Auto is running at right now. */
+	private graphicsNote: HTMLElement;
 
 	constructor(private s: Settings) {
 		super("settings modal", "settings");
@@ -228,14 +242,19 @@ export class SettingsScreen extends Screen {
 		const section = (t: string) => rows.append(h("div", "section", t));
 
 		section("Display");
+		const graphics = this.row(
+			"Graphics",
+			this.segmented("graphics", [
+				["auto", "Auto"],
+				["low", "Low"],
+				["medium", "Med"],
+				["high", "High"],
+			]),
+			" ",
+		);
+		this.graphicsNote = graphics.querySelector(".row-note") as HTMLElement;
 		rows.append(
-			this.row(
-				"Quality",
-				this.segmented("quality", [
-					["low", "Low"],
-					["high", "High"],
-				]),
-			),
+			graphics,
 			this.row("Calm mode", this.toggle("calm"), "No flashing or camera shake"),
 			this.row("Show FPS", this.toggle("showFps")),
 		);
@@ -256,12 +275,37 @@ export class SettingsScreen extends Screen {
 				this.toggle("ghost"),
 				"Race your best lap on this track",
 			),
+		);
+		section("Touch");
+		rows.append(
 			this.row(
-				"Touch steering",
+				"Steering",
 				this.segmented("touchSteer", [
 					["follow", "Follow"],
 					["halves", "Halves"],
 				]),
+				"Follow: drag anywhere. Halves: hold a side of the screen.",
+			),
+			this.row(
+				"Button size",
+				this.segmented("touchSize", [
+					["s", "S"],
+					["m", "M"],
+					["l", "L"],
+				]),
+			),
+			this.row(
+				"Button opacity",
+				this.segmented("touchOpacity", [
+					[0.45, "Faint"],
+					[0.8, "Clear"],
+					[1, "Solid"],
+				]),
+			),
+			this.row(
+				"Left-handed",
+				this.toggle("touchLeft"),
+				"Buttons on the left, steer on the right",
 			),
 		);
 		section("Controls");
@@ -302,6 +346,10 @@ export class SettingsScreen extends Screen {
 		target?.focus({ preventScroll: true });
 	}
 
+	setGraphicsNote(text: string): void {
+		this.graphicsNote.textContent = text;
+	}
+
 	private emit(key: keyof Settings) {
 		this.onChange(this.s, key);
 	}
@@ -321,7 +369,14 @@ export class SettingsScreen extends Screen {
 	}
 
 	private toggle(
-		key: "calm" | "showFps" | "autoAccel" | "muted" | "items" | "ghost",
+		key:
+			| "calm"
+			| "showFps"
+			| "autoAccel"
+			| "muted"
+			| "items"
+			| "ghost"
+			| "touchLeft",
 	): HTMLElement {
 		const b = h("button", {
 			class: "switch",
@@ -339,10 +394,9 @@ export class SettingsScreen extends Screen {
 		return b;
 	}
 
-	private segmented<K extends "quality" | "touchSteer">(
-		key: K,
-		options: [Settings[K], string][],
-	): HTMLElement {
+	private segmented<
+		K extends "graphics" | "touchSteer" | "touchSize" | "touchOpacity",
+	>(key: K, options: [Settings[K], string][]): HTMLElement {
 		const g = h("div", { class: "seg", role: "radiogroup", "aria-label": key });
 		const btns: HTMLButtonElement[] = [];
 		for (const [value, label] of options) {
@@ -364,8 +418,19 @@ export class SettingsScreen extends Screen {
 			btns.push(b);
 			g.append(b);
 		}
+		this.syncs.push(() => {
+			for (const [i, [value]] of options.entries())
+				btns[i]?.setAttribute("aria-checked", String(this.s[key] === value));
+		});
 		return g;
 	}
+
+	/** Radio groups re-read the settings (changed outside this screen). */
+	refresh(): void {
+		for (const sync of this.syncs) sync();
+	}
+
+	private syncs: (() => void)[] = [];
 
 	private slider(): HTMLElement {
 		const out = h("span", "slider-v", `${Math.round(this.s.volume * 100)}`);

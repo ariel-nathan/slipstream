@@ -71,18 +71,19 @@ export function createPost(
 	uniforms: PostUniforms,
 ): Post {
 	const high = quality === "high";
+	const low = quality === "low";
 	const scenePass = pass(scene, camera, { samples: 0 });
+	// Low has no bloom, so it skips the emissive target (bandwidth on phones).
 	scenePass.setMRT(
-		mrt({
-			output,
-			normal: packNormalToRGB(normalView),
-			emissive,
-		}),
+		mrt(
+			low
+				? { output, normal: packNormalToRGB(normalView) }
+				: { output, normal: packNormalToRGB(normalView), emissive },
+		),
 	);
 	const normalTex = scenePass.getTexture("normal");
 	normalTex.type = THREE.UnsignedByteType;
-	const emissiveTex = scenePass.getTexture("emissive");
-	emissiveTex.type = THREE.HalfFloatType;
+	if (!low) scenePass.getTexture("emissive").type = THREE.HalfFloatType;
 
 	const colorNode = scenePass.getTextureNode("output");
 	const normalNode = scenePass.getTextureNode("normal");
@@ -138,7 +139,11 @@ export function createPost(
 		);
 		const normalEdge = smoothstep(0.55, 0.3, nd);
 
-		const fade = smoothstep(high ? 260 : 140, high ? 40 : 25, dist);
+		const fade = smoothstep(
+			high ? 260 : low ? 140 : 200,
+			high ? 40 : low ? 25 : 32,
+			dist,
+		);
 		const edge = max(depthEdge, normalEdge.mul(0.85)).mul(fade);
 		// Soft impact: the lines flash a hot warm white for a frame.
 		const ink = mix(vec3(0.045, 0.035, 0.09), vec3(2.4, 2.1, 1.6), uFlash);
@@ -146,7 +151,8 @@ export function createPost(
 	})();
 
 	let hdr = outlined;
-	if (high) {
+	// Bloom from Medium up; Low skips it (a full mip chain of extra passes).
+	if (!low) {
 		const glow = bloom(scenePass.getTextureNode("emissive"), 1.1, 0.45, 0);
 		hdr = outlined.add(glow.rgb);
 	}

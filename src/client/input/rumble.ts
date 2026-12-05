@@ -13,18 +13,31 @@ export class Rumble {
 	private busyLevel = 0;
 	private lastBump = -Infinity;
 
-	/** `pad` returns the gamepad the player is using, or null. */
-	constructor(private readonly pad: () => Gamepad | null) {}
+	/**
+	 * `pad` returns the gamepad the player is using, or null. `touch` says
+	 * the player is on the touch screen: the phone's own vibration motor
+	 * stands in (navigator.vibrate; Android, not iOS Safari).
+	 */
+	constructor(
+		private readonly pad: () => Gamepad | null,
+		private readonly touch: () => boolean = () => false,
+	) {}
 
 	/** Magnitudes 0..1: strong = low-frequency motor, weak = high-frequency. */
 	play(strong: number, weak: number, ms: number): void {
 		if (!this.enabled) return;
-		const pad = this.pad();
-		if (!pad) return;
 		const now = performance.now();
 		const level = Math.max(strong, weak);
 		if (now < this.busyUntil && level < this.busyLevel) return;
 		const duration = Math.min(MAX_MS, Math.max(16, ms));
+		const pad = this.pad();
+		if (!pad) {
+			if (this.touch() && this.vibrate(level, duration)) {
+				this.busyUntil = now + duration;
+				this.busyLevel = level;
+			}
+			return;
+		}
 		try {
 			const act = pad.vibrationActuator as GamepadHapticActuator | undefined;
 			if (act && typeof act.playEffect === "function") {
@@ -54,9 +67,30 @@ export class Rumble {
 		this.busyLevel = level;
 	}
 
+	/**
+	 * A phone motor has one strength: a pulse whose length follows the
+	 * effect's strength, kept short (a long buzz feels like a notification).
+	 */
+	private vibrate(level: number, duration: number): boolean {
+		if (!canVibrate()) return false;
+		try {
+			return navigator.vibrate(
+				Math.round(Math.min(duration, 12 + 70 * clamp01(level))),
+			);
+		} catch {
+			return false;
+		}
+	}
+
 	/** Stop anything playing (pause, blur). */
 	stop(): void {
 		this.busyUntil = 0;
+		if (this.touch() && canVibrate())
+			try {
+				navigator.vibrate(0);
+			} catch {
+				// Not allowed (no user activation yet): nothing is playing then.
+			}
 		try {
 			const act = this.pad()?.vibrationActuator as
 				| GamepadHapticActuator
@@ -110,4 +144,15 @@ export class Rumble {
 
 function clamp01(v: number): number {
 	return Math.min(1, Math.max(0, v));
+}
+
+/**
+ * Chrome refuses vibrate() (and logs an error) until the page has had a tap;
+ * a race can start from the keyboard, or straight from a ?debug link.
+ */
+function canVibrate(): boolean {
+	return (
+		typeof navigator.vibrate === "function" &&
+		navigator.userActivation?.hasBeenActive !== false
+	);
 }

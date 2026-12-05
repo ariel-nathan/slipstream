@@ -24,6 +24,7 @@ import { cloud } from "./cloud/api.ts";
 import type { CloudUi } from "./cloud/ui.ts";
 import { dailyLabel, dailySeed } from "./daily.ts";
 import { GhostRacer } from "./ghost/index.ts";
+import { Graphics } from "./graphics.ts";
 import {
 	loadKeyboardLayout,
 	onGlyphsChange,
@@ -33,6 +34,13 @@ import {
 import { Controls, type MenuAction } from "./input/index.ts";
 import { Rumble } from "./input/rumble.ts";
 import { ItemFx } from "./itemfx.ts";
+import {
+	deviceInfo,
+	immersive,
+	linkWebApp,
+	lockGestures,
+	RotateHint,
+} from "./mobile.ts";
 import {
 	canRestart,
 	createRoom,
@@ -100,10 +108,23 @@ const ui = document.getElementById("ui") as HTMLDivElement;
 
 const settings: Settings = loadSettings();
 root.classList.toggle("calm", settings.calm);
+lockGestures();
+linkWebApp();
+const graphics = new Graphics(
+	settings,
+	deviceInfo(new URLSearchParams(location.search).has("webgl")),
+);
 
 const controls = new Controls(ui, canvas);
 controls.autoAccel = settings.autoAccel;
 controls.setTouchMode(settings.touchSteer);
+const touchLayout = () =>
+	controls.touch.setLayout(
+		settings.touchSize,
+		settings.touchOpacity,
+		settings.touchLeft,
+	);
+touchLayout();
 controls.setBindings(settings.bindings);
 controls.setKeyboardSteer(settings.keyboardSteer);
 controls.mouse.setEnabled(settings.mouseSteer);
@@ -114,8 +135,9 @@ setGlyphBindings(settings.bindings);
 setGlyphMouse(settings.mouseSteer);
 loadKeyboardLayout();
 /** Rumble only the pad the player is actually using. */
-const rumble = new Rumble(() =>
-	controls.device === "gamepad" ? controls.pad() : null,
+const rumble = new Rumble(
+	() => (controls.device === "gamepad" ? controls.pad() : null),
+	() => controls.device === "touch",
 );
 rumble.enabled = settings.vibration;
 const audio = new GameAudio();
@@ -175,6 +197,7 @@ const onlineScreen = new OnlineScreen();
 const lostScreen = new LostScreen();
 const roomMenus = new RoomMenus(pause, results);
 const toasts = new RoomToasts();
+const rotateHint = new RotateHint();
 const lobbyScreen = new LobbyScreen();
 ui.append(
 	title.el,
@@ -186,7 +209,9 @@ ui.append(
 	onlineScreen.el,
 	lostScreen.el,
 	toasts.el,
+	rotateHint.el,
 );
+graphics.onChange = () => settingsScreen.setGraphicsNote(graphics.describe());
 /** Every glyph on screen follows the device, pad family, bindings and layout. */
 function refreshGlyphs() {
 	const d = controls.device;
@@ -244,7 +269,7 @@ try {
 		items: settings.items,
 	});
 	renderer = await createRenderer(canvas, session.track, {
-		quality: settings.quality,
+		quality: graphics.tier,
 		calm: settings.calm,
 	});
 } catch (err) {
@@ -261,6 +286,7 @@ try {
 
 const orbit = (renderer as RendererExtras).capabilities?.orbit === true;
 const gpuLabel = (renderer as RendererExtras).capabilities?.gpu ?? "";
+graphics.attach(renderer, renderer.capabilities?.software === true);
 
 // ---- App state --------------------------------------------------------------
 
@@ -918,6 +944,21 @@ function replayAction(a: MenuAction, device: string) {
 	}
 }
 
+/** Touch: going racing asks for fullscreen + landscape (needs the tap). */
+const goImmersive = () => {
+	if (controls.device === "touch") immersive();
+};
+for (const b of [
+	title.race,
+	results.again,
+	results.newTrack,
+	pause.restart,
+	onlineScreen.create,
+	onlineScreen.join,
+	lobbyScreen.ready,
+	lobbyScreen.start,
+])
+	b.addEventListener("click", goImmersive);
 title.race.addEventListener("click", () => startRace());
 title.newTrack.addEventListener("click", () => goTitle(randomSeed()));
 title.daily.addEventListener("click", () => goTitle(dailySeed()));
@@ -934,9 +975,13 @@ results.title.addEventListener("click", () => goTitle());
 settingsScreen.onChange = (s, key) => {
 	saveSettings(s);
 	switch (key) {
-		case "quality":
-			renderer.setOptions({ quality: s.quality });
-			resize();
+		case "graphics":
+			graphics.changed();
+			break;
+		case "touchSize":
+		case "touchOpacity":
+		case "touchLeft":
+			touchLayout();
 			break;
 		case "calm":
 			renderer.setOptions({ calm: s.calm });
@@ -971,10 +1016,11 @@ ui.addEventListener("click", (e) => {
 	else audio.click();
 });
 
-// Audio needs a real user gesture to start.
+// Audio needs a real user gesture to start. A touch only counts as one when
+// it ends (pointerup / touchend: iOS and Android ignore pointerdown).
 const unlock = () => audio.unlock();
-window.addEventListener("pointerdown", unlock, { capture: true });
-window.addEventListener("keydown", unlock, { capture: true });
+for (const type of ["pointerdown", "pointerup", "touchend", "keydown"])
+	window.addEventListener(type, unlock, { capture: true });
 
 controls.onDeviceChange = refreshGlyphs;
 
@@ -1020,23 +1066,34 @@ controls.onAction = (a: MenuAction, device) => {
 };
 
 document.addEventListener("visibilitychange", () => {
-	if (!document.hidden) return;
+	if (!document.hidden) {
+		audio.resume();
+		return;
+	}
 	openPause();
+	rumble.stop();
+	audio.suspend();
 	if (mode === "replay" && replay) replay.playing = false;
 });
 
+/** A race turned to portrait on a phone: pause behind the hint, resume after. */
+let rotatePaused = false;
+rotateHint.onChange = (shown) => {
+	if (shown && mode === "race" && !overlay) {
+		openPause();
+		rotatePaused = overlay === "pause";
+	} else if (!shown && rotatePaused) {
+		rotatePaused = false;
+		if (overlay === "pause") resume();
+	}
+};
+
 // ---- Rendering --------------------------------------------------------------
 
-function resize() {
-	const cap = settings.quality === "high" ? 2 : 1.25;
-	renderer.resize(
-		innerWidth,
-		innerHeight,
-		Math.min(devicePixelRatio || 1, cap),
-	);
-}
+const resize = () => graphics.resize();
 window.addEventListener("resize", resize);
 resize();
+graphics.onChange();
 hud.minimap.setTrack(track);
 title.setTrack(
 	trackTitle(track),
@@ -1193,13 +1250,24 @@ if (new URLSearchParams(location.search).has("debug"))
 			tips,
 			controls,
 			rumble,
+			/** Graphics tier / Auto's adaptive resolution. */
+			graphics,
 		},
 	});
 
 function frame(now: number) {
 	requestAnimationFrame(frame);
-	const dt = Math.min(0.25, Math.max(0, (now - lastNow) / 1000));
+	const frameMs = now - lastNow;
+	const dt = Math.min(0.25, Math.max(0, frameMs / 1000));
 	lastNow = now;
+	rotateHint.setRacing(mode === "race");
+	// Auto graphics: measure while the game itself is drawing; tier changes
+	// (a brief rebuild) wait until no race is running underneath.
+	graphics.frame(
+		frameMs,
+		document.visibilityState === "visible",
+		mode !== "race" || overlay !== null,
+	);
 	controls.countdown = mode === "race" && lastWorld?.phase === "countdown";
 	const input = controls.poll(dt);
 	const local = session.localKart;
@@ -1433,7 +1501,11 @@ function frame(now: number) {
 		fpsAt = now;
 		checkSlow(now);
 	}
-	hud.fps(settings.showFps, fps, gpuLabel);
+	hud.fps(
+		settings.showFps,
+		fps,
+		settings.showFps ? `${gpuLabel} · ${graphics.label()}` : gpuLabel,
+	);
 }
 /**
  * If the title runs below SLOW_FPS for a few seconds, the browser is almost
@@ -1452,13 +1524,31 @@ function checkSlow(now: number) {
 		slowWindows = 0;
 		return;
 	}
-	if (now - readyAt < 3000) return;
-	slowWindows = fps < SLOW_FPS ? slowWindows + 1 : 0;
+	if (now - readyAt < 3000 || renderer.busy) return;
+	// Below ~4 fps the page is being throttled (occluded window), not slow.
+	slowWindows = fps < SLOW_FPS && fps >= 4 ? slowWindows + 1 : 0;
 	if (slowWindows < 4) return;
 	slowNoticed = true;
-	title.showNotice(
-		`Running at ${Math.round(fps)} fps. Your browser may be drawing without the GPU: turn on hardware acceleration (Settings → System), then restart the browser.`,
-	);
+	const rate = `Running at ${Math.round(fps)} fps.`;
+	const noGpu =
+		"Your browser may be drawing without the GPU: turn on hardware acceleration (Settings → System), then restart the browser.";
+	// Not on Low yet: that comes first (Auto switches by itself).
+	if (graphics.tier !== "low" && graphics.auto) {
+		graphics.forceLow();
+		title.showNotice(
+			`${rate} Graphics are on Low now. If it stays slow: ${noGpu}`,
+		);
+	} else if (graphics.tier !== "low")
+		title.showNotice(`${rate} Low graphics may help.`, {
+			label: "Use Low",
+			run: () => {
+				settings.graphics = "low";
+				saveSettings(settings);
+				settingsScreen.refresh();
+				graphics.changed();
+			},
+		});
+	else title.showNotice(`${rate} ${noGpu}`);
 	console.warn(
 		`slipstream: slow rendering (${Math.round(fps)} fps), likely no hardware acceleration`,
 	);

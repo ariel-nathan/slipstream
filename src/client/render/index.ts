@@ -22,6 +22,7 @@
 //   sky.ts        gradient dome, sun disc, flat clouds
 import * as THREE from "three/webgpu";
 import type { KartView, Track } from "../../sim/index.ts";
+import type { Tier } from "../quality.ts";
 import { trackEnv } from "../theme.ts";
 import { ChaseCamera } from "./camera.ts";
 import { asyncPipelines } from "./compile.ts";
@@ -50,7 +51,7 @@ import {
 	type TrackMeshes,
 } from "./trackmesh.ts";
 
-export type Quality = "low" | "high";
+export type Quality = Tier;
 
 export interface RenderOptions {
 	quality: Quality;
@@ -119,6 +120,11 @@ export interface Renderer {
 	 */
 	clearance?(track: Track, x: number, z: number): number | null;
 	setOptions(opts: Partial<RenderOptions>): void;
+	/**
+	 * Optional: a new world or quality tier is being built or compiled (frames
+	 * are held meanwhile, so frame times say nothing about the GPU).
+	 */
+	readonly busy?: boolean;
 	resize(width: number, height: number, pixelRatio: number): void;
 	dispose(): void;
 	/**
@@ -131,6 +137,13 @@ export interface Renderer {
 
 /** CSS colour of kart `id`'s paint (matches the 3D karts; for HUD/minimap). */
 export { kartColor } from "./colors.ts";
+
+/** Particle budget per tier: glow capacity, puff capacity, emission rate. */
+const PARTICLES: Record<Quality, [number, number, number]> = {
+	low: [600, 160, 0.5],
+	medium: [1200, 300, 0.75],
+	high: [1800, 420, 1],
+};
 
 interface World {
 	track: Track;
@@ -201,11 +214,11 @@ export async function createRenderer(
 
 	let particles = new Particles(1, 1);
 	const makeParticles = () => {
-		const high = options.quality === "high";
+		const [glow, puff, rate] = PARTICLES[options.quality];
 		scene.remove(particles.group);
 		particles.dispose();
-		particles = new Particles(high ? 1800 : 600, high ? 420 : 160);
-		particles.rate = high ? 1 : 0.5;
+		particles = new Particles(glow, puff);
+		particles.rate = rate;
 		scene.add(particles.group);
 	};
 	makeParticles();
@@ -366,7 +379,7 @@ export async function createRenderer(
 	};
 
 	const applyShadowQuality = () => {
-		shadows.setQuality(options.quality === "high");
+		shadows.setQuality(options.quality);
 	};
 	applyShadowQuality();
 	// Boot: build between macrotasks so the title screen stays responsive.
@@ -512,6 +525,9 @@ export async function createRenderer(
 	let animTime = 0;
 	return {
 		capabilities: { orbit: true, ...describeGpu(renderer) },
+		get busy() {
+			return building !== null || warming !== null;
+		},
 		render(frame) {
 			const dt = Math.max(0, Math.min(frame.dt, 0.1));
 			time += dt;
