@@ -9,6 +9,11 @@ import type { QualitySetting } from "../quality.ts";
 
 export type TouchSteer = "follow" | "halves";
 export type TouchSize = "s" | "m" | "l";
+/** Keyboard and d-pad steering: smooth two-stage ramp, or the original linear one. */
+export type KeyboardSteer = "smooth" | "classic";
+/** Mouse sensitivity multiplier range (Settings slider, log scale). */
+export const MOUSE_SENS_MIN = 0.25;
+export const MOUSE_SENS_MAX = 4;
 
 export interface Settings {
 	/**
@@ -41,6 +46,11 @@ export interface Settings {
 	vibration: boolean;
 	/** Rebound keys and gamepad buttons (see input/bindings.ts). */
 	bindings: Bindings;
+	keyboardSteer: KeyboardSteer;
+	/** Steer with the mouse (Pointer Lock while racing; see input/mouse.ts). */
+	mouseSteer: boolean;
+	/** Mouse steering sensitivity multiplier (MOUSE_SENS_MIN..MAX). */
+	mouseSens: number;
 	/** Race against your best lap on this track. */
 	ghost: boolean;
 }
@@ -69,6 +79,9 @@ function defaults(): Settings {
 		tips: [],
 		vibration: true,
 		bindings: defaultBindings(),
+		keyboardSteer: "smooth",
+		mouseSteer: false,
+		mouseSens: 1,
 		ghost: false,
 	};
 }
@@ -110,6 +123,15 @@ export function loadSettings(): Settings {
 			s.tips = p.tips.filter((t): t is string => typeof t === "string");
 		if (typeof p.vibration === "boolean") s.vibration = p.vibration;
 		s.bindings = sanitizeBindings(p.bindings);
+		if (p.keyboardSteer === "smooth" || p.keyboardSteer === "classic")
+			s.keyboardSteer = p.keyboardSteer;
+		if (typeof p.mouseSteer === "boolean") s.mouseSteer = p.mouseSteer;
+		if (
+			typeof p.mouseSens === "number" &&
+			p.mouseSens >= MOUSE_SENS_MIN &&
+			p.mouseSens <= MOUSE_SENS_MAX
+		)
+			s.mouseSens = p.mouseSens;
 	} catch {
 		// Corrupt or blocked storage: fall back to defaults.
 	}

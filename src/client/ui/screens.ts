@@ -1,6 +1,6 @@
 /** Title, pause, settings, results and error screens. */
 import type { Action } from "../input/bindings.ts";
-import { actionGlyph, keyGlyph, menuGlyph } from "../input/glyphs.ts";
+import { actionGlyph, menuGlyph, steerGlyphs } from "../input/glyphs.ts";
 import type { Device } from "../input/index.ts";
 import { formatGap, formatTime, h, ordinal, Text } from "./dom.ts";
 import { kartColor } from "./minimap.ts";
@@ -180,7 +180,7 @@ export class TitleScreen extends Screen {
 						]
 					: [
 							item("race", menuGlyph("confirm", d)),
-							item("steer", keyGlyph("ArrowLeft"), keyGlyph("ArrowRight")),
+							item("steer", ...steerGlyphs()),
 							item("go / brake", g("accel"), g("brake")),
 							item("drift", g("drift")),
 							item("item", g("item")),

@@ -38,8 +38,10 @@ import {
 	encodeClient,
 	INPUT_REDUNDANCY,
 	INTERMISSION_TICKS,
+	type LobbyState,
 	Msg,
 	type RaceInfo,
+	type RoomSettings,
 	type ServerMsg,
 	TARGET_SLACK,
 } from "./protocol.ts";
@@ -130,6 +132,10 @@ export class NetClient {
 	/** Smoothed round-trip time in ms (0 until measured). */
 	ping = 0;
 	connected = true;
+	/** Lobby rooms: the latest lobby state (null: the room has no lobby). */
+	lobby: LobbyState | null = null;
+	/** this.now() when `lobby` arrived (its countdown counts from then). */
+	private lobbyAt = 0;
 	readonly stats: ClientStats = {
 		snapshots: 0,
 		hits: 0,
@@ -231,6 +237,31 @@ export class NetClient {
 		);
 	}
 
+	/** Seconds until the lobby's countdown starts the race, -1 if none. */
+	get lobbyCountdown(): number {
+		const l = this.lobby;
+		if (!l || l.countdown < 0) return -1;
+		return Math.max(
+			0,
+			l.countdown / TICK_RATE - (this.now() - this.lobbyAt) / 1000,
+		);
+	}
+
+	/** Lobby: ready (or not) for the next race, or sit it out and watch. */
+	setReady(ready: boolean, watch = false): void {
+		this.conn.send(encodeClient({ type: Msg.Ready, ready, watch }), true);
+	}
+
+	/** Lobby, host only: set up the next race. */
+	setRoomSettings(settings: RoomSettings): void {
+		this.conn.send(encodeClient({ type: Msg.Settings, settings }), true);
+	}
+
+	/** Lobby: start now (the host, or a player alone in the room). */
+	startNow(): void {
+		this.conn.send(encodeClient({ type: Msg.Start }), true);
+	}
+
 	/** Current predicted (un-smoothed) sim tick. */
 	get tick(): number {
 		return this.world ? this.world.tick : 0;
@@ -329,7 +360,7 @@ export class NetClient {
 		}
 		if (nowMs - this.lastPing >= PING_INTERVAL_MS) {
 			this.lastPing = nowMs;
-			this.conn.send(encodeClient({ type: Msg.Ping, time: this.now() }), false);
+			this.sendPing();
 		}
 		// Advance the clock before applying the snapshot: if that re-places the
 		// clock (adopt), the placement already covers the time since the last
@@ -385,10 +416,7 @@ export class NetClient {
 				this.onRace(m.race, m.serverTick);
 				// Measure the real RTT right away: the host may not call update()
 				// for a while (renderer start-up) and the next placement needs it.
-				this.conn.send(
-					encodeClient({ type: Msg.Ping, time: this.now() }),
-					false,
-				);
+				this.sendPing();
 				this.resolveReady();
 				break;
 			case Msg.Race:
@@ -404,6 +432,10 @@ export class NetClient {
 			case Msg.Replay:
 				this.replayWaits.get(`${m.raceId}:${m.from}`)?.(m.chunk);
 				break;
+			case Msg.Lobby:
+				this.lobby = m.lobby;
+				this.lobbyAt = this.now();
+				break;
 			case Msg.Pong: {
 				const rtt = Math.max(0, this.now() - m.time);
 				this.ping =
@@ -414,6 +446,17 @@ export class NetClient {
 				break;
 			}
 		}
+	}
+
+	private sendPing(): void {
+		this.conn.send(
+			encodeClient({
+				type: Msg.Ping,
+				time: this.now(),
+				rtt: this.pingFromJoin ? 0 : this.ping,
+			}),
+			false,
+		);
 	}
 
 	private onRace(race: RaceInfo, serverTick: number): void {
@@ -433,6 +476,7 @@ export class NetClient {
 		}
 		this.world = createWorld(this.track, race.kartCount, {
 			items: race.items,
+			laps: race.laps,
 		});
 		this.worlds.fill(undefined);
 		this.remoteInputs = Array.from({ length: race.kartCount }, () => ({

@@ -100,7 +100,15 @@ export function startServer(opts: ServerOptions = {}) {
 		let entry = rooms.get(code);
 		if (!entry) {
 			entry = {
-				room: new Room({ seed, karts, items, restart: "alone" }),
+				// Invite-code rooms: a private lobby the creator hosts.
+				room: new Room({
+					seed,
+					karts,
+					items,
+					restart: "alone",
+					lobby: true,
+					kind: "private",
+				}),
 				emptySince: performance.now(),
 			};
 			entry.room.advance(performance.now());

@@ -3,7 +3,7 @@
  * sim Input per frame, plus edge-triggered menu actions for UI navigation.
  */
 import { Button, type Input } from "../../sim/index.ts";
-import type { TouchSteer } from "../ui/settings.ts";
+import type { KeyboardSteer, TouchSteer } from "../ui/settings.ts";
 import {
 	type Action,
 	type Bindings,
@@ -17,6 +17,8 @@ import {
 	resolve,
 } from "./bindings.ts";
 import { padFamily, setPadFamily } from "./glyphs.ts";
+import { MouseSteer } from "./mouse.ts";
+import { keyboardCap, smoothSteer } from "./steer.ts";
 import { TouchControls } from "./touch.ts";
 
 export type Device = "keyboard" | "gamepad" | "touch";
@@ -34,7 +36,7 @@ export type MenuAction =
 	| "shoulderL"
 	| "shoulderR";
 
-/** Keyboard digital steer ramps: seconds to full lock, return and reversal. */
+/** Classic digital steer ramps: seconds to full lock, return and reversal. */
 const KB_RAMP = 1 / 0.16;
 const KB_RETURN = 1 / 0.1;
 const KB_REVERSE = 1 / 0.07;
@@ -115,8 +117,13 @@ export class Controls {
 	onAction: (a: MenuAction, device: Device) => void = () => {};
 	onDeviceChange: (d: Device) => void = () => {};
 	readonly touch: TouchControls;
+	readonly mouse: MouseSteer;
 
 	private driving = false;
+	private kbMode: KeyboardSteer = "smooth";
+	/** The local kart, fed each frame (setKartState): smooth keys' speed limit. */
+	private speedFrac = 0;
+	private drifting = false;
 	private keys = new Set<string>();
 	private kbSteer = 0;
 	private padSteer = 0;
@@ -133,9 +140,11 @@ export class Controls {
 	private swallowUp = "";
 	private readonly out: Input = { steer: 0, buttons: 0 };
 
-	constructor(uiRoot: HTMLElement) {
+	/** `lockTarget`: where mouse steering locks the pointer (the game canvas). */
+	constructor(uiRoot: HTMLElement, lockTarget: HTMLElement) {
 		this.touch = new TouchControls(uiRoot);
 		this.touch.onPause = () => this.onAction("pause", "touch");
+		this.mouse = new MouseSteer(lockTarget);
 
 		window.addEventListener("keydown", (e) => {
 			if (this.capturing) {
@@ -150,6 +159,7 @@ export class Controls {
 				return;
 			}
 			if (e.metaKey || e.ctrlKey || e.altKey) return;
+			if (e.code === PAUSE_KEY && this.mouse.justLost) return;
 			this.setDevice("keyboard");
 			this.keys.add(e.code);
 			if (this.bound.key.reset.includes(e.code) && !e.repeat)
@@ -204,6 +214,21 @@ export class Controls {
 		this.touch.setMode(mode);
 	}
 
+	/** Keyboard and d-pad steering feel (Settings → Controls). */
+	setKeyboardSteer(mode: KeyboardSteer) {
+		this.kbMode = mode;
+	}
+
+	/**
+	 * The local kart this frame: forward speed / VMAX and whether it drifts.
+	 * `respawned` glides mouse steering back to centre.
+	 */
+	setKartState(speedFrac: number, drifting: boolean, respawned = false) {
+		this.speedFrac = speedFrac;
+		this.drifting = drifting;
+		if (respawned) this.mouse.snap();
+	}
+
 	/** Use these bindings (call again after changing them in place). */
 	setBindings(b: Bindings) {
 		this.bound = resolve(b);
@@ -246,6 +271,7 @@ export class Controls {
 	setDriving(on: boolean) {
 		this.driving = on;
 		this.touch.setVisible(on && this.device === "touch");
+		this.mouse.setDriving(on);
 	}
 
 	/** Clear ramps and latched state (e.g. when a race starts). */
@@ -255,6 +281,9 @@ export class Controls {
 		this.touchSteer = 0;
 		this.resetUntil = 0;
 		this.itemUntil = 0;
+		this.speedFrac = 0;
+		this.drifting = false;
+		this.mouse.recentre();
 	}
 
 	/** Use the held item (touch: a tap on the HUD item slot). */
@@ -311,7 +340,7 @@ export class Controls {
 		const kl = this.down(STEER_LEFT);
 		const kr = this.down(STEER_RIGHT);
 		const kTarget = (kr ? 1 : 0) - (kl ? 1 : 0);
-		this.kbSteer = this.rampDigital(this.kbSteer, kTarget, dt);
+		this.kbSteer = this.keyRamp(this.kbSteer, kTarget, dt);
 		steer += this.kbSteer;
 		if (this.down(bound.key.accel)) accelHeld = true;
 		if (this.down(bound.key.brake)) brakeHeld = true;
@@ -337,7 +366,7 @@ export class Controls {
 			const dr = held[GP.Right] === true;
 			if (dl !== dr) {
 				// D-pad steers like the keyboard (same ramps).
-				this.padSteer = this.rampDigital(this.padSteer, dr ? 1 : -1, dt);
+				this.padSteer = this.keyRamp(this.padSteer, dr ? 1 : -1, dt);
 			} else {
 				const target = stickCurve(x);
 				const k = 1 - Math.exp(-dt / PAD_SMOOTH);
@@ -372,12 +401,17 @@ export class Controls {
 			if (t.drift) buttons |= Button.Drift;
 		}
 
+		// Mouse (Pointer Lock): steer, left button accelerates, right drifts.
+		steer += this.mouse.steer(dt);
+		if (this.mouse.accel) accelHeld = true;
+		if (this.mouse.drift) buttons |= Button.Drift;
+
 		if (this.autoAccel && this.device !== "touch" && !this.countdown)
 			accelHeld = true;
 		if (brakeHeld) {
 			buttons |= Button.Brake;
 			// Explicit brake overrides automatic throttle.
-			accelHeld = this.down(bound.key.accel) || padAccel;
+			accelHeld = this.down(bound.key.accel) || padAccel || this.mouse.accel;
 		}
 		if (accelHeld) buttons |= Button.Accel;
 
@@ -385,6 +419,17 @@ export class Controls {
 		this.out.steer = Math.round(s * 127);
 		this.out.buttons = buttons;
 		return this.out;
+	}
+
+	/** Keyboard and d-pad: the chosen preset (Classic is rampDigital). */
+	private keyRamp(v: number, target: number, dt: number): number {
+		if (this.kbMode === "classic") return this.rampDigital(v, target, dt);
+		return smoothSteer(
+			v,
+			target,
+			dt,
+			keyboardCap(this.speedFrac, this.drifting),
+		);
 	}
 
 	private rampDigital(v: number, target: number, dt: number): number {

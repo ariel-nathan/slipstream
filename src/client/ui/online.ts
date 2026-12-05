@@ -82,7 +82,7 @@ export class OnlineScreen extends Screen {
 				h(
 					"p",
 					"online-lede",
-					"Race friends in a room of 12. Bots fill the empty seats.",
+					"Make a room, share the link, and race when everyone's ready. Up to 12 drivers; bots can fill the grid.",
 				),
 				h(
 					"label",
@@ -245,11 +245,13 @@ class RoomCard {
 			);
 		});
 		this.list.replaceChildren(...chips);
-		this.note.textContent = !canRestart(s)
-			? "The race keeps going while this menu is open."
-			: s.spectators.length > (meWaiting >= 0 ? 1 : 0)
-				? "Restart to bring everyone waiting into the race."
-				: "Friends who join mid-race watch until the next start.";
+		this.note.textContent = s.lobby
+			? "Friends who join mid-race watch, then meet you in the lobby."
+			: !canRestart(s)
+				? "The race keeps going while this menu is open."
+				: s.spectators.length > (meWaiting >= 0 ? 1 : 0)
+					? "Restart to bring everyone waiting into the race."
+					: "Friends who join mid-race watch until the next start.";
 	}
 
 	private chip(name: string, kart: number, tag: string) {
@@ -296,6 +298,7 @@ export class RoomMenus {
 		setLabel(this.pause.quit, on ? "Leave room" : "Quit to title");
 		setLabel(this.results.title, on ? "Leave room" : "Title");
 		if (!on) {
+			setLabel(this.pause.restart, "Restart race");
 			this.pause.restart.hidden = false;
 			this.results.again.hidden = false;
 			this.results.newTrack.hidden = false;
@@ -306,15 +309,24 @@ export class RoomMenus {
 	update(s: NetSession, myName: string): void {
 		if (this.code === null) return;
 		const restart = canRestart(s);
+		// Lobby rooms: "restart" ends the race and takes everyone to the lobby.
+		const lobby = s.lobby !== null;
 		this.pause.restart.hidden = !restart;
-		this.results.again.hidden = !restart;
-		this.results.newTrack.hidden = !restart;
+		setLabel(this.pause.restart, lobby ? "End race" : "Restart race");
+		this.results.again.hidden = lobby || !restart;
+		this.results.newTrack.hidden = lobby || !restart;
 		if (this.pause.visible) this.card.update(this.code, s, myName);
+		const secs = Math.ceil(s.nextRaceIn);
 		let next =
-			s.nextRaceIn >= 0 ? `Next race in ${Math.ceil(s.nextRaceIn)}` : "";
+			s.nextRaceIn < 0
+				? ""
+				: lobby
+					? `Back to the lobby in ${secs}`
+					: `Next race in ${secs}`;
 		const waiting = s.spectators;
-		if (next && waiting.length === 1) next += ` · ${waiting[0]} joins`;
-		else if (next && waiting.length > 1)
+		if (next && !lobby && waiting.length === 1)
+			next += ` · ${waiting[0]} joins`;
+		else if (next && !lobby && waiting.length > 1)
 			next += ` · ${waiting.length} players join`;
 		this.next.textContent = next;
 	}
@@ -355,6 +367,7 @@ export class RoomToasts {
 
 /** Humans in the room by name (racing, then waiting), for RoomToasts. */
 export function humanNames(s: NetSession): string[] {
+	if (s.lobby) return s.lobby.members.map((m) => m.name);
 	return [
 		...s.roster.filter((r) => !r.bot).map((r) => r.name),
 		...s.spectators,
