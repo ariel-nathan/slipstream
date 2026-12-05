@@ -442,6 +442,46 @@ export class GameAudio {
 		this.noiseBurst(t, 0.12, "lowpass", 900, 200, 0.1 + s * 0.3);
 	}
 
+	/**
+	 * Punchy transient under an impact frame: a click, a tight noise crack and
+	 * a sub "thwack" that drops in pitch. Layers on top of whoosh / thunk.
+	 */
+	impact(kind: "drift2" | "drift3" | "bump" | "finish" | "start"): void {
+		if (!this.ready) return;
+		const t = this.now;
+		const big = kind === "drift3" || kind === "finish";
+		const soft = kind === "drift2" || kind === "start";
+		const g = soft ? 0.45 : big ? 1 : 0.8;
+		// Transient click.
+		this.tone(soft ? 2600 : 2200, t, 0.025, "square", 0.05 * g, 900);
+		// Crack: bright band-passed noise snapping shut.
+		this.noiseBurst(t, soft ? 0.05 : 0.08, "bandpass", 3200, 900, 0.32 * g, 2);
+		// Body: a sub thump that falls fast.
+		const f0 = kind === "bump" ? 150 : 210;
+		this.tone(f0, t, soft ? 0.09 : 0.16, "sine", 0.32 * g, 45);
+		if (big) {
+			// Air: a reversed-feeling swell into the hit, then a short ring.
+			this.tone(1320, t + 0.01, 0.22, "triangle", 0.035, 1760);
+			this.noiseBurst(t, 0.3, "highpass", 5000, 2200, 0.08);
+		}
+	}
+
+	/** Launch result at GO: a bright rising chime, or an engine cough. */
+	start(result: "perfect" | "good" | "stall"): void {
+		if (!this.ready) return;
+		const t = this.now;
+		if (result === "stall") {
+			for (let i = 0; i < 3; i++) {
+				const at = t + i * 0.11;
+				this.tone(70 - i * 8, at, 0.09, "square", 0.12, 40);
+				this.noiseBurst(at, 0.09, "lowpass", 700, 150, 0.18);
+			}
+			return;
+		}
+		const notes = result === "perfect" ? [1175, 1568, 2349] : [988, 1319];
+		this.arp(notes, 0.045, 0.3, 0.07, "sine");
+	}
+
 	lap(final: boolean): void {
 		if (final) this.arp([784, 988, 1175, 1568], 0.085, 0.4, 0.09);
 		else this.arp([784, 988, 1175], 0.08, 0.3, 0.08);

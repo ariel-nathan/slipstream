@@ -15,6 +15,8 @@ export interface Settings {
 	name: string;
 	showFps: boolean;
 	touchSteer: TouchSteer;
+	/** First-race tips already shown (each is shown once ever). */
+	tips: string[];
 }
 
 const KEY = "slipstream.settings.v1";
@@ -33,6 +35,7 @@ function defaults(): Settings {
 		name: "You",
 		showFps: false,
 		touchSteer: "follow",
+		tips: [],
 	};
 }
 
@@ -52,6 +55,8 @@ export function loadSettings(): Settings {
 		if (typeof p.showFps === "boolean") s.showFps = p.showFps;
 		if (p.touchSteer === "follow" || p.touchSteer === "halves")
 			s.touchSteer = p.touchSteer;
+		if (Array.isArray(p.tips))
+			s.tips = p.tips.filter((t): t is string => typeof t === "string");
 	} catch {
 		// Corrupt or blocked storage: fall back to defaults.
 	}

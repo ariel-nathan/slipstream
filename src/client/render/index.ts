@@ -3,7 +3,9 @@
 //
 // Layout:
 //   index.ts      contract + orchestration (this file)
-//   post.ts       scene pass (MRT) -> ink outline -> bloom -> speed lines -> AA
+//   post.ts       scene pass (MRT) -> ink outline -> bloom -> speed lines ->
+//                 impact frame -> AA
+//   impact.ts     impact frames + hitstop (render-only "punch" on big moments)
 //   materials.ts  shared toon materials (palette driven)
 //   palette.ts    one-texel-per-colour palette texture + kart paints
 //   geom.ts       merge primitives into one palette-UV geometry
@@ -18,7 +20,8 @@
 import * as THREE from "three/webgpu";
 import type { KartView, Track } from "../../sim/index.ts";
 import { ChaseCamera } from "./camera.ts";
-import { createKarts } from "./karts.ts";
+import { type ImpactKind, Impacts } from "./impact.ts";
+import { createKarts, type KartEffect } from "./karts.ts";
 import { createMaterials } from "./materials.ts";
 import { createPalette, fillPalette, themeFromHue } from "./palette.ts";
 import { Particles } from "./particles.ts";
@@ -62,8 +65,22 @@ export interface RenderFrame {
 	leader?: number;
 }
 
+export type { ImpactKind } from "./impact.ts";
+export type { KartEffect } from "./karts.ts";
+
 export interface Renderer {
 	render(frame: RenderFrame): void;
+	/**
+	 * Optional: a big moment for the focused kart (drift boost release, hard
+	 * bump, finish). Plays a 1-2 frame ink "impact frame" plus a short
+	 * render-only hitstop. Ignored in calm mode; rate-limited internally.
+	 */
+	impact?(kind: ImpactKind): void;
+	/**
+	 * Optional: a one-off cosmetic effect on kart `kart` (index into
+	 * RenderFrame.karts): "perfectStart" spark fan, "stall" exhaust smoke.
+	 */
+	effect?(kind: KartEffect, kart: number): void;
 	/** Replace the track (new race). */
 	setTrack(track: Track): void;
 	setOptions(opts: Partial<RenderOptions>): void;
@@ -153,7 +170,12 @@ export async function createRenderer(
 		thickness: { value: 1.2 },
 		speedLines: { value: 0 },
 		boil: { value: 1 },
+		impact: { value: 0 },
+		impactInvert: { value: 0 },
+		flash: { value: 0 },
+		impactSeed: { value: 0 },
 	};
+	const impacts = new Impacts();
 	let post: Post = createPost(
 		renderer,
 		scene,
@@ -324,6 +346,8 @@ export async function createRenderer(
 		cam?: { pos: number[]; look: number[] };
 		/** Hold the current frame (effects, karts, camera) for inspection. */
 		freeze?: boolean;
+		/** Keep an impact frame / hitstop from ageing (for screenshots). */
+		impactHold?: boolean;
 	} | null =
 		typeof location !== "undefined" && location.search.includes("rdebug")
 			? {}
@@ -341,6 +365,7 @@ export async function createRenderer(
 				particles: () => particles,
 				world: () => world,
 				times: () => buildTimes,
+				impacts,
 			},
 		);
 	}
@@ -370,6 +395,8 @@ export async function createRenderer(
 	};
 
 	let time = 0;
+	/** Visual animation clock (slows during hitstop; never drives poses). */
+	let animTime = 0;
 	const focusPos = new THREE.Vector3();
 	return {
 		capabilities: { orbit: true },
@@ -382,9 +409,14 @@ export async function createRenderer(
 				post.pipeline.render();
 				return;
 			}
-			karts.update(frame.karts, dt, time, particles);
-			particles.update(dt, camera.position);
 			const k = frame.focus >= 0 ? frame.karts[frame.focus] : undefined;
+			// Calm mode or no focused kart (title orbit): no impacts.
+			if (options.calm || !k) impacts.clear();
+			impacts.advance(debug?.impactHold ? 0 : dt);
+			const adt = dt * impacts.animScale;
+			animTime += adt;
+			karts.update(frame.karts, dt, animTime, particles, impacts.animScale);
+			particles.update(adt, camera.position);
 			if (!k) {
 				const lead =
 					frame.leader !== undefined ? frame.karts[frame.leader] : undefined;
@@ -402,6 +434,7 @@ export async function createRenderer(
 				keepInside,
 				skyline: w.scenery.skyline,
 			});
+			if (k) impacts.applyCamera(camera, k);
 			if (k) focusPos.set(k.x, k.y, k.z);
 			else focusPos.copy(orbitAt);
 			if (debug?.cam) {
@@ -422,14 +455,23 @@ export async function createRenderer(
 			w.scenery.update(time);
 			uniforms.speedLines.value = options.calm ? 0 : chase.boostAmount;
 			uniforms.boil.value = options.calm ? 0 : 1;
+			impacts.applyPost(uniforms);
 			post.pipeline.render();
 			if (retired && --retired.frames <= 0) {
 				disposeWorld(retired.world);
 				retired = null;
 			}
 		},
+		impact(kind) {
+			if (options.calm) return;
+			impacts.trigger(kind);
+		},
+		effect(kind, kart) {
+			karts.effect(kart, kind);
+		},
 		setTrack(t) {
 			currentTrack = t;
+			impacts.clear();
 			buildWorld(t);
 		},
 		setOptions(o) {

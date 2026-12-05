@@ -82,6 +82,11 @@ function isTextField(t: EventTarget | null): boolean {
 export class Controls {
 	device: Device = "keyboard";
 	autoAccel = false;
+	/**
+	 * Race countdown: automatic throttle (touch, auto-accelerate) stays off so
+	 * it doesn't jump the start and stall; an explicit Accel still counts.
+	 */
+	countdown = false;
 	/** Called for edge-triggered menu/UI actions. */
 	onAction: (a: MenuAction, device: Device) => void = () => {};
 	onDeviceChange: (d: Device) => void = () => {};
@@ -249,12 +254,13 @@ export class Controls {
 				this.touchSteer = this.rampDigital(this.touchSteer, t.digital, dt);
 			else this.touchSteer = t.steer;
 			steer += this.touchSteer;
-			accelHeld = true;
+			if (!this.countdown) accelHeld = true;
 			if (t.brake) brakeHeld = true;
 			if (t.drift) buttons |= Button.Drift;
 		}
 
-		if (this.autoAccel && this.device !== "touch") accelHeld = true;
+		if (this.autoAccel && this.device !== "touch" && !this.countdown)
+			accelHeld = true;
 		if (brakeHeld) {
 			buttons |= Button.Brake;
 			// Explicit brake overrides automatic throttle.
