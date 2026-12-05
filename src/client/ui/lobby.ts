@@ -284,13 +284,16 @@ export class LobbyScreen extends Screen {
 		const host = l.members.find((m) => m.id === l.hostId);
 		const amHost = rules.hostControls && l.hostId === v.me;
 		const alone = l.members.length === 1;
-		// Alone, Ready starts at once (not in ranked: it waits for the others).
+		// Alone, Ready starts at once. Ranked: everyone else left the match,
+		// and Ready runs the usual countdown, then the race (they score as Left).
 		const solo = alone && rules.soloStart;
+		const ranked = l.kind === "ranked";
 		const lobby = l.phase === "lobby";
 		const secs = v.countdown >= 0 ? Math.ceil(v.countdown) : -1;
 
 		// Buttons (cheap to set every time).
-		this.watch.hidden = alone || !me;
+		// Ranked: sitting a match out would only score you as Left.
+		this.watch.hidden = alone || !me || ranked;
 		setLabel(this.watch, me?.watch ? "Drive" : "Watch");
 		this.ready.hidden = !me || me.watch;
 		this.ready.disabled = !lobby;
@@ -383,9 +386,8 @@ export class LobbyScreen extends Screen {
 				: solo
 					? "Just you so far. Share the link, or start on your own."
 					: alone
-						? me?.ready
-							? "Waiting for the other drivers to join."
-							: "Press Ready. The race starts once the others are here."
+						? // Only a match does this (no solo start): the others left.
+							"The other drivers left. Press Ready to race the match anyway."
 						: racers.length === 0
 							? "Everyone's watching. Someone has to drive."
 							: waiting.length

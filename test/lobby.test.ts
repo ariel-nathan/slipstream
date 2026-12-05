@@ -315,6 +315,24 @@ test("a closed room turns away connections that hadn't joined, and other protoco
 	expect(client.connected).toBe(false);
 });
 
+test("a connection handed over before the host's first advance isn't timed out on a late clock", () => {
+	// startInline: join, then advance(performance.now()) on a page open a while.
+	const room = new Room({ seed: 1, restart: "anyone" });
+	const a = connect(room, "Ada", { early: [] });
+	const late = 600_000;
+	room.advance(late);
+	expect(a.closed).toBe(false);
+	a.send({ type: Msg.Join, name: "Ada", time: 0 });
+	expect(a.got.some((m) => m.type === Msg.Welcome)).toBe(true);
+	// One that never sends Join still goes, counted from when it was seen.
+	const idle = connect(room, "Idle", { early: [] });
+	room.advance(late + 1000);
+	room.advance(late + 9000);
+	expect(idle.closed).toBe(false);
+	room.advance(late + 11_001);
+	expect(idle.closed).toBe(true);
+});
+
 test("floods of settings, ready toggles and replay requests cost the room a bounded amount", () => {
 	const room = new Room({ seed: 1, karts: 2, laps: 9, lobby: true });
 	const run = clock(room);
@@ -356,6 +374,16 @@ test("names and settings from the wire are made safe", () => {
 	expect(cleanName(`a${"😀".repeat(20)}`)).toBe(`a${"😀".repeat(15)}`);
 	expect(cleanName("‮Ada​")).toBe("Ada");
 	expect(cleanName("​⁦ ‍")).toBe("Player");
+	expect(cleanName("   ")).toBe("Player");
+	// Emoji ZWJ sequences stay whole and count as one character each.
+	const cp = String.fromCodePoint;
+	const coder = cp(0x1f469, 0x200d, 0x1f4bb); // woman technologist
+	const rainbow = cp(0x1f3f3, 0xfe0f, 0x200d, 0x1f308); // rainbow flag
+	expect(cleanName(`Ada ${coder}${rainbow}`)).toBe(`Ada ${coder}${rainbow}`);
+	expect(cleanName(coder.repeat(20))).toBe(coder.repeat(16));
+	// A joiner anywhere else is still dropped.
+	expect(cleanName(`A${cp(0x200d)}da`)).toBe("Ada");
+	expect(cleanName(cp(0x1f469, 0x202e, 0x200d, 0x1f4bb))).toBe(coder);
 	expect(
 		cleanSettings({ seed: 1, laps: 0.5, items: true, bots: NaN }, "private"),
 	).toEqual({ seed: 1, laps: 1, items: true, bots: 0 });

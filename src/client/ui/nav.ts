@@ -191,8 +191,18 @@ export function navigate(root: HTMLElement, action: MenuAction): boolean {
 		const dy = b.top + b.height / 2 - cy;
 		const along = dx * ax + dy * ay;
 		if (along <= 4) continue;
-		const across = Math.abs(dx * ay) + Math.abs(dy * ax);
-		const score = along + across * 2.5;
+		// Sideways offset counts against a candidate only when it isn't in
+		// line at all: a half-width button under a full-width one is straight
+		// down, not off to the side. Among those in line, the one whose
+		// leading edge lines up (reading order: the left one, the top one) wins.
+		const overlap = ay
+			? Math.min(r.right, b.right) - Math.max(r.left, b.left)
+			: Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top);
+		const across =
+			overlap > 0
+				? Math.abs(ay ? b.left - r.left : b.top - r.top) * 0.01
+				: (Math.abs(dx * ay) + Math.abs(dy * ax)) * 2.5;
+		const score = along + across;
 		if (score < bestScore) {
 			bestScore = score;
 			best = el;

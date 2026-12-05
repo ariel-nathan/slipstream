@@ -1,10 +1,11 @@
 /** Player settings, persisted in localStorage. */
+
+import { cleanName as cleanWireName } from "../../net/protocol.ts";
 import {
 	type Bindings,
 	defaultBindings,
 	sanitizeBindings,
 } from "../input/bindings.ts";
-
 import type { QualitySetting } from "../quality.ts";
 
 export type TouchSteer = "follow" | "halves";
@@ -155,7 +156,7 @@ export function saveSettings(s: Settings): void {
 	}
 }
 
+/** The local driver name: the rooms' rules (net/protocol cleanName), "You" if blank. */
 export function cleanName(name: string): string {
-	const n = name.replace(/\s+/g, " ").trim().slice(0, 16);
-	return n || "You";
+	return name.trim() ? cleanWireName(name) : "You";
 }

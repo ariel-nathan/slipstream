@@ -82,6 +82,8 @@ export class CloudError extends Error {
 	constructor(
 		readonly status: number,
 		message: string,
+		/** Ranked search: the ranked room the account is still in. */
+		readonly room?: string,
 	) {
 		super(message);
 	}
@@ -149,9 +151,12 @@ export class Cloud {
 		return locks ? locks.request(this.key, fn) : fn();
 	}
 
-	async refreshProfile(): Promise<Profile> {
-		await this.ensure();
-		return this.setProfile(await this.call<Profile>("GET", "/api/me"));
+	/**
+	 * The profile, fresh from the cloud. Signing in always fetches it (every
+	 * path answers with it), so that is all this takes: no second GET.
+	 */
+	refreshProfile(): Promise<Profile> {
+		return this.ensure();
 	}
 
 	async rename(name: string): Promise<Profile> {
@@ -220,7 +225,8 @@ export class Cloud {
 			if (m.type === "queue") onUpdate(m.size, m.min);
 			else if (m.type === "matched")
 				settle?.(null, { code: m.code, ticket: m.ticket });
-			else if (m.type === "error") settle?.(new CloudError(500, m.message));
+			else if (m.type === "error")
+				settle?.(new CloudError(500, m.message, m.room));
 		});
 		// Keep-alive: the queue drops searches that stop pinging.
 		const ping = setInterval(() => {

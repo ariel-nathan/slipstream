@@ -62,6 +62,10 @@ export class OnlineScreen extends Screen {
 		"aria-label": "Room code",
 	});
 	private status = h("div", { class: "online-status", role: "status" });
+	/** Connecting (setBusy): the whole form is locked. */
+	private busy = false;
+	/** A ranked search runs: the private room controls are locked. */
+	private held = false;
 	private retry: (() => void) | null = null;
 	private retryBtn = h(
 		"button",
@@ -105,7 +109,7 @@ export class OnlineScreen extends Screen {
 		this.code.addEventListener("input", () => {
 			const v = this.code.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
 			if (v !== this.code.value) this.code.value = v;
-			this.join.disabled = v === "";
+			this.lock(this.busy);
 		});
 		this.code.addEventListener("keydown", (e) => {
 			if (e.key === "Enter" && this.code.value) this.join.click();
@@ -132,7 +136,13 @@ export class OnlineScreen extends Screen {
 
 	setCode(code: string): void {
 		this.code.value = code;
-		this.join.disabled = code === "";
+		this.lock(this.busy);
+	}
+
+	/** Lock Create room and Join by code (while a ranked search runs). */
+	hold(on: boolean): void {
+		this.held = on;
+		this.lock(this.busy);
 	}
 
 	/** Connecting: lock the form and say what is happening. */
@@ -160,10 +170,12 @@ export class OnlineScreen extends Screen {
 	}
 
 	private lock(on: boolean): void {
-		this.create.disabled = on;
-		this.join.disabled = on || this.code.value === "";
+		this.busy = on;
+		const off = on || this.held;
+		this.create.disabled = off;
+		this.join.disabled = off || this.code.value === "";
 		this.nameInput.disabled = on;
-		this.code.disabled = on;
+		this.code.disabled = off;
 	}
 }
 
@@ -320,9 +332,11 @@ export class RoomMenus {
 		let next =
 			s.nextRaceIn < 0
 				? ""
-				: lobby
-					? `Back to the lobby in ${secs}`
-					: `Next race in ${secs}`;
+				: s.lobby?.kind === "ranked"
+					? "Match over · your new rating comes up next"
+					: lobby
+						? `Back to the lobby in ${secs}`
+						: `Next race in ${secs}`;
 		const waiting = s.spectators;
 		if (next && !lobby && waiting.length === 1)
 			next += ` · ${waiting[0]} joins`;
