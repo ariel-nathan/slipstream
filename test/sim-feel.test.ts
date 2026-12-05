@@ -1,0 +1,135 @@
+/** Input forgiveness, checked as behaviour through stepWorld. */
+import { describe, expect, test } from "bun:test";
+import {
+	Button,
+	botInput,
+	COUNTDOWN_TICKS,
+	createWorld,
+	DRIFT_BOOST_TICKS,
+	generateTrack,
+	type Input,
+	type KartState,
+	START_GOOD_BOOST_TICKS,
+	START_PERFECT_BOOST_TICKS,
+	stepWorld,
+	type Track,
+	type World,
+} from "../src/sim/index.ts";
+
+const A = Button.Accel;
+const D = Button.Drift;
+
+function kart(w: World): KartState {
+	return w.karts[0] as KartState;
+}
+
+function tick(w: World, t: Track, steer: number, buttons: number): KartState {
+	stepWorld(w, t, [{ steer, buttons }]);
+	return kart(w);
+}
+
+/** Is the road within `ahead` metres of s nearly straight? */
+function straightAhead(t: Track, s: number, ahead: number): boolean {
+	const n = t.count;
+	const i0 = Math.floor(s / t.spacing);
+	for (let d = 0; d * t.spacing < ahead; d++)
+		if (Math.abs(t.curvature[(i0 + d) % n] as number) > 1 / 150) return false;
+	return true;
+}
+
+/** One kart, bot-driven until it cruises down a straight. */
+function cruising(seed: number): { w: World; t: Track } {
+	const t = generateTrack(seed);
+	const w = createWorld(t, 1);
+	const inputs: Input[] = [];
+	for (let i = 0; i < 60 * 60; i++) {
+		inputs[0] = botInput(w, t, 0, 1);
+		stepWorld(w, t, inputs);
+		const k = kart(w);
+		if (
+			w.phase === "racing" &&
+			k.drift === 0 &&
+			k.air === 0 &&
+			k.boost === 0 &&
+			(k.buttons & D) === 0 &&
+			Math.hypot(k.vx, k.vz) > 20 &&
+			straightAhead(t, k.s, 60)
+		)
+			return { w, t };
+	}
+	throw new Error(`seed ${seed}: no straight found`);
+}
+
+describe("drift forgiveness", () => {
+	test("Drift pressed mid-air (past steering control) starts the drift on landing", () => {
+		const { w, t } = cruising(3);
+		const k0 = kart(w);
+		k0.vy += 9; // launch: ~1.3 s of flight, far longer than the arm window
+		const dir = k0.lateral > 0 ? -1 : 1; // toward the far wall
+		let k = k0;
+		while (k.air < 20) k = tick(w, t, 0, A);
+		// Press and hold Drift + steer while still airborne.
+		while (k.air > 0) {
+			k = tick(w, t, 80 * dir, A | D);
+			expect(k.drift).toBe(0);
+		}
+		for (let i = 0; i < 3 && k.drift === 0; i++)
+			k = tick(w, t, 80 * dir, A | D);
+		expect(k.drift).toBe(dir);
+	});
+
+	test("Drift chatter and a brake tap keep the drift; the real release pays the boost", () => {
+		const { w, t } = cruising(5);
+		let k = kart(w);
+		// Hop + steer toward the far wall, then counter-steer gently while charging.
+		const dir = k.lateral > 0 ? -1 : 1;
+		const counter = -127 * dir;
+		k = tick(w, t, 100 * dir, A | D);
+		expect(k.drift).toBe(dir);
+		while (k.driftLevel < 1) {
+			k = tick(w, t, counter, A | D);
+			expect(k.drift).toBe(dir);
+		}
+		// Two-tick release (key chatter), then re-press: same drift, no boost yet.
+		const charge = k.driftCharge;
+		k = tick(w, t, counter, A);
+		k = tick(w, t, counter, A);
+		k = tick(w, t, counter, A | D);
+		expect(k.drift).toBe(dir);
+		expect(k.driftCharge).toBeGreaterThan(charge);
+		expect(k.boost).toBe(0);
+		// A three-tick brake tap doesn't cancel it.
+		for (let i = 0; i < 3; i++) k = tick(w, t, counter, D | Button.Brake);
+		expect(k.drift).toBe(dir);
+		// Real release: boost within the coyote delay.
+		const level = k.driftLevel as 1 | 2 | 3;
+		for (let i = 0; i < 3; i++) k = tick(w, t, 0, A);
+		expect(k.drift).toBe(0);
+		expect(k.boost).toBe(DRIFT_BOOST_TICKS[level] - 1);
+	});
+});
+
+describe("start boost", () => {
+	test("tiers by how long Accel is held at GO", () => {
+		const t = generateTrack(11);
+		// held ticks at GO -> expected boost / stall
+		const cases: [number, number, boolean][] = [
+			[0, 0, false],
+			[4, START_GOOD_BOOST_TICKS, false],
+			[18, START_PERFECT_BOOST_TICKS, false],
+			[33, START_GOOD_BOOST_TICKS, false],
+			[48, 0, false],
+			[80, 0, true],
+		];
+		for (const [held, boost, stall] of cases) {
+			const w = createWorld(t, 1);
+			while (w.phase === "countdown") {
+				const left = COUNTDOWN_TICKS - (w.tick + 1 - w.phaseTick);
+				tick(w, t, 0, left < held ? A : 0);
+			}
+			const k = kart(w);
+			expect([held, k.boost]).toEqual([held, boost]);
+			expect([held, k.stall > 0]).toEqual([held, stall]);
+		}
+	});
+});

@@ -13,6 +13,8 @@ import {
 	GRIP_DROP,
 	GRIP_LAT,
 	maxYawRate,
+	START_PERFECT_MAX,
+	START_PERFECT_MIN,
 	VMAX,
 } from "./tuning.ts";
 import {
@@ -264,10 +266,13 @@ export function botInput(
 	if (world.phase === "countdown") {
 		// Ticks left after the one this input is used for.
 		const left = COUNTDOWN_TICKS - (world.tick + 1 - world.phaseTick);
+		// Good starters press inside the perfect window; the rest guess, from
+		// a late-ish boost to jumping the gun (stall).
 		const good = hash01(seed, id, 0x51) < 0.3 + 0.6 * sk;
+		const span = START_PERFECT_MAX - START_PERFECT_MIN + 1;
 		const pressAt = good
-			? 4 + Math.floor(hash01(seed, id, 0x52) * 16)
-			: 30 + Math.floor(hash01(seed, id, 0x53) * 80);
+			? START_PERFECT_MIN - 1 + Math.floor(hash01(seed, id, 0x52) * span)
+			: 20 + Math.floor(hash01(seed, id, 0x53) * 60);
 		return { steer: 0, buttons: left <= pressAt ? Button.Accel : 0 };
 	}
 
