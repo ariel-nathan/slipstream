@@ -38,6 +38,9 @@ const result = await Bun.build({
 	define: {
 		__SLIPSTREAM_WORKER__: JSON.stringify(workerFile),
 		__SLIPSTREAM_AUDIO__: JSON.stringify(audioFiles),
+		// Online room server URL baked into the page (default: port 8787 on
+		// the page's own host; ?server= overrides either at runtime).
+		__SLIPSTREAM_SERVER__: JSON.stringify(process.env.SLIPSTREAM_SERVER ?? ""),
 	},
 });
 if (!result.success) {

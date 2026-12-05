@@ -2,7 +2,7 @@
  * App shell: boot, title over a live attract race, race → results loop,
  * pause and settings. Talks to the sim only through Session and Renderer.
  */
-import type { Session } from "../net/session.ts";
+import type { NetSession, Session } from "../net/session.ts";
 import {
 	Button,
 	botInput,
@@ -26,12 +26,28 @@ import {
 } from "./input/glyphs.ts";
 import { Controls, type MenuAction } from "./input/index.ts";
 import { Rumble } from "./input/rumble.ts";
+import {
+	canRestart,
+	createRoom,
+	type Joined,
+	joinRoom,
+	linkedRoom,
+	RoomError,
+	roomErrorText,
+} from "./online.ts";
 import type { ImpactKind, Renderer } from "./render/index.ts";
 import { ControlsPanel } from "./ui/controls.ts";
 import { formatTime, ordinal } from "./ui/dom.ts";
 import { Hud, type StartResult } from "./ui/hud.ts";
-import { driverNames } from "./ui/names.ts";
+import { driverName, driverNames } from "./ui/names.ts";
 import { navigate } from "./ui/nav.ts";
+import {
+	humanNames,
+	LostScreen,
+	OnlineScreen,
+	RoomMenus,
+	RoomToasts,
+} from "./ui/online.ts";
 import { RaceTracker } from "./ui/race.ts";
 import {
 	errorScreen,
@@ -46,11 +62,6 @@ import {
 import { loadSettings, type Settings, saveSettings } from "./ui/settings.ts";
 import { TIP_IDS, type TipId, Tips } from "./ui/tips.ts";
 
-/** Optional fields a richer Session may expose (feature-detected). */
-interface SessionExtras {
-	spectating?: boolean;
-	ping?: number;
-}
 /** Optional renderer capability flag for the cinematic title camera. */
 interface RendererExtras {
 	capabilities?: { orbit?: boolean; gpu?: string };
@@ -121,7 +132,19 @@ controlsPanel.onChange = (key) => {
 	controls.setBindings(settings.bindings);
 	setGlyphBindings(settings.bindings);
 };
-ui.append(title.el, results.el, pause.el, settingsScreen.el);
+const onlineScreen = new OnlineScreen();
+const lostScreen = new LostScreen();
+const roomMenus = new RoomMenus(pause, results);
+const toasts = new RoomToasts();
+ui.append(
+	title.el,
+	results.el,
+	pause.el,
+	settingsScreen.el,
+	onlineScreen.el,
+	lostScreen.el,
+	toasts.el,
+);
 /** Every glyph on screen follows the device, pad family, bindings and layout. */
 function refreshGlyphs() {
 	const d = controls.device;
@@ -145,11 +168,21 @@ const randomSeed = () => 1 + Math.floor(Math.random() * 99999);
 function writeSeed(seed: number) {
 	const u = new URL(location.href);
 	u.searchParams.set("t", String(seed));
+	u.searchParams.delete("room");
+	history.replaceState(null, "", u);
+}
+/** In a room the URL is the invite: ?room=CODE (the room owns the track). */
+function writeRoom(code: string) {
+	const u = new URL(location.href);
+	u.searchParams.set("room", code);
+	u.searchParams.delete("t");
 	history.replaceState(null, "", u);
 }
 
 let seed = parseSeed() ?? randomSeed();
-writeSeed(seed);
+/** Invite link opened (?room=CODE): join it once the game is up. */
+const inviteCode = linkedRoom();
+if (!inviteCode) writeSeed(seed);
 
 // ---- Boot the sim session and renderer ------------------------------------
 
@@ -183,12 +216,11 @@ try {
 
 const orbit = (renderer as RendererExtras).capabilities?.orbit === true;
 const gpuLabel = (renderer as RendererExtras).capabilities?.gpu ?? "";
-const extras = session as unknown as SessionExtras;
 
 // ---- App state --------------------------------------------------------------
 
 type Mode = "title" | "race" | "results";
-type Overlay = "pause" | "settings" | null;
+type Overlay = "pause" | "settings" | "online" | "lost" | null;
 let mode: Mode = "title";
 let overlay: Overlay = null;
 let settingsFrom: "title" | "pause" = "title";
@@ -211,6 +243,14 @@ let resultsTick = -1;
 /** Race for which the attract loop already asked for a restart. */
 let attractRestartRace = -1;
 let attractRestartAt = 0;
+/** Online: the room we are in (its code) and its session; null when solo. */
+let room: string | null = null;
+let net: NetSession | null = null;
+/** Online: the race the shell is showing; the room moves on by itself. */
+let shownRace = -1;
+let joining = false;
+let roomUiAt = 0;
+let namesRoster: unknown = null;
 
 /** Current race id (-1 if the session does not report one). */
 const raceOf = () => session.raceId ?? -1;
@@ -260,11 +300,14 @@ function refreshNames() {
 	const n = lastWorld?.karts.length ?? KARTS;
 	names = driverNames(seed, n, session.localKart, settings.name);
 	// Humans (online) keep the name they chose; bots keep generated names.
+	// In a room every name comes from the server, so all players agree.
 	const roster = session.roster;
+	namesRoster = roster;
 	if (roster)
 		for (let i = 0; i < n; i++) {
 			const r = roster[i];
-			if (i !== session.localKart && r && !r.bot && r.name) names[i] = r.name;
+			if (r?.name && (room || (i !== session.localKart && !r.bot)))
+				names[i] = r.name;
 		}
 }
 
@@ -273,6 +316,7 @@ function syncTrack() {
 	track = session.track;
 	renderer.setTrack(track);
 	hud.minimap.setTrack(track);
+	seed = track.seed; // a room may change track by itself
 	title.setTrack(track.theme.name, seed);
 }
 
@@ -286,21 +330,36 @@ function setSeed(next: number) {
 function activeScreen(): Screen | null {
 	if (overlay === "settings") return settingsScreen;
 	if (overlay === "pause") return pause;
+	if (overlay === "online") return onlineScreen;
+	if (overlay === "lost") return lostScreen;
 	if (mode === "title") return title;
 	if (mode === "results") return results;
 	return null;
 }
 
 function startRace(newSeed?: number) {
+	if (room) {
+		// Online the room decides; the new race arrives by itself (watchRoom).
+		if (!net || !canRestart(net)) return;
+		session.restart(newSeed ?? seed);
+		resume();
+		return;
+	}
 	if (newSeed !== undefined) setSeed(newSeed);
 	session.restart(seed);
+	markRestart();
+	enterRace();
+}
+
+/** Show a fresh race: HUD on, menus off, per-race state reset. */
+function enterRace() {
+	shownRace = raceOf();
 	syncTrack();
 	tracker.reset();
 	tips.reset();
 	ghost.reset();
 	feelTick = -1;
 	startJudged = false;
-	markRestart();
 	controls.reset();
 	hud.clearTransient();
 	results.resetRows();
@@ -321,6 +380,10 @@ function startRace(newSeed?: number) {
 }
 
 function goTitle(newSeed?: number) {
+	if (room) {
+		void leaveRoom();
+		return;
+	}
 	if (newSeed !== undefined) setSeed(newSeed);
 	session.restart(seed);
 	syncTrack();
@@ -352,6 +415,7 @@ function openPause() {
 	audio.setEngineMix(0);
 	rumble.stop();
 	pause.show();
+	if (net) roomMenus.update(net, settings.name);
 }
 
 function resume() {
@@ -386,6 +450,154 @@ function closeSettings() {
 		title.settings.focus();
 	}
 }
+
+// ---- Online rooms ---------------------------------------------------------
+
+function openOnline() {
+	if (mode !== "title" || overlay) return;
+	overlay = "online";
+	title.hide();
+	onlineScreen.setName(settings.name);
+	onlineScreen.show();
+}
+
+function closeOnline() {
+	if (overlay !== "online" || joining) return;
+	overlay = null;
+	onlineScreen.hide();
+	onlineScreen.clear();
+	title.show(false);
+	title.online.focus();
+}
+
+/** The name to race under online; a blank or default name gets a real one. */
+function onlineName(): string {
+	let name = onlineScreen.driverName;
+	if (!name || name === "You") name = driverName(randomSeed(), 0).slice(0, 16);
+	if (name !== settings.name) {
+		settings.name = name;
+		saveSettings(settings);
+	}
+	onlineScreen.setName(name);
+	return name;
+}
+
+async function goOnline(
+	busy: string,
+	join: (name: string) => Promise<Joined>,
+): Promise<void> {
+	if (joining) return;
+	joining = true;
+	onlineScreen.setBusy(busy);
+	try {
+		const joined = await join(onlineName());
+		if (overlay !== "online") {
+			joined.session.close(); // backed out meanwhile
+			return;
+		}
+		enterRoom(joined);
+	} catch (e) {
+		console.warn(`slipstream: ${roomErrorText(e)}`);
+		// A wrong code needs editing, not retrying.
+		const typo = e instanceof RoomError && e.kind === "missing";
+		onlineScreen.setError(
+			roomErrorText(e),
+			typo ? null : () => void goOnline(busy, join),
+		);
+		if (typo) onlineScreen.code.select();
+	} finally {
+		joining = false;
+	}
+}
+
+const opts = (name: string) => ({ seed, karts: KARTS, name });
+onlineScreen.onCreate = () =>
+	void goOnline("Creating a room…", (name) => createRoom(opts(name)));
+onlineScreen.onJoin = (code) =>
+	void goOnline(`Joining ${code}…`, (name) => joinRoom(code, opts(name), true));
+/** Invite links re-open a room that has emptied out, so they always work. */
+function joinLink(code: string) {
+	openOnline();
+	onlineScreen.setCode(code);
+	void goOnline(`Joining ${code}…`, (name) =>
+		joinRoom(code, opts(name), false),
+	);
+}
+
+/** Replace the running session (solo ↔ online); the old one is closed. */
+function swapSession(next: Session) {
+	const old = session;
+	session = next;
+	old.close();
+	lastWorld = null;
+	names = [];
+	staleUntil = 0;
+	attractRestartRace = -1;
+	tracker.reset();
+	syncTrack();
+}
+
+function enterRoom({ code, session: s }: Joined) {
+	swapSession(s);
+	room = code;
+	net = s;
+	writeRoom(code);
+	roomMenus.set(code);
+	toasts.reset();
+	onlineScreen.hide();
+	onlineScreen.clear();
+	enterRace();
+}
+
+/** Back to solo: a fresh local session, then the title's attract race. */
+async function leaveRoom() {
+	if (!room) return;
+	room = null;
+	net = null;
+	roomMenus.set(null);
+	toasts.reset();
+	const { createLocalSession } = await import("../net/session.ts");
+	swapSession(
+		await createLocalSession({ seed, karts: KARTS, name: settings.name }),
+	);
+	writeSeed(seed);
+	lostScreen.hide();
+	goTitle();
+}
+
+function showLost() {
+	if (!room || overlay === "lost") return;
+	overlay = "lost";
+	pause.hide();
+	settingsScreen.hide();
+	results.hide();
+	root.classList.add("paused");
+	controls.setDriving(false);
+	audio.setEngineMix(0);
+	lostScreen.setRoom(room);
+	lostScreen.show();
+}
+
+/** Per frame while in a room: dropped connection, the room's next race, UI. */
+function watchRoom(now: number) {
+	if (!room || !net) return;
+	if (!net.connected) return showLost();
+	if (mode !== "title" && !overlay && raceOf() !== shownRace) enterRace();
+	if (net.roster !== namesRoster) refreshNames();
+	if (now < roomUiAt) return;
+	roomUiAt = now + 250;
+	roomMenus.update(net, settings.name);
+	toasts.observe(humanNames(net));
+}
+
+title.online.addEventListener("click", openOnline);
+onlineScreen.back.addEventListener("click", closeOnline);
+lostScreen.leave.addEventListener("click", () => void leaveRoom());
+lostScreen.reconnect.addEventListener("click", () => {
+	const code = room;
+	if (!code) return;
+	void leaveRoom().then(() => joinLink(code));
+});
 
 function showResults() {
 	mode = "results";
@@ -491,6 +703,7 @@ controls.onAction = (a: MenuAction, device) => {
 	if (a === "pause") {
 		if (overlay === "settings") closeSettings();
 		else if (overlay === "pause") resume();
+		else if (overlay === "online") closeOnline();
 		else if (mode === "race") openPause();
 		return;
 	}
@@ -499,6 +712,7 @@ controls.onAction = (a: MenuAction, device) => {
 	if (a === "back") {
 		if (overlay === "settings") closeSettings();
 		else if (overlay === "pause") resume();
+		else if (overlay === "online") closeOnline();
 		audio.back();
 		return;
 	}
@@ -540,6 +754,7 @@ const readyAt = performance.now();
 if (document.activeElement === document.body || !document.activeElement)
 	title.focusPrimary();
 root.classList.add("ready");
+if (inviteCode) joinLink(inviteCode);
 
 function wrongWayScore(k: KartState, t: Track): number {
 	const L = t.length;
@@ -657,7 +872,10 @@ const AUTOPILOT = new URLSearchParams(location.search).has("autopilot");
 if (new URLSearchParams(location.search).has("debug"))
 	Object.assign(window, {
 		slipstream: {
-			session,
+			/** The live session (solo, or the online room's). */
+			get session() {
+				return session;
+			},
 			audio,
 			world: () => lastWorld,
 			tracker,
@@ -682,7 +900,7 @@ function frame(now: number) {
 	controls.countdown = mode === "race" && lastWorld?.phase === "countdown";
 	const input = controls.poll(dt);
 	const local = session.localKart;
-	const spectating = extras.spectating === true;
+	const spectating = session.spectating === true;
 
 	// Who drives the local kart: the player, or the bot brain (attract, after
 	// the finish line, spectating).
@@ -711,6 +929,7 @@ function frame(now: number) {
 	}
 	views.length = n;
 	if (names.length !== n) refreshNames();
+	watchRoom(now);
 
 	if (
 		staleUntil > 0 &&
@@ -721,7 +940,8 @@ function frame(now: number) {
 	)
 		staleUntil = 0;
 	const fresh = staleUntil === 0;
-	if (fresh) tracker.observe(curr, local, mode === "race");
+	// Spectators get no lap/finish callouts for the kart they watch.
+	if (fresh) tracker.observe(curr, local, mode === "race" && !spectating);
 	let startResult: StartResult | null = null;
 	if (fresh && mode === "race" && !spectating && !localDone && !paused) {
 		startResult = judgeStart(curr, local);
@@ -731,12 +951,14 @@ function frame(now: number) {
 
 	// Camera
 	let focus = local;
-	if (mode === "title" || spectating) {
+	// Spectators ride along with the kart the HUD shows (session.localKart
+	// follows the first human racer).
+	if (mode === "title") {
 		if (now - attractFocusAt > ATTRACT_FOCUS_MS || attractFocus >= n) {
 			attractFocus = leaderIndex(curr);
 			attractFocusAt = now;
 		}
-		focus = mode === "title" && orbit ? -1 : attractFocus;
+		focus = orbit ? -1 : attractFocus;
 	}
 	const ghostView =
 		fresh && mode === "race" && !spectating
@@ -804,14 +1026,16 @@ function frame(now: number) {
 				autoAccel: settings.autoAccel,
 				dt,
 			});
-		let status = spectating ? "Spectating · you join the next race" : "";
+		const status: string[] = [];
+		if (room) status.push(`Room ${room}`);
+		if (spectating) status.push("Spectating · you join the next race");
 		// Ping only means something when another human is racing.
 		const others = session.roster?.some(
-			(r, i) => !r.bot && i !== session.localKart,
+			(r, i) => !r.bot && (spectating || i !== session.localKart),
 		);
-		if (others && typeof extras.ping === "number")
-			status += `${status ? " · " : ""}${Math.round(extras.ping)} ms`;
-		hud.status(status);
+		if (others && typeof session.ping === "number")
+			status.push(`${Math.round(session.ping)} ms`);
+		hud.status(status.join(" · "));
 
 		// Never swap to results underneath the pause/settings overlay.
 		const resultsDue =

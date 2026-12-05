@@ -6,6 +6,7 @@
  *   ws(s)://host:PORT/ws?room=CODE[&seed=N&karts=K]   seed/karts apply to new rooms
  *   https://host:PORT/wt  (HTTP/3 over UDP, same port number; room in-band)
  *   GET /transport        -> { webtransport: { port, path, certHash } | null }
+ *   GET /room/CODE        -> { exists, players, capacity }  (before joining)
  *
  * Every room is advanced by one shared 60 Hz-or-better timer; empty rooms are
  * dropped after a grace period.
@@ -17,7 +18,7 @@ import type { TransportHello } from "../net/framing.ts";
 import type { Connection } from "../net/transport.ts";
 import { MAX_KARTS } from "../sim/index.ts";
 import { ensureDevCert } from "./certs.ts";
-import { Room } from "./room.ts";
+import { MAX_PLAYERS, Room } from "./room.ts";
 import {
 	startWebTransport,
 	WEBTRANSPORT_PATH,
@@ -34,6 +35,14 @@ export interface ServerOptions {
 	 * .certs/ (default true). Falls back to WebSocket-only if unavailable.
 	 */
 	webtransport?: boolean;
+}
+
+/** Response of GET /room/CODE (always 200, so probing a fresh code is quiet). */
+export interface RoomStatus {
+	exists: boolean;
+	/** Connected players, racing or spectating. */
+	players: number;
+	capacity: number;
 }
 
 /** Response of GET /transport. */
@@ -55,6 +64,8 @@ interface RoomEntry {
 }
 
 const EMPTY_ROOM_TTL_MS = 60_000;
+/** Pages are served from another origin (the dev server, any static host). */
+const CORS = { "access-control-allow-origin": "*" };
 const TIMER_MS = 4;
 
 export function startServer(opts: ServerOptions = {}) {
@@ -110,9 +121,21 @@ export function startServer(opts: ServerOptions = {}) {
 			if (url.pathname === "/health")
 				return Response.json({ rooms: rooms.size });
 			if (url.pathname === "/transport")
-				return Response.json(transportInfo, {
-					headers: { "access-control-allow-origin": "*" },
+				return Response.json(transportInfo, { headers: CORS });
+			if (url.pathname.startsWith("/room/")) {
+				const code = roomCode(url.pathname.slice(6));
+				if (!code)
+					return new Response("bad room code", { status: 400, headers: CORS });
+				const room = rooms.get(code)?.room;
+				const status: RoomStatus = {
+					exists: room !== undefined,
+					players: room?.playerCount ?? 0,
+					capacity: MAX_PLAYERS,
+				};
+				return Response.json(status, {
+					headers: { ...CORS, "cache-control": "no-store" },
 				});
+			}
 			return serveStatic(staticDir, url.pathname);
 		},
 		websocket: {
