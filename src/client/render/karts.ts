@@ -20,6 +20,7 @@ import {
 	bodyLook,
 	buildBody,
 	buildWheel,
+	FACE,
 	FRONT_W,
 	LEAN_MAX,
 	numberMask,
@@ -35,8 +36,21 @@ import type { Particles } from "./particles.ts";
 import { damp } from "./rng.ts";
 
 export const MAX_KARTS = 12;
-/** Floats per instance: look gate, primary + number mask, accent, helmet, visor. */
-const STRIDE = 20;
+/**
+ * Floats per instance: look gate, primary + number mask, accent + seat
+ * bounce, helmet, visor + screen-face expression, the pose (kanim, kanim2;
+ * see materials.ts), then the pattern colour + pattern / finishes (kpat).
+ */
+const STRIDE = 32;
+/** Pose offsets in the instance buffer. */
+const BOUNCE = 11;
+const ANIM = 20;
+const EXPR = 19;
+/** Driver pose limits (radians): torso lean into turns, head turn. */
+const DRIVER_LEAN = 0.1;
+const HEAD_TURN = 0.45;
+/** Head turn when looking back over the shoulder after an item hit. */
+const LOOK_BACK = 1.9;
 
 /** Looks shown when the shell passes none: the classic kart in its id colour. */
 const FALLBACK: Looks[] = Array.from({ length: MAX_KARTS }, (_, i) => ({
@@ -73,6 +87,29 @@ interface KartFx {
 	launch: boolean;
 	/** Item knock seen last frame (0..1). */
 	knock: number;
+	// ---- Driver pose (render only)
+	head: number;
+	dlean: number;
+	armR: number;
+	armL: number;
+	look: number;
+	/** Seconds to the next blink, and into the current one (-1 = none). */
+	blinkIn: number;
+	blinkT: number;
+	/** Whip sway spring: angles (x, z) and their rates. */
+	swX: number;
+	swZ: number;
+	swVX: number;
+	swVZ: number;
+	/** Seconds of looking back after an item hit, and to which side. */
+	hitT: number;
+	hitSide: number;
+	/** Seconds since the kart finished (-1 = racing). */
+	cheerT: number;
+	/** Air-trick spin seen last frame (radians, 0 = none). */
+	prevSpin: number;
+	prevSpeed: number;
+	prevSteer: number;
 }
 
 /** One-off kart effects requested by the shell. */
@@ -94,9 +131,17 @@ export interface KartRig {
 		anim?: number,
 		/** Looks per kart (index as `karts`); missing = classic kart in its id colour. */
 		looks?: readonly Looks[],
+		/** Karts whose drivers celebrate (finished the race). */
+		cheer?: readonly boolean[],
 	): void;
 	/** Queue a one-off effect on kart `i` (spawned on the next update). */
 	effect(i: number, kind: KartEffect): void;
+	/**
+	 * Kart `i`'s body as drawn this frame (drift, knock and trick spins,
+	 * lean, pitch and bob included) into `out`, and its body's anchors: for
+	 * things that sit on the kart, like the night lamps.
+	 */
+	frame(i: number, out: THREE.Matrix4): BodyFx;
 	dispose(): void;
 }
 
@@ -132,9 +177,12 @@ function lookBuffer(geo: THREE.BufferGeometry, count: number) {
 		);
 	at("klook", 4, 0);
 	at("kpaint", 4, 4);
-	at("kaccent", 3, 8);
+	at("kaccent", 4, 8);
 	at("khelm", 3, 12);
-	at("kvisor", 3, 16);
+	at("kvisor", 4, 16);
+	at("kanim", 4, 20);
+	at("kanim2", 4, 24);
+	at("kpat", 4, 28);
 	return buf;
 }
 
@@ -162,6 +210,7 @@ export function createKarts(kartMat: THREE.Material): KartRig {
 		o: number,
 		look: readonly number[],
 		l: Looks,
+		wheel: boolean,
 	) => {
 		out.set(look, o);
 		rgb(PAINTS[l.paint] ?? 0xffffff, out, o + 4);
@@ -169,15 +218,18 @@ export function createKarts(kartMat: THREE.Material): KartRig {
 		rgb(PAINTS[l.accent] ?? 0xffffff, out, o + 8);
 		rgb(PAINTS[l.helmetPaint] ?? 0xffffff, out, o + 12);
 		rgb(VISORS[l.visor] ?? 0x1f2a4d, out, o + 16);
+		rgb(PAINTS[l.paint2] ?? 0xffffff, out, o + 28);
+		// Patterns are laid out in kart space: bodies only.
+		out[o + 31] = (wheel ? 0 : l.pattern) + 4 * l.finish + 16 * l.accentFinish;
 	};
 	const applyLooks = (i: number, l: Looks) => {
 		const prev = applied[i];
 		if (prev && sameLooks(prev, l)) return;
 		applied[i] = { ...l };
-		write(bodyBuf.array as Float32Array, i * STRIDE, bodyLook(l), l);
+		write(bodyBuf.array as Float32Array, i * STRIDE, bodyLook(l), l, false);
 		const wl = wheelLook(l);
 		for (let w = 0; w < 4; w++)
-			write(wheelBuf.array as Float32Array, (i * 4 + w) * STRIDE, wl, l);
+			write(wheelBuf.array as Float32Array, (i * 4 + w) * STRIDE, wl, l, true);
 		bodyBuf.needsUpdate = true;
 		wheelBuf.needsUpdate = true;
 		const t = TRAILS[l.trail] ?? -1;
@@ -227,6 +279,23 @@ export function createKarts(kartMat: THREE.Material): KartRig {
 		stallAcc: 0,
 		launch: false,
 		knock: 0,
+		head: 0,
+		dlean: 0,
+		armR: 0,
+		armL: 0,
+		look: 0,
+		blinkIn: 1 + Math.random() * 3,
+		blinkT: -1,
+		swX: 0,
+		swZ: 0,
+		swVX: 0,
+		swVZ: 0,
+		hitT: 0,
+		hitSide: 1,
+		cheerT: -1,
+		prevSpin: 0,
+		prevSpeed: 0,
+		prevSteer: 0,
 	}));
 	const vel = Array.from({ length: MAX_KARTS }, () => new THREE.Vector3());
 
@@ -239,7 +308,118 @@ export function createKarts(kartMat: THREE.Material): KartRig {
 		return local(m, e[0], e[1], e[2]);
 	};
 
-	const update: KartRig["update"] = (karts, rdt, time, fx, anim = 1, looks) => {
+	const bodyArr = bodyBuf.array as Float32Array;
+	/** Driver pose, eyes and whip sway for kart `i` into its instance data. */
+	const pose = (
+		i: number,
+		k: KartView,
+		s: KartFx,
+		dt: number,
+		time: number,
+		steerVis: number,
+		cheer: boolean,
+	) => {
+		const sp = Math.min(1, k.speed / 12);
+		// Celebrating after the finish: arms up, waving, bouncing.
+		if (cheer) s.cheerT = s.cheerT < 0 ? 0 : s.cheerT + dt;
+		else s.cheerT = -1;
+		const c = s.cheerT >= 0 ? Math.min(1, s.cheerT * 3) : 0;
+		// Item hit: look back over the shoulder for a moment.
+		if (k.knock > s.knock + 0.5) {
+			s.hitT = 1.3;
+			s.hitSide = Math.random() < 0.5 ? -1 : 1;
+		}
+		s.hitT = Math.max(0, s.hitT - dt);
+		// Air trick: the head lags the spin (spotting, like a dancer) and the
+		// landing kicks the whip and wobbles the driver.
+		const spin = k.spin;
+		const spinRate =
+			spin && dt > 0
+				? Math.max(-30, Math.min(30, (spin - s.prevSpin) / dt))
+				: 0;
+		const landed = spin === 0 && s.prevSpin !== 0;
+		s.prevSpin = spin;
+		const drift = k.drift * 0.35;
+		let headT = (steerVis * HEAD_TURN + drift * 0.6) * (0.4 + 0.6 * sp);
+		if (spin) headT = Math.max(-1, Math.min(1, -spinRate * 0.08));
+		if (s.hitT > 0) headT = s.hitSide * LOOK_BACK;
+		else if (c > 0) headT = Math.sin(time * 2.6 + i) * 0.5;
+		s.head += (headT - s.head) * damp(s.hitT > 0 ? 9 : 6, dt);
+		const leanT = (steerVis + drift) * DRIVER_LEAN * (0.3 + 0.7 * sp);
+		s.dlean += (leanT * (1 - c) - s.dlean) * damp(7, dt);
+		s.armR += (c - s.armR) * damp(8, dt);
+		const pump = c * (0.55 + 0.45 * Math.sin(time * 7 + i));
+		s.armL += (pump - s.armL) * damp(10, dt);
+		const lookT =
+			s.hitT > 0
+				? s.hitSide
+				: Math.max(-1, Math.min(1, steerVis * 1.3 + drift));
+		s.look += (lookT - s.look) * damp(10, dt);
+		// Blinks every few seconds (a quick close and open).
+		s.blinkIn -= dt;
+		if (s.blinkIn <= 0 && s.blinkT < 0) {
+			s.blinkT = 0;
+			s.blinkIn = 1.6 + Math.random() * 3.4;
+		}
+		let blink = 0;
+		if (s.blinkT >= 0) {
+			s.blinkT += dt;
+			blink = Math.max(0, 1 - Math.abs(s.blinkT / 0.07 - 1));
+			if (s.blinkT > 0.14) s.blinkT = -1;
+		}
+		if (s.hitT > 0.9) blink = 1; // squeezed shut at the hit
+		// Whip sway: a springy pendulum kicked by acceleration and steering.
+		if (dt > 0) {
+			const acc = (k.speed - s.prevSpeed) / dt;
+			const turn = (steerVis - s.prevSteer) / dt;
+			s.swVX += (-acc * 0.012 - s.swX * 90 - s.swVX * 5) * dt;
+			s.swVZ +=
+				(turn * 0.25 -
+					spinRate * 0.4 -
+					steerVis * sp * 6 -
+					s.swZ * 90 -
+					s.swVZ * 5) *
+				dt;
+			if (k.bump > 0.5) s.swVX += Math.min(3, k.bump * 0.3);
+			if (landed) {
+				s.swVX += 2.5;
+				s.dlean += (i % 2 ? 1 : -1) * 0.12;
+			}
+			s.swX = Math.max(-0.6, Math.min(0.6, s.swX + s.swVX * dt));
+			s.swZ = Math.max(-0.6, Math.min(0.6, s.swZ + s.swVZ * dt));
+		}
+		s.prevSpeed = k.speed;
+		s.prevSteer = steerVis;
+		const bob = Math.sin(time * 17 + i * 1.7) * BOB * sp;
+		const hop = c * Math.abs(Math.sin(time * 6 + i)) * 0.07;
+		// Screen face: hurt after a hit, happy at the finish, focused when
+		// boosting or deep in a drift.
+		let expr: number = FACE.neutral;
+		if (s.hitT > 0) expr = FACE.hurt;
+		else if (c > 0 || spin) expr = FACE.happy;
+		else if (k.boosting || k.driftLevel >= 2) expr = FACE.focus;
+		const o = i * STRIDE;
+		bodyArr[o + EXPR] = expr;
+		bodyArr[o + BOUNCE] = hop + bob * 0.8;
+		bodyArr[o + ANIM] = s.head;
+		bodyArr[o + ANIM + 1] = s.dlean;
+		bodyArr[o + ANIM + 2] = s.armR;
+		bodyArr[o + ANIM + 3] = s.armL;
+		bodyArr[o + ANIM + 4] = s.look;
+		bodyArr[o + ANIM + 5] = blink;
+		bodyArr[o + ANIM + 6] = s.swX + Math.sin(time * 9 + i) * 0.03 * sp;
+		bodyArr[o + ANIM + 7] = s.swZ;
+	};
+
+	const update: KartRig["update"] = (
+		karts,
+		rdt,
+		time,
+		fx,
+		anim = 1,
+		looks,
+		cheer,
+	) => {
 		const n = Math.min(karts.length, MAX_KARTS);
 		const sdt = Math.max(rdt, 1e-4);
 		const dt = rdt * anim;
@@ -289,12 +469,16 @@ export function createKarts(kartMat: THREE.Material): KartRig {
 				const u = 1 - k.knock;
 				_base.multiply(_r.makeRotationY(Math.PI * 2 * (1 - (1 - u) ** 3)));
 			}
+			// Air trick: a flat spin off a jump (render-only yaw offset).
+			const spin = k.spin;
+			if (spin) _base.multiply(_r.makeRotationY(spin));
 
 			_body.copy(_base);
 			_body.multiply(_m.makeTranslation(0, bob, 0));
 			_body.multiply(_r.makeRotationZ(s.lean));
 			_body.multiply(_r.makeRotationX(s.pitch));
 			bodies.setMatrixAt(i, _body);
+			pose(i, k, s, dt, time, steerVis, cheer?.[i] === true);
 
 			for (let w = 0; w < 4; w++) {
 				const [wx, wy, wz, rad, front] = WHEELS[w] as [
@@ -589,6 +773,7 @@ export function createKarts(kartMat: THREE.Material): KartRig {
 		}
 		bodies.instanceMatrix.needsUpdate = true;
 		wheels.instanceMatrix.needsUpdate = true;
+		if (n > 0) bodyBuf.needsUpdate = true;
 	};
 
 	return {
@@ -600,6 +785,11 @@ export function createKarts(kartMat: THREE.Material): KartRig {
 			if (!s) return;
 			if (kind === "stall") s.stallT = 0.55;
 			else s.launch = true;
+		},
+		frame(i, out) {
+			const k = Math.min(i, MAX_KARTS - 1);
+			bodies.getMatrixAt(k, out);
+			return bodyFx[k] as BodyFx;
 		},
 		dispose() {
 			bodyGeo.dispose();

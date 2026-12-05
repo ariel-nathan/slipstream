@@ -5,12 +5,23 @@
 // helmet, decal, driver, number or wheels, stay one draw call each for bodies
 // and wheels.
 //
+// Each vertex also carries a pose part ("kpart": pivot + code). The kart
+// material moves the driver's torso, head, arms, eyes and the karts' whips
+// from per-instance animation values (karts.ts), still in the same draw.
+//
 // Paint channels (U offset, read by the kart material): 0 palette colour,
-// 1 primary paint, 2 accent, 3 helmet, 4 visor. Palette "paint" is white, so
+// 1 primary paint, 2 accent, 3 helmet, 4 visor, 5 screen glow (the visor
+// tint at full brightness, emissive: the screen helmet's face). Palette "paint" is white, so
 // a channel on it shows the paint itself; darker texels shade it.
+//
+// Style: chunky rounded forms with smooth normals (they take the toon ramp as
+// clean cel bands), flat facets only where a hard edge reads better (the
+// wedge), big heads with expressive eyes on the visor, colour blocking in
+// paint / accent / white / dark metal.
 import * as THREE from "three/webgpu";
 import type { Looks } from "../../net/looks.ts";
 import { GeoBuilder, mat } from "./geom.ts";
+import { blob, limb, loft, rbox, roundRect, wheelLathe } from "./kartprims.ts";
 import type { ColorName } from "./palette.ts";
 
 export const REAR_R = 0.27;
@@ -36,11 +47,50 @@ export const PITCH_BOOST = -0.06;
 export const PITCH_AIR = 0.05;
 export const BOB = 0.012;
 
-type Ch = 0 | 1 | 2 | 3 | 4;
+/**
+ * Driver pose pivots (kart space): the torso leans about the hip, the head
+ * turns about the neck. The material reads these (materials.ts).
+ */
+export const HIP: [number, number, number] = [0, 0.36, -0.3];
+export const NECK: [number, number, number] = [0, 0.88, -0.3];
+/**
+ * Pose part codes: op + 16 * group. Group 1 leans with the torso, group 2
+ * also turns with the head. Ops act about the part's own pivot first.
+ */
+export const OP = {
+	none: 0,
+	/** Arms: raised by the left / right arm channel (celebrating). */
+	armL: 1,
+	armR: 2,
+	/** Eye whites: close when blinking. */
+	lid: 3,
+	/** Visor pupils: blink and look left / right. */
+	pupil: 4,
+	/** Whips, antennas, flags: swing with the kart's sway spring. */
+	whip: 5,
+	/** Scarf tails: flutter in the wind. */
+	flutter: 6,
+	/** Big body eyes' pupils (bubble kart): blink and look further. */
+	bigPupil: 7,
+	/**
+	 * Screen-face expressions: each shows only while the instance's
+	 * expression matches (FACE); the neutral eyes also blink.
+	 */
+	face: 8,
+	faceHappy: 9,
+	faceHurt: 10,
+	faceFocus: 11,
+} as const;
+/** Screen-face expressions (kvisor.w): op = OP.face + expression. */
+export const FACE = { neutral: 0, happy: 1, hurt: 2, focus: 3 } as const;
+export const GROUP = { body: 0, torso: 1, head: 2 } as const;
+
+type Ch = 0 | 1 | 2 | 3 | 4 | 5;
 const P: Ch = 1;
 const A: Ch = 2;
 const H: Ch = 3;
 const V: Ch = 4;
+const GLOW: Ch = 5;
 
 /** Per-body effect anchors (kart space): exhaust exits and trail points. */
 export interface BodyFx {
@@ -48,49 +98,72 @@ export interface BodyFx {
 	/** Flames leave the exhausts along this direction (kart space). */
 	flameDir: [number, number, number];
 	trail: [number, number, number][];
+	/**
+	 * Night lamps (kart space, mirrored in x): head and tail lamp centres,
+	 * and the lamp size (1 = the default lamp box).
+	 */
+	head: [number, number, number];
+	tail: [number, number, number];
+	lamp: number;
 }
 
 export const BODY_FX: BodyFx[] = [
 	{
 		exhaust: [
-			[0.12, 0.46, -1.17],
-			[-0.2, 0.46, -1.17],
+			[0.15, 0.5, -1.17],
+			[-0.15, 0.5, -1.17],
 		],
-		flameDir: [0, 0, -1],
+		flameDir: [0, 0.25, -0.97],
 		trail: [
-			[0.55, 0.86, -1.05],
-			[-0.55, 0.86, -1.05],
+			[0.56, 1.02, -1.22],
+			[-0.56, 1.02, -1.22],
 		],
+		// Side pod fronts; the rear bumper's ends.
+		head: [0.5, 0.32, 0.335],
+		tail: [0.5, 0.22, -1.12],
+		lamp: 0.65,
 	},
 	{
-		exhaust: [[0, 0.42, -1.12]],
-		flameDir: [0, 0, -1],
+		exhaust: [[0, 0.43, -1.17]],
+		flameDir: [0, 0.1, -1],
 		trail: [
-			[0.62, 0.42, -0.9],
-			[-0.62, 0.42, -0.9],
+			[0.56, 0.55, -0.95],
+			[-0.56, 0.55, -0.95],
 		],
-	},
-	{
-		exhaust: [
-			[0.16, 0.36, -1.2],
-			[-0.16, 0.36, -1.2],
-		],
-		flameDir: [0, 0, -1],
-		trail: [
-			[0.62, 1.12, -1.02],
-			[-0.62, 1.12, -1.02],
-		],
+		// On the front bumper; over the modelled tail lights.
+		head: [0.28, 0.2, 1.07],
+		tail: [0.11, 0.5, -0.97],
+		lamp: 0.5,
 	},
 	{
 		exhaust: [
-			[0.2, 1.0, -0.86],
-			[-0.2, 1.0, -0.86],
+			[0.16, 0.33, -1.22],
+			[-0.16, 0.33, -1.22],
+		],
+		flameDir: [0, 0, -1],
+		trail: [
+			[0.62, 1.16, -1.24],
+			[-0.62, 1.16, -1.24],
+		],
+		// The nose's light slits; the diffuser's ends.
+		head: [0.15, 0.2, 1.06],
+		tail: [0.5, 0.2, -1.105],
+		lamp: 0.55,
+	},
+	{
+		exhaust: [
+			[0.2, 1.06, -0.9],
+			[-0.2, 1.06, -0.9],
 		],
 		flameDir: [0, 0.6, -0.8],
 		trail: [
-			[0.32, 1.34, -0.52],
-			[-0.32, 1.34, -0.52],
+			[0.4, 1.46, -0.6],
+			[-0.4, 1.46, -0.6],
 		],
+		// The light bar's round lamps; the rear bumper's ends.
+		head: [0.16, 1.58, -0.52],
+		tail: [0.45, 0.2, -1.105],
+		lamp: 0.65,
 	},
 ];
 
@@ -99,14 +172,21 @@ interface Slot {
 	range: number;
 }
 
-/** GeoBuilder that also records each vertex's gate. */
+/** Floats per vertex in the gate buffer: ksel 4, kopt 2, kpart 4. */
+const GATE = 10;
+
+/** GeoBuilder that also records each vertex's gate and pose part. */
 class Gated {
 	readonly b = new GeoBuilder();
 	private gates: number[] = [];
 	private cur = [0, 0, 0, 0, 0, 0];
+	private pose = [0, 0, 0, 0];
 	constructor(private readonly slots: readonly Slot[]) {}
 
-	/** Following parts show only when every slot in `cond` matches (and bit `bit` of the number mask is set). */
+	/**
+	 * Following parts show only when every slot in `cond` matches (and bit
+	 * `bit` of the number mask is set). Resets the pose part to static.
+	 */
 	set(cond: Record<string, number> = {}, bit = -1): this {
 		let w = 1;
 		let target = 0;
@@ -119,6 +199,17 @@ class Gated {
 			w *= s.range;
 		});
 		this.cur = [...sel, target, bit >= 0 ? 2 ** bit : 0];
+		this.pose = [0, 0, 0, 0];
+		return this;
+	}
+
+	/** Following parts move as pose part `op` of `group`, about `pivot`. */
+	part(
+		group: number,
+		op: number = OP.none,
+		pivot: readonly number[] = [0, 0, 0],
+	): this {
+		this.pose = [pivot[0] ?? 0, pivot[1] ?? 0, pivot[2] ?? 0, op + 16 * group];
 		return this;
 	}
 
@@ -127,26 +218,69 @@ class Gated {
 		m: THREE.Matrix4,
 		color: ColorName,
 		ch: Ch = 0,
-		flat = true,
+		flat = false,
 	): this {
 		this.b.add(geo, m, color, { channel: ch, flat });
-		while (this.gates.length / 6 < this.b.vertexCount)
-			this.gates.push(...this.cur);
+		while (this.gates.length / GATE < this.b.vertexCount)
+			this.gates.push(...this.cur, ...this.pose);
 		return this;
 	}
 
+	/** The current pose part (to come back to after a sub-part). */
+	save(): number[] {
+		return [...this.pose];
+	}
+	restore(pose: number[]): this {
+		this.pose = [...pose];
+		return this;
+	}
+
+	/** Indexed geometry (identical vertices shared: fewer vertex shader runs). */
 	build(): THREE.BufferGeometry {
-		const g = this.b.build();
-		const ib = new THREE.InterleavedBuffer(new Float32Array(this.gates), 6);
+		const { pos, nrm, uv } = this.b;
+		const n = pos.length / 3;
+		const ids = new Map<string, number>();
+		const index: number[] = [];
+		const oPos: number[] = [];
+		const oNrm: number[] = [];
+		const oUv: number[] = [];
+		const oGate: number[] = [];
+		const q = (x: number) => Math.round(x * 1e5);
+		for (let i = 0; i < n; i++) {
+			const key = [
+				...pos.slice(i * 3, i * 3 + 3).map(q),
+				...nrm.slice(i * 3, i * 3 + 3).map((x) => Math.round(x * 1e3)),
+				...uv.slice(i * 2, i * 2 + 2).map(q),
+				...this.gates.slice(i * GATE, i * GATE + GATE).map(q),
+			].join(",");
+			let id = ids.get(key);
+			if (id === undefined) {
+				id = oPos.length / 3;
+				ids.set(key, id);
+				oPos.push(...pos.slice(i * 3, i * 3 + 3));
+				oNrm.push(...nrm.slice(i * 3, i * 3 + 3));
+				oUv.push(...uv.slice(i * 2, i * 2 + 2));
+				oGate.push(...this.gates.slice(i * GATE, i * GATE + GATE));
+			}
+			index.push(id);
+		}
+		const g = new THREE.BufferGeometry();
+		g.setAttribute("position", new THREE.Float32BufferAttribute(oPos, 3));
+		g.setAttribute("normal", new THREE.Float32BufferAttribute(oNrm, 3));
+		g.setAttribute("uv", new THREE.Float32BufferAttribute(oUv, 2));
+		const ib = new THREE.InterleavedBuffer(new Float32Array(oGate), GATE);
 		g.setAttribute("ksel", new THREE.InterleavedBufferAttribute(ib, 4, 0));
 		g.setAttribute("kopt", new THREE.InterleavedBufferAttribute(ib, 2, 4));
+		g.setAttribute("kpart", new THREE.InterleavedBufferAttribute(ib, 4, 6));
+		g.setIndex(index);
+		g.computeBoundingSphere();
 		return g;
 	}
 }
 
 const BODY_SLOTS: Slot[] = [
 	{ name: "body", range: 4 },
-	{ name: "helmet", range: 4 },
+	{ name: "helmet", range: 5 },
 	{ name: "decal", range: 4 },
 	{ name: "driver", range: 3 },
 ];
@@ -166,9 +300,34 @@ function sub(
 }
 const frame = (x: number, y: number, z: number, rx = 0, ry = 0, rz = 0) =>
 	new THREE.Matrix4().copy(mat(x, y, z, rx, ry, rz));
+const I = new THREE.Matrix4();
 const box = (w: number, h: number, d: number) => new THREE.BoxGeometry(w, h, d);
-const cyl = (r0: number, r1: number, h: number, seg = 6) =>
+const cyl = (r0: number, r1: number, h: number, seg = 8) =>
 	new THREE.CylinderGeometry(r0, r1, h, seg);
+const sphere = (r: number, ws = 10, hs = 7) =>
+	new THREE.SphereGeometry(r, ws, hs);
+const v3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+/** Matrix at `p` whose +z axis points along `dir` (decals, eyes on curves). */
+function facing(p: THREE.Vector3, dir: THREE.Vector3): THREE.Matrix4 {
+	const z = dir.clone().normalize();
+	const x = new THREE.Vector3(0, 1, 0).cross(z).normalize();
+	const y = z.clone().cross(x);
+	return new THREE.Matrix4().makeBasis(x, y, z).setPosition(p);
+}
+
+/** A thin rounded-rectangle plate (w x h, t thick along z), faceted. */
+function slab(
+	w: number,
+	h: number,
+	t: number,
+	r: number,
+): THREE.BufferGeometry {
+	const pts = roundRect(w / 2, h / 2, r, 3);
+	return loft([
+		{ z: -t / 2, pts },
+		{ z: t / 2, pts },
+	]);
+}
 
 /** Seven-segment bits (a b c d e f g) per digit. */
 const SEGMENTS = [63, 6, 91, 79, 102, 109, 125, 7, 127, 111];
@@ -190,11 +349,11 @@ export function numberMask(n: number): number {
  */
 function plate(g: Gated, body: number, f: THREE.Matrix4, w: number, h: number) {
 	g.set({ body }, 21);
-	g.add(box(w, h, 0.012), f, "white");
-	const dh = h * 0.68;
+	g.add(slab(w, h, 0.014, 0.03), f, "white", 0, true);
+	const dh = h * 0.66;
 	const dw = dh * 0.56;
-	const t = dh * 0.15;
-	const z = 0.0075;
+	const t = dh * 0.16;
+	const z = 0.0085;
 	const digit = (cx: number, base: number) => {
 		const segs: [number, number, number, number][] = [
 			[cx, dh / 2 - t / 2, dw, t], // a
@@ -230,7 +389,7 @@ function decals(g: Gated, body: number, surfaces: Surface[]) {
 		w: number,
 		l: number,
 		ry = 0,
-	) => g.add(box(w, 0.012, l), sub(f, x, y, z, 0, ry), "paint", A);
+	) => g.add(box(w, 0.014, l), sub(f, x, y, z, 0, ry), "paint", A, true);
 	for (const [f, w, l] of surfaces) {
 		g.set({ body, decal: 1 });
 		for (const s of [-1, 1]) mark(f, s * w * 0.17, 0, w * 0.13, l * 0.96);
@@ -257,344 +416,848 @@ function decals(g: Gated, body: number, surfaces: Surface[]) {
 	g.set();
 }
 
+/** Chrome exhaust from `a` to `b` with a flared tip and a dark mouth. */
+function pipe(
+	g: Gated,
+	a: THREE.Vector3,
+	b: THREE.Vector3,
+	r: number,
+	flare = 1.3,
+) {
+	g.add(limb(a, b, r, r * flare, 7, 2), I, "chrome");
+	const dir = b.clone().sub(a).normalize();
+	g.add(
+		new THREE.CircleGeometry(r * flare * 0.72, 8),
+		facing(b.clone().addScaledVector(dir, r * flare * 0.72), dir),
+		"ink",
+	);
+}
+
+/** A whip antenna with a ball (or pennant) that sways with the kart. */
+function whip(
+	g: Gated,
+	base: THREE.Vector3,
+	tip: THREE.Vector3,
+	top: "ball" | "flag",
+	group: number = GROUP.body,
+) {
+	g.part(group, OP.whip, base.toArray());
+	g.add(limb(base, tip, 0.014, 0.01, 4, 1), I, "darkMetal");
+	if (top === "ball")
+		g.add(sphere(0.045, 7, 5), mat(tip.x, tip.y, tip.z), "paint", A);
+	else {
+		// Pennant: a triangle streaming back from the top of the whip.
+		const d = tip.clone().sub(base).normalize();
+		const a = tip.clone().addScaledVector(d, -0.02);
+		const b = tip.clone().addScaledVector(d, -0.2);
+		const c = tip
+			.clone()
+			.addScaledVector(d, -0.1)
+			.add(v3(0, -0.02, -0.26));
+		const pts = [a, b, c];
+		const geo = new THREE.BufferGeometry().setFromPoints([
+			...pts,
+			pts[0] as THREE.Vector3,
+			pts[2] as THREE.Vector3,
+			pts[1] as THREE.Vector3,
+		]);
+		geo.computeVertexNormals();
+		g.add(geo, I, "paint", A, true);
+	}
+}
+
+// ---------------------------------------------------------------- Bodies
+
+/** Classic: a tidy open-wheel racer with side pods, a nose cone and a big wing. */
 function classic(g: Gated) {
 	g.set({ body: 0 });
+	// Side pods between the wheels, a white flash along the top.
 	for (const s of [-1, 1]) {
-		g.add(box(0.26, 0.22, 0.62), mat(s * 0.5, 0.29, 0.02), "paint", P);
-		g.add(box(0.2, 0.08, 0.5), mat(s * 0.5, 0.43, 0.02), "white");
+		g.add(rbox(0.27, 0.25, 0.6, 0.08), mat(s * 0.5, 0.3, 0.02), "paint", P);
+		g.add(box(0.2, 0.05, 0.5), mat(s * 0.5, 0.415, 0.02), "white", 0, true);
+		g.add(box(0.06, 0.16, 0.3), mat(s * 0.39, 0.32, 0.12), "darkMetal");
 	}
-	const nose = frame(0, 0.29, 0.86, -0.18);
-	g.add(box(0.62, 0.24, 0.55), nose, "paint", P);
-	g.add(box(0.5, 0.26, 0.04), mat(0, 0.47, 0.73, -0.5, 0, 0), "white");
-	g.add(box(1.25, 0.11, 0.16), mat(0, 0.2, 1.1), "paintShade", A);
-	// Engine and exhausts.
-	g.add(box(0.46, 0.32, 0.34), mat(0.12, 0.37, -0.78), "darkMetal");
-	g.add(box(0.2, 0.14, 0.2), mat(0.12, 0.6, -0.78), "metal");
+	// Nose cone: lofted, dipping towards the front wing.
+	const nose = loft([
+		{ z: 0.22, pts: roundRect(0.3, 0.15, 0.09, 3, 0, 0.32) },
+		{ z: 0.55, pts: roundRect(0.28, 0.135, 0.09, 3, 0, 0.31) },
+		{ z: 0.85, pts: roundRect(0.24, 0.1, 0.08, 3, 0, 0.27) },
+		{ z: 1.06, pts: roundRect(0.18, 0.07, 0.06, 3, 0, 0.23) },
+	]);
+	g.add(nose, I, "paint", P, true);
+	// Cowl over the driver's legs and a little windscreen.
+	g.add(
+		blob(0.21, 0.13, 0.3, 0.75, 14, 8),
+		mat(0, 0.43, 0.42, -0.12, 0, 0),
+		"paint",
+		P,
+	);
+	g.add(
+		slab(0.3, 0.1, 0.02, 0.04),
+		mat(0, 0.555, 0.56, -1.0, 0, 0),
+		"glassBlue",
+	);
+	// Front wing with end plates.
+	g.add(rbox(1.26, 0.07, 0.2, 0.03), mat(0, 0.17, 1.12), "paint", A);
+	for (const s of [-1, 1])
+		g.add(box(0.04, 0.15, 0.26), mat(s * 0.63, 0.21, 1.12), "paint", P, true);
+	// Engine, air box and up-swept exhausts.
+	g.add(rbox(0.44, 0.3, 0.36, 0.06), mat(0, 0.38, -0.78), "darkMetal");
+	g.add(box(0.26, 0.12, 0.24), mat(0, 0.58, -0.76), "metal", 0, true);
+	g.add(blob(0.11, 0.1, 0.11, 0.8, 10, 6), mat(0, 0.69, -0.74), "paint", A);
+	for (const s of [-1, 1])
+		pipe(g, v3(s * 0.12, 0.42, -0.92), v3(s * 0.15, 0.5, -1.13), 0.05);
+	// Rear bumper.
+	g.add(rbox(1.3, 0.11, 0.15, 0.05), mat(0, 0.22, -1.04), "paint", A);
+	// Rear wing on two struts, tall end plates.
 	for (const s of [-1, 1])
 		g.add(
-			cyl(0.055, 0.065, 0.36, 7),
-			mat(s * 0.16 - 0.04, 0.44, -1.0, Math.PI / 2 - 0.25, 0, 0),
-			"chrome",
+			limb(
+				v3(s * 0.26, 0.5, -0.9),
+				v3(s * 0.3, 0.88, -1.04),
+				0.025,
+				0.025,
+				5,
+				1,
+			),
+			I,
+			"darkMetal",
 		);
-	// Rear bumper + spoiler.
-	g.add(box(1.32, 0.12, 0.14), mat(0, 0.22, -1.04), "paintShade", A);
+	const wing = frame(0, 0.9, -1.06, 0.14);
+	g.add(rbox(1.08, 0.06, 0.32, 0.025), wing, "paint", P);
+	for (const s of [-1, 1]) {
+		const plateGeo = loft([
+			{
+				z: -0.02,
+				pts: [
+					[-0.16, -0.12],
+					[0.16, -0.1],
+					[0.2, 0.08],
+					[-0.14, 0.12],
+				],
+			},
+			{
+				z: 0.02,
+				pts: [
+					[-0.16, -0.12],
+					[0.16, -0.1],
+					[0.2, 0.08],
+					[-0.14, 0.12],
+				],
+			},
+		]);
+		g.add(
+			plateGeo,
+			frame(s * 0.56, 0.9, -1.08, 0, -Math.PI / 2),
+			"paint",
+			A,
+			true,
+		);
+	}
 	for (const s of [-1, 1])
-		g.add(box(0.05, 0.36, 0.08), mat(s * 0.36, 0.66, -0.98), "darkMetal");
-	const wing = frame(0, 0.86, -1.0, 0.12);
-	g.add(box(1.05, 0.05, 0.3), wing, "paint", P);
-	for (const s of [-1, 1])
-		g.add(box(0.04, 0.16, 0.34), mat(s * 0.54, 0.84, -1.0), "paint", A);
-	for (const s of [-1, 1])
-		plate(g, 0, frame(s * 0.632, 0.29, 0.02, 0, (s * Math.PI) / 2), 0.32, 0.17);
+		plate(
+			g,
+			0,
+			frame(s * 0.6355, 0.29, 0.02, 0, (s * Math.PI) / 2),
+			0.32,
+			0.15,
+		);
 	decals(g, 0, [
-		[sub(nose, 0, 0.12, 0), 0.62, 0.55],
-		[sub(wing, 0, 0.025, 0), 1.05, 0.3],
+		[frame(0, 0.355, 0.9, 0.32), 0.32, 0.28],
+		[sub(wing, 0, 0.03, 0), 1.05, 0.3],
 	]);
 }
 
+/** Bubble: a round, friendly toy car with frog eyes, cheeks and a grin. */
 function bubble(g: Gated) {
 	g.set({ body: 1 });
+	// Egg-shaped shell, a touch taller at the back.
 	g.add(
-		new THREE.SphereGeometry(1, 14, 8),
-		mat(0, 0.34, 0.02, 0, 0, 0, 0.37, 0.29, 1.0),
-
+		blob(0.4, 0.3, 1.0, 0.92, 22, 12, (p) => {
+			p.y *= 1 - p.z * 0.1;
+			p.x *= 1 - 0.13 * Math.exp(-(((p.z - 0.6) / 0.28) ** 2));
+			if (p.y < -0.2) p.y = -0.2 + (p.y + 0.2) * 0.4;
+		}),
+		mat(0, 0.36, 0.02),
 		"paint",
 		P,
 	);
 	// Round fenders over every wheel, clear of the tread when the body leans.
 	for (const [x, y, z, r] of WHEELS)
 		g.add(
-			new THREE.SphereGeometry(1, 12, 4, 0, Math.PI * 2, 0, Math.PI / 2),
+			new THREE.SphereGeometry(1, 14, 4, 0, Math.PI * 2, 0, Math.PI / 2),
 			mat(x * 0.94, y + 0.11, z, 0, 0, 0, 0.3, r * 1.35, r * 1.5),
 			"paint",
 			P,
 		);
-	// Bumpers, headlights, engine pod.
-	g.add(
-		cyl(0.07, 0.07, 0.86, 8),
-		mat(0, 0.2, 1.0, 0, 0, Math.PI / 2),
-		"paint",
-		A,
-	);
-	g.add(
-		cyl(0.07, 0.07, 0.8, 8),
-		mat(0, 0.22, -0.98, 0, 0, Math.PI / 2),
-		"paint",
-		A,
-	);
+	// Frog eyes on the hood: a socket in body paint, the eyeball peeping out.
 	for (const s of [-1, 1]) {
+		const c = v3(s * 0.17, 0.62, 0.6);
+		g.add(sphere(0.105, 10, 6), mat(c.x, c.y - 0.01, c.z - 0.02), "paint", P);
+		g.part(GROUP.body, OP.lid, c.toArray());
+		g.add(sphere(0.1, 10, 7), mat(c.x, c.y, c.z + 0.025), "white");
+		g.part(GROUP.body, OP.bigPupil, c.toArray());
 		g.add(
-			new THREE.SphereGeometry(0.075, 8, 6),
-			mat(s * 0.2, 0.43, 0.84),
-			"white",
-			0,
-			false,
-		);
-		g.add(
-			new THREE.SphereGeometry(0.035, 6, 4),
-			mat(s * 0.2, 0.44, 0.905),
+			blob(0.05, 0.06, 0.03, 1, 8, 5),
+			mat(c.x - s * 0.005, c.y, c.z + 0.115),
 			"ink",
-			0,
-			false,
 		);
+		g.add(
+			sphere(0.016, 4, 3),
+			mat(c.x + 0.015, c.y + 0.025, c.z + 0.14),
+			"white",
+		);
+		g.set({ body: 1 });
 	}
+	// Cheeks and a grin across the front.
+	for (const s of [-1, 1])
+		g.add(
+			blob(0.07, 0.045, 0.02, 1, 7, 4),
+			facing(v3(s * 0.24, 0.37, 0.78), v3(s * 0.89, 0.06, 0.45)),
+			"bushFlower",
+		);
 	g.add(
-		new THREE.SphereGeometry(0.22, 10, 6),
-		mat(0, 0.44, -0.82),
-		"darkMetal",
+		new THREE.TorusGeometry(0.09, 0.018, 5, 12, Math.PI),
+		mat(0, 0.36, 1.0, 0.46, 0, Math.PI),
+		"ink",
+	);
+	// Bumpers, tail lights, engine pod and a fat exhaust.
+	g.add(
+		limb(v3(-0.42, 0.2, 1.0), v3(0.42, 0.2, 1.0), 0.065, 0.065, 7, 2),
+		I,
+		"paint",
+		A,
 	);
 	g.add(
-		cyl(0.06, 0.07, 0.3, 8),
-		mat(0, 0.42, -1.0, Math.PI / 2, 0, 0),
-		"chrome",
+		limb(v3(-0.4, 0.22, -0.98), v3(0.4, 0.22, -0.98), 0.065, 0.065, 7, 2),
+		I,
+		"paint",
+		A,
 	);
+	for (const s of [-1, 1])
+		g.add(
+			blob(0.05, 0.035, 0.02, 1, 6, 4),
+			facing(v3(s * 0.11, 0.5, -0.955), v3(s * 0.5, 0.14, -0.85)),
+			"red",
+		);
+	g.add(blob(0.2, 0.16, 0.18, 0.85, 12, 8), mat(0, 0.48, -0.8), "darkMetal");
+	g.add(box(0.22, 0.05, 0.16), mat(0, 0.64, -0.8), "metal", 0, true);
+	pipe(g, v3(0, 0.4, -0.92), v3(0, 0.43, -1.13), 0.065, 1.25);
+	// A stubby antenna with a ball, for wobbling.
+	whip(g, v3(0.24, 0.5, -0.68), v3(0.26, 1.06, -0.8), "ball");
+	g.set();
 	for (const s of [-1, 1])
 		plate(
 			g,
 			1,
-			frame(s * 0.374, 0.32, -0.04, 0, (s * Math.PI) / 2),
-			0.28,
-			0.15,
+			frame(s * 0.399, 0.33, -0.08, 0, (s * Math.PI) / 2),
+			0.24,
+			0.13,
 		);
-	decals(g, 1, [[frame(0, 0.595, 0.52, 0.17), 0.5, 0.36]]);
+	decals(g, 1, [[frame(0, 0.655, 0.18, 0.04), 0.4, 0.3]]);
 }
 
-/** Box whose top slopes down towards the front by `drop`. */
-function wedgeBox(w: number, h: number, d: number, drop: number) {
-	const geo = box(w, h, d);
-	const p = geo.getAttribute("position");
-	for (let i = 0; i < p.count; i++) {
-		if (p.getY(i) <= 0) continue;
-		const t = (p.getZ(i) + d / 2) / d;
-		p.setY(i, p.getY(i) - drop * t);
-	}
-	return geo;
+/** Section of a chamfered prism (flat-shaded hulls). */
+function chamfer(
+	hw: number,
+	top: number,
+	bot: number,
+	ch: number,
+): [number, number][] {
+	return [
+		[hw, bot + ch * 0.5],
+		[hw, top - ch],
+		[hw - ch, top],
+		[-(hw - ch), top],
+		[-hw, top - ch],
+		[-hw, bot + ch * 0.5],
+		[-(hw - ch * 0.5), bot],
+		[hw - ch * 0.5, bot],
+	];
 }
 
+/** A flat plate from a convex side profile ([z, y] points), `t` thick in x. */
+function fin(pts: [number, number][], t: number): THREE.BufferGeometry {
+	// Lofted along local z (the thickness), then turned so z becomes x.
+	const g = loft([
+		{ z: -t / 2, pts: pts.map(([z, y]) => [z, y]) },
+		{ z: t / 2, pts: pts.map(([z, y]) => [z, y]) },
+	]);
+	g.applyMatrix4(new THREE.Matrix4().makeRotationY(-Math.PI / 2));
+	return g;
+}
+
+/** Wedge: low, sharp and faceted, with a canopy and a tall swept wing. */
 function wedge(g: Gated) {
 	g.set({ body: 2 });
-	g.add(wedgeBox(0.62, 0.3, 1.45, 0.2), mat(0, 0.3, 0.4), "paint", P);
-	g.add(wedgeBox(0.5, 0.16, 0.5, 0.06), mat(0, 0.38, 0.25), "paint", V);
-	for (const s of [-1, 1]) {
-		g.add(box(0.12, 0.15, 0.62), mat(s * 0.47, 0.22, 0.02), "paint", P);
-		g.add(box(0.13, 0.04, 0.62), mat(s * 0.47, 0.13, 0.02), "paint", A);
-		g.add(box(0.12, 0.22, 0.72), mat(s * 0.33, 0.38, -0.32), "paint", P);
-	}
-	g.add(box(1.24, 0.04, 0.24), mat(0, 0.13, 1.12), "paint", A);
-	// Engine, pipes, tall wing.
-	g.add(box(0.5, 0.28, 0.4), mat(0, 0.34, -0.8), "darkMetal");
+	g.add(
+		loft([
+			{ z: -0.5, pts: chamfer(0.3, 0.5, 0.12, 0.08) },
+			{ z: 0.05, pts: chamfer(0.31, 0.47, 0.12, 0.08) },
+			{ z: 0.6, pts: chamfer(0.27, 0.34, 0.12, 0.07) },
+			{ z: 1.18, pts: chamfer(0.19, 0.19, 0.12, 0.04) },
+		]),
+		I,
+		"paint",
+		P,
+		true,
+	);
+	// Canopy in front of the driver (visor tint), and a dark intake.
+	g.add(
+		loft([
+			{ z: 0.02, pts: chamfer(0.22, 0.62, 0.42, 0.06) },
+			{ z: 0.24, pts: chamfer(0.2, 0.56, 0.42, 0.06) },
+			{ z: 0.5, pts: chamfer(0.14, 0.42, 0.36, 0.03) },
+		]),
+		I,
+		"paint",
+		V,
+		true,
+	);
+	// Head light slits at the nose.
 	for (const s of [-1, 1])
 		g.add(
-			cyl(0.05, 0.06, 0.3, 7),
-			mat(s * 0.16, 0.36, -1.06, Math.PI / 2, 0, 0),
-			"chrome",
+			box(0.12, 0.025, 0.12),
+			mat(s * 0.15, 0.2, 1.04, 0.22, s * -0.3, 0),
+			"windowLit",
+			0,
+			true,
 		);
-	g.add(box(1.3, 0.1, 0.12), mat(0, 0.2, -1.04), "darkMetal");
+	// Side pods with an accent skirt and an air scoop.
+	for (const s of [-1, 1]) {
+		g.add(
+			loft([
+				{ z: -0.3, pts: chamfer(0.075, 0.36, 0.12, 0.04) },
+				{ z: 0.36, pts: chamfer(0.075, 0.28, 0.12, 0.04) },
+			]),
+			mat(s * 0.47, 0, 0),
+			"paint",
+			P,
+			true,
+		);
+		g.add(box(0.16, 0.04, 0.64), mat(s * 0.47, 0.13, 0.03), "paint", A, true);
+		g.add(
+			box(0.1, 0.1, 0.03),
+			mat(s * 0.47, 0.27, 0.355, -0.6, 0, 0),
+			"darkMetal",
+			0,
+			true,
+		);
+	}
+	// Front splitter.
+	g.add(
+		loft([
+			{ z: 1.0, pts: chamfer(0.62, 0.16, 0.11, 0.02) },
+			{ z: 1.24, pts: chamfer(0.56, 0.14, 0.11, 0.02) },
+		]),
+		I,
+		"paint",
+		A,
+		true,
+	);
+	// Engine, angled pipes, rear diffuser.
+	g.add(rbox(0.48, 0.26, 0.4, 0.04), mat(0, 0.33, -0.78), "darkMetal");
+	for (const s of [-1, 1])
+		pipe(g, v3(s * 0.14, 0.34, -0.96), v3(s * 0.16, 0.33, -1.18), 0.045, 1.2);
+	g.add(rbox(1.3, 0.1, 0.12, 0.03), mat(0, 0.2, -1.04), "darkMetal", 0, true);
+	// Swept twin struts, a tall wing and big angled end plates.
 	for (const s of [-1, 1])
 		g.add(
-			box(0.05, 0.62, 0.1),
-			mat(s * 0.22, 0.72, -0.98, -0.15, 0, 0),
+			fin(
+				[
+					[-0.75, 0.42],
+					[-0.95, 0.42],
+					[-1.08, 1.04],
+					[-0.98, 1.04],
+				],
+				0.04,
+			),
+			mat(s * 0.2, 0, 0),
 			"paint",
 			A,
+			true,
 		);
-	const wing = frame(0, 1.06, -1.02, 0.1);
-	g.add(box(1.22, 0.05, 0.34), wing, "paint", P);
+	const wing = frame(0, 1.08, -1.06, 0.1);
+	g.add(
+		loft([
+			{ z: -0.18, pts: chamfer(0.62, 0.025, -0.025, 0.02) },
+			{ z: 0.16, pts: chamfer(0.62, 0.02, -0.02, 0.015) },
+		]),
+		wing,
+		"paint",
+		P,
+		true,
+	);
 	for (const s of [-1, 1])
-		g.add(box(0.04, 0.3, 0.46), mat(s * 0.62, 1.02, -1.02), "paint", A);
+		g.add(
+			fin(
+				[
+					[-0.82, 0.92],
+					[-1.28, 0.94],
+					[-1.26, 1.18],
+					[-0.94, 1.16],
+				],
+				0.04,
+			),
+			mat(s * 0.62, 0, 0),
+			"paint",
+			A,
+			true,
+		);
 	for (const s of [-1, 1])
-		plate(g, 2, frame(s * 0.532, 0.22, 0.02, 0, (s * Math.PI) / 2), 0.28, 0.13);
-	const top = frame(0, 0.291, 0.83, Math.atan2(0.2, 1.45));
+		plate(
+			g,
+			2,
+			frame(s * 0.546, 0.23, 0.03, 0, (s * Math.PI) / 2, 0),
+			0.28,
+			0.12,
+		);
+	const top = frame(0, 0.275, 0.86, Math.atan2(0.15, 0.58));
 	decals(g, 2, [
-		[top, 0.62, 0.5],
-		[sub(wing, 0, 0.025, 0), 1.2, 0.34],
+		[top, 0.36, 0.4],
+		[sub(wing, 0, 0.026, 0), 1.18, 0.32],
 	]);
 }
 
+/** Buggy: a roll cage with a light bar, bull bar, spare tyre and a whip flag. */
 function buggy(g: Gated) {
 	g.set({ body: 3 });
-	const tube = (
-		ax: number,
-		ay: number,
-		az: number,
-		bx: number,
-		by: number,
-		bz: number,
-		ch: Ch = P,
-		r = 0.032,
-	) => {
-		const a = new THREE.Vector3(ax, ay, az);
-		const b = new THREE.Vector3(bx, by, bz);
-		const len = a.distanceTo(b);
-		const q = new THREE.Quaternion().setFromUnitVectors(
-			new THREE.Vector3(0, 1, 0),
-			b.clone().sub(a).normalize(),
-		);
-		const m = new THREE.Matrix4().compose(
-			a.add(b).multiplyScalar(0.5),
-			q,
-			new THREE.Vector3(1, 1, 1),
-		);
-		g.add(cyl(r, r, len, 6), m, ch === 0 ? "darkMetal" : "paint", ch);
-	};
+	const tube = (a: THREE.Vector3, b: THREE.Vector3, ch: Ch = P, r = 0.034) =>
+		g.add(limb(a, b, r, r, 5, 1), I, ch === 0 ? "darkMetal" : "paint", ch);
+	const top = (s: number) => v3(s * 0.42, 1.45, -0.6);
 	// Roll cage over the driver.
 	for (const s of [-1, 1]) {
-		tube(s * 0.32, 0.18, -0.52, s * 0.3, 1.32, -0.52);
-		tube(s * 0.3, 1.32, -0.52, s * 0.36, 0.42, 0.42);
-		tube(s * 0.4, 0.24, -0.26, s * 0.4, 0.24, 0.38, A, 0.04);
-		tube(s * 0.32, 0.6, -0.52, s * 0.4, 0.24, -0.26);
+		tube(v3(s * 0.33, 0.18, -0.56), top(s));
+		tube(top(s), v3(s * 0.36, 0.48, 0.38));
+		tube(v3(s * 0.4, 0.24, -0.26), v3(s * 0.4, 0.24, 0.38), A, 0.042);
+		tube(v3(s * 0.34, 0.62, -0.57), v3(s * 0.4, 0.24, -0.26));
+		g.add(sphere(0.05, 7, 5), mat(s * 0.36, 0.48, 0.38), "paint", A);
 	}
-	tube(-0.3, 1.32, -0.52, 0.3, 1.32, -0.52);
-	tube(-0.36, 0.42, 0.42, 0.36, 0.42, 0.42);
-	// Nose panel (number board on its face) and bull bar.
-	g.add(box(0.62, 0.24, 0.3), mat(0, 0.33, 0.88, -0.1, 0, 0), "paint", P);
-	tube(-0.5, 0.17, 1.12, 0.5, 0.17, 1.12, A, 0.045);
+	tube(top(-1), top(1));
+	tube(v3(-0.36, 0.48, 0.38), v3(0.36, 0.48, 0.38));
+	// Light bar on the hoop: two big round lamps.
+	g.add(box(0.56, 0.06, 0.08), mat(0, 1.5, -0.6), "darkMetal", 0, true);
+	for (const s of [-1, 1]) {
+		g.add(
+			cyl(0.075, 0.065, 0.08, 10),
+			mat(s * 0.16, 1.58, -0.58, Math.PI / 2, 0, 0),
+			"darkMetal",
+		);
+		g.add(
+			new THREE.CircleGeometry(0.062, 10),
+			mat(s * 0.16, 1.58, -0.538),
+			"windowLit",
+		);
+	}
+	// Nose: a rounded skid box (number board on its face) and a bull bar.
+	g.add(
+		rbox(0.6, 0.24, 0.34, 0.08, 2),
+		mat(0, 0.34, 0.88, -0.12, 0, 0),
+		"paint",
+		P,
+	);
+	tube(v3(-0.48, 0.18, 1.13), v3(0.48, 0.18, 1.13), A, 0.048);
+	tube(v3(-0.4, 0.18, 1.13), v3(-0.4, 0.5, 1.1), A, 0.04);
+	tube(v3(0.4, 0.18, 1.13), v3(0.4, 0.5, 1.1), A, 0.04);
+	tube(v3(-0.4, 0.5, 1.1), v3(0.4, 0.5, 1.1), A, 0.04);
 	for (const s of [-1, 1])
-		tube(s * 0.3, 0.17, 1.12, s * 0.28, 0.2, 0.86, A, 0.035);
+		tube(v3(s * 0.28, 0.18, 1.13), v3(s * 0.26, 0.22, 0.86), A, 0.035);
 	// Big open engine with upright stacks.
-	g.add(box(0.58, 0.4, 0.42), mat(0, 0.4, -0.82), "darkMetal");
-	g.add(box(0.36, 0.08, 0.3), mat(0, 0.64, -0.82), "metal");
+	g.add(rbox(0.56, 0.4, 0.42, 0.06), mat(0, 0.4, -0.82), "darkMetal");
+	g.add(box(0.36, 0.1, 0.3), mat(0, 0.64, -0.82), "metal", 0, true);
 	for (const s of [-1, 1])
-		g.add(cyl(0.05, 0.06, 0.5, 7), mat(s * 0.2, 0.76, -0.86), "chrome");
-	g.add(box(1.2, 0.1, 0.12), mat(0, 0.2, -1.06), "paint", A);
-	plate(g, 3, frame(0, 0.34, 1.04, -0.1), 0.3, 0.17);
-	decals(g, 3, [[frame(0, 0.455, 0.87, -0.1), 0.62, 0.3]]);
+		pipe(g, v3(s * 0.2, 0.55, -0.88), v3(s * 0.2, 1.02, -0.9), 0.05, 1.2);
+	// Spare tyre on the back.
+	g.add(
+		wheelLathe(
+			[
+				[0.55, -0.5],
+				[0.9, -0.5],
+				[1, -0.3],
+				[1, 0.3],
+				[0.9, 0.5],
+				[0.55, 0.5],
+			],
+			14,
+		),
+		mat(0, 0.56, -1.13, 0, Math.PI / 2, 0, 0.13, 0.2, 0.2),
+		"tyre",
+	);
+	g.add(
+		cyl(0.11, 0.11, 0.1, 10),
+		mat(0, 0.56, -1.13, Math.PI / 2, 0, 0),
+		"paint",
+		A,
+	);
+	g.add(rbox(1.2, 0.1, 0.12, 0.04), mat(0, 0.2, -1.04), "paint", A);
+	// Whip with a pennant off the cage.
+	whip(g, v3(-0.42, 1.47, -0.6), v3(-0.45, 1.98, -0.65), "flag");
+	g.set();
+	plate(g, 3, frame(0, 0.36, 1.055, -0.12), 0.3, 0.16);
+	decals(g, 3, [[frame(0, 0.461, 0.86, -0.12), 0.5, 0.28]]);
 }
 
-/** Driver suit / arms / legs, per build. */
+// ---------------------------------------------------------------- Driver
+
+const SHOULDER = (s: number, w: number) => v3(s * w, 0.77, -0.27);
+const HAND = (s: number) => v3(s * 0.135, 0.665, 0.25);
+
+/** Driver suit / arms per build, plus the shared gloves, legs and neck. */
 function driver(g: Gated) {
-	for (let d = 0; d < 3; d++) {
-		g.set({ driver: d });
-		const chunky = d === 1;
+	const builds = [
+		// torso radii, arm radius, shoulder half width
+		{ r: [0.19, 0.25, 0.15], arm: 0.058, sw: 0.18 },
+		{ r: [0.245, 0.25, 0.19], arm: 0.075, sw: 0.215 },
+		{ r: [0.16, 0.25, 0.13], arm: 0.05, sw: 0.16 },
+	];
+	builds.forEach((b, d) => {
+		const [rx = 0, ry = 0, rz = 0] = b.r;
+		g.set({ driver: d }).part(GROUP.torso);
 		g.add(
-			chunky ? cyl(0.2, 0.26, 0.5, 6) : cyl(0.17, 0.22, 0.5, 8),
-			mat(0, 0.58, -0.25, -0.3, 0, 0),
+			blob(rx, ry, rz, 0.85, 14, 9, (p) => {
+				// Narrower waist, fuller chest (a belly on the chunky build).
+				const t = p.y / ry;
+				const k = d === 1 ? 1 + 0.08 * (1 - t * t) : 1 - 0.1 * (1 - t) * 0.5;
+				p.x *= k;
+				if (d === 1 && p.z > 0) p.z *= 1 + 0.12 * (1 - t * t);
+			}),
+			mat(0, 0.6, -0.3, -0.24, 0, 0),
 			"paint",
 			A,
 		);
-		const arm = chunky ? 0.075 : 0.055;
-		for (const s of [-1, 1]) {
-			g.add(
-				cyl(arm, arm + 0.005, 0.42, 6),
-				mat(s * 0.17, 0.66, 0.0, -1.15, 0, s * 0.25),
-				"paint",
-				A,
-			);
-			if (chunky)
-				g.add(
-					box(0.16, 0.08, 0.2),
-					mat(s * 0.2, 0.8, -0.3, -0.3, 0, s * 0.35),
-					"paint",
-					P,
-				);
-		}
-		if (d === 2) {
-			// Scarf: a collar and two tails streaming back.
-			g.add(
-				new THREE.TorusGeometry(0.1, 0.035, 4, 10),
-				mat(0, 0.86, -0.29, Math.PI / 2 - 0.3, 0, 0),
-				"paint",
-				H,
-			);
-			g.add(
-				box(0.1, 0.025, 0.34),
-				mat(0.05, 0.84, -0.52, -0.5, 0.15, 0.1),
-				"paint",
-				H,
-			);
-			g.add(
-				box(0.08, 0.025, 0.26),
-				mat(-0.04, 0.8, -0.48, -0.75, -0.2, -0.1),
-				"paint",
-				H,
-			);
-		}
-	}
-	g.set();
-	for (const s of [-1, 1]) {
+		// White collar and a dark belt: colour blocking on the suit.
 		g.add(
-			new THREE.IcosahedronGeometry(0.06, 0),
-			mat(s * 0.12, 0.66, 0.24),
+			new THREE.TorusGeometry(rx * 0.55, 0.03, 4, 10),
+			mat(0, 0.82, -0.36, Math.PI / 2 - 0.24, 0, 0),
 			"white",
 		);
 		g.add(
-			box(0.11, 0.1, 0.36),
-			mat(s * 0.11, 0.3, 0.32, 0.2, 0, 0),
-			"paint",
-			A,
+			new THREE.TorusGeometry(rx * 0.98, 0.028, 3, 10),
+			mat(0, 0.44, -0.27, Math.PI / 2 - 0.24, 0, 0),
+			"seat",
+		);
+		// Chest panel.
+		g.add(
+			blob(rx * 0.36, 0.08, 0.02, 0.6, 8, 5),
+			mat(0, 0.66, -0.3 + rz * 0.92, -0.24, 0, 0),
+			"white",
+		);
+		for (const s of [-1, 1]) {
+			g.part(
+				GROUP.torso,
+				s > 0 ? OP.armL : OP.armR,
+				SHOULDER(s, b.sw).toArray(),
+			);
+			const sh = SHOULDER(s, b.sw);
+			const elbow = v3(s * (b.sw + 0.08), 0.6, -0.05);
+			g.add(limb(sh, elbow, b.arm * 1.1, b.arm, 6, 1), I, "paint", A);
+			g.add(limb(elbow, HAND(s), b.arm, b.arm * 0.9, 6, 1), I, "paint", A);
+			if (d === 1)
+				g.add(
+					blob(0.1, 0.07, 0.11, 0.7, 8, 5),
+					mat(sh.x, sh.y + 0.03, sh.z, 0, 0, s * -0.35),
+					"paint",
+					P,
+				);
+			// Glove with a cuff.
+			const hand = HAND(s);
+			const gr = d === 1 ? 0.085 : 0.072;
+			g.add(
+				blob(gr, gr * 0.9, gr, 1, 8, 6),
+				mat(hand.x, hand.y, hand.z),
+				"white",
+			);
+			g.add(
+				cyl(gr * 0.9, gr * 0.85, 0.05, 6),
+				mat(
+					hand.x - (hand.x - elbow.x) * 0.15,
+					hand.y + (elbow.y - hand.y) * 0.15,
+					hand.z - (hand.z - elbow.z) * 0.15,
+					-1.3,
+					0,
+					s * 0.35,
+				),
+				"paint",
+				H,
+			);
+		}
+		if (d === 2) {
+			// Scarf: a collar and two tails streaming back, fluttering.
+			g.part(GROUP.torso);
+			g.add(
+				new THREE.TorusGeometry(0.105, 0.04, 5, 10),
+				mat(0, 0.855, -0.31, Math.PI / 2 - 0.3, 0, 0),
+				"paint",
+				H,
+			);
+			const root = v3(0.02, 0.86, -0.41);
+			g.part(GROUP.torso, OP.flutter, root.toArray());
+			g.add(
+				new THREE.BoxGeometry(0.1, 0.022, 0.42, 1, 1, 6),
+				mat(0.06, 0.82, -0.6, -0.35, 0.18, 0.1),
+				"paint",
+				H,
+			);
+			g.add(
+				new THREE.BoxGeometry(0.08, 0.022, 0.32, 1, 1, 5),
+				mat(-0.04, 0.79, -0.55, -0.6, -0.22, -0.1),
+				"paint",
+				H,
+			);
+		}
+	});
+	// Shared: legs, shoes, neck.
+	g.set();
+	for (const s of [-1, 1]) {
+		const hip = v3(s * 0.1, 0.33, -0.16);
+		const knee = v3(s * 0.12, 0.44, 0.2);
+		const foot = v3(s * 0.12, 0.3, 0.48);
+		g.add(limb(hip, knee, 0.075, 0.065, 5, 1), I, "paint", A);
+		g.add(limb(knee, foot, 0.065, 0.055, 5, 1), I, "paint", A);
+		g.add(
+			blob(0.06, 0.055, 0.09, 0.8, 6, 4),
+			mat(foot.x, foot.y, foot.z + 0.04),
+			"seat",
 		);
 	}
-	g.add(cyl(0.07, 0.08, 0.1, 6), mat(0, 0.86, -0.3), "skin");
+	g.part(GROUP.head, OP.none, NECK);
+	g.add(cyl(0.065, 0.075, 0.12, 10), mat(0, 0.88, -0.31), "skin");
+	g.set();
+}
+
+// ---------------------------------------------------------------- Helmets
+
+/** Helmet centre and the shell squash (sy, sz). */
+const HC = v3(0, 1.11, -0.29);
+const SY = 0.95;
+const SZ = 1.05;
+
+/** Point on a helmet shell of radius r at yaw (left +) and theta (from the top). */
+function onShell(r: number, yaw: number, theta: number, c = HC): THREE.Vector3 {
+	return v3(
+		Math.sin(theta) * Math.sin(yaw) * r,
+		Math.cos(theta) * r * SY,
+		Math.sin(theta) * Math.cos(yaw) * r * SZ,
+	).add(c);
+}
+
+/** Shell, visor and a pair of cartoon eyes behind the visor. */
+function head(
+	g: Gated,
+	r: number,
+	visorTall: number,
+	visorWide: number,
+	c = HC,
+) {
+	g.add(
+		new THREE.SphereGeometry(r, 18, 12),
+		mat(c.x, c.y, c.z, 0, 0, 0, 1, SY, SZ),
+		"paint",
+		H,
+	);
+	const t0 = 1.32 - visorTall / 2;
+	g.add(
+		new THREE.SphereGeometry(
+			r + 0.008,
+			16,
+			4,
+			Math.PI / 2 - visorWide,
+			visorWide * 2,
+			t0,
+			visorTall,
+		),
+		mat(c.x, c.y, c.z, 0, 0, 0, 1, SY, SZ),
+		"paint",
+		V,
+	);
+	// Eyes: whites blink, pupils blink and glance into turns.
+	const pose = g.save();
+	for (const s of [-1, 1]) {
+		const yaw = s * 0.36;
+		const theta = 1.36;
+		const p = onShell(r + 0.016, yaw, theta, c);
+		const n = p.clone().sub(c).normalize();
+		const f = facing(p, n);
+		g.part(GROUP.head, OP.lid, p.toArray());
+		g.add(blob(r * 0.2, r * 0.27, 0.02, 1, 8, 6), f, "white");
+		g.part(GROUP.head, OP.pupil, p.toArray());
+		g.add(
+			blob(r * 0.1, r * 0.145, 0.015, 1, 7, 5),
+			sub(f, s * 0.004, -0.004, 0.012),
+			"ink",
+		);
+		g.add(sphere(r * 0.032, 4, 3), sub(f, r * 0.04, r * 0.06, 0.024), "white");
+	}
+	g.restore(pose);
 }
 
 function helmets(g: Gated) {
-	const at = (sx = 1, sy = 0.95, sz = 1.05, y = 1.02) =>
-		mat(0, y, -0.27, 0, 0, 0, sx, sy, sz);
-	const shell = (r: number, y = 1.02) =>
+	// 0 classic: a stripe over the top and a chin bar.
+	g.set({ helmet: 0 }).part(GROUP.head, OP.none, NECK);
+	const R = 0.255;
+	head(g, R, 0.62, 0.95);
+	for (const [a0, len] of [
+		[Math.PI / 2 - 0.13, 0.26],
+		[(3 * Math.PI) / 2 - 0.13, 0.26],
+	] as const)
 		g.add(
-			new THREE.SphereGeometry(r, 14, 10),
-			at(1, 0.95, 1.05, y),
+			new THREE.SphereGeometry(
+				R + 0.007,
+				3,
+				8,
+				a0,
+				len,
+				0,
+				a0 < Math.PI ? 0.96 : 1.9,
+			),
+			mat(HC.x, HC.y, HC.z, 0, 0, 0, 1, SY, SZ),
 			"paint",
-			H,
-			false,
+			A,
 		);
-	const visor = (r: number, y = 1.0) =>
-		g.add(
-			new THREE.SphereGeometry(r, 12, 8, Math.PI / 2 - 1.0, 2.0, 1.0, 0.7),
-			mat(0, y, -0.265, 0, 0, 0, 1, 0.95, 1.05),
-			"paint",
-			V,
-			false,
-		);
-	// 0 classic: stripe over the top.
-	g.set({ helmet: 0 });
-	shell(0.22);
-	visor(0.232);
-	g.add(box(0.05, 0.03, 0.46), mat(0, 1.235, -0.28, 0.12, 0, 0), "paint", A);
-	// 1 crest: a fin front to back.
-	g.set({ helmet: 1 });
-	shell(0.22);
-	visor(0.232);
 	g.add(
-		wedgeBox(0.035, 0.12, 0.42, -0.06),
-		mat(0, 1.2, -0.3, 0.1, 0, 0),
+		blob(0.13, 0.05, 0.06, 0.8, 8, 5),
+		mat(HC.x, HC.y - R * 0.68, HC.z + R * 0.78, 0.35, 0, 0),
+		"paint",
+		H,
+	);
+	// 1 crest: a swept fin front to back.
+	g.set({ helmet: 1 }).part(GROUP.head, OP.none, NECK);
+	head(g, R, 0.58, 0.95);
+	g.add(
+		fin(
+			[
+				[0.17, 0.12],
+				[0.04, 0.27],
+				[-0.2, 0.33],
+				[-0.34, 0.2],
+				[-0.18, 0.12],
+			],
+			0.035,
+		),
+		mat(HC.x, HC.y, HC.z),
 		"paint",
 		A,
+		true,
 	);
-	// 2 bubble: a big dome with an antenna.
-	g.set({ helmet: 2 });
-	shell(0.255, 1.04);
-	visor(0.267, 1.02);
-	g.add(
-		cyl(0.012, 0.012, 0.22, 4),
-		mat(0.08, 1.36, -0.32, 0.3, 0, -0.25),
-		"darkMetal",
-	);
-	g.add(
-		new THREE.IcosahedronGeometry(0.04, 1),
-		mat(0.11, 1.46, -0.36),
-		"paint",
-		A,
-		false,
-	);
-	// 3 ears.
-	g.set({ helmet: 3 });
-	shell(0.22);
-	visor(0.232);
+	// 2 bubble: a big round dome with a ball antenna.
+	g.set({ helmet: 2 }).part(GROUP.head, OP.none, NECK);
+	const RB = 0.29;
+	const HB = HC.clone().add(v3(0, 0.03, 0));
+	head(g, RB, 0.9, 1.15, HB);
+	const base = onShell(RB, 0.4, 0.5, HB);
+	whip(g, base, base.clone().add(v3(0.06, 0.24, -0.06)), "ball", GROUP.head);
+	// 3 ears: two round-tipped ears with an accent lining.
+	g.set({ helmet: 3 }).part(GROUP.head, OP.none, NECK);
+	head(g, R, 0.62, 0.95);
 	for (const s of [-1, 1]) {
+		const base = onShell(R - 0.02, s * 0.5, 0.62);
+		const tip = base.clone().add(v3(s * 0.07, 0.15, -0.01));
+		g.add(limb(base, tip, 0.075, 0.018, 7, 2), I, "paint", H);
 		g.add(
-			cyl(0.0, 0.07, 0.13, 6),
-			mat(s * 0.13, 1.22, -0.29, 0, 0, s * -0.45),
-			"paint",
-			H,
-		);
-		g.add(
-			cyl(0.0, 0.04, 0.08, 6),
-			mat(s * 0.135, 1.215, -0.255, 0, 0, s * -0.45),
+			limb(
+				base.clone().add(v3(0, 0.01, 0.035)),
+				tip.clone().add(v3(-s * 0.012, -0.03, 0.03)),
+				0.045,
+				0.01,
+				6,
+				2,
+			),
+			I,
 			"paint",
 			A,
 		);
 	}
+	screen(g);
 	g.set();
+}
+
+/**
+ * 4 screen: a rounded, flat-fronted shell with a dark screen in an accent
+ * bezel, round ear pods, and a glowing face that changes with the moment
+ * (neutral eyes that blink, ^ ^ when celebrating, > < when hit, narrowed
+ * eyes when boosting or drifting hard).
+ */
+function screen(g: Gated) {
+	g.set({ helmet: 4 }).part(GROUP.head, OP.none, NECK);
+	const c = HC.clone().add(v3(0, 0.01, 0));
+	const FRONT = 0.19;
+	g.add(
+		blob(0.265, 0.25, 0.27, 0.78, 18, 12, (p) => {
+			if (p.z > FRONT) p.z = FRONT + (p.z - FRONT) * 0.2;
+		}),
+		mat(c.x, c.y, c.z),
+		"paint",
+		H,
+	);
+	const z = c.z + FRONT + 0.014;
+	g.add(slab(0.4, 0.27, 0.02, 0.1), mat(c.x, c.y - 0.01, z), "paint", A, true);
+	g.add(
+		slab(0.35, 0.22, 0.02, 0.08),
+		mat(c.x, c.y - 0.01, z + 0.008),
+		"ink",
+		0,
+		true,
+	);
+	for (const s of [-1, 1]) {
+		g.add(
+			cyl(0.075, 0.075, 0.07, 12),
+			mat(c.x + s * 0.255, c.y - 0.01, c.z - 0.01, 0, 0, Math.PI / 2),
+			"paint",
+			A,
+		);
+		g.add(
+			cyl(0.04, 0.04, 0.08, 8),
+			mat(c.x + s * 0.27, c.y - 0.01, c.z - 0.01, 0, 0, Math.PI / 2),
+			"darkMetal",
+		);
+	}
+	// The face, just proud of the screen.
+	const fz = z + 0.02;
+	const fy = c.y + 0.005;
+	const bar = (len: number, t: number) => slab(len, t, 0.006, t / 2);
+	for (const s of [-1, 1]) {
+		const x = c.x + s * 0.075;
+		g.part(GROUP.head, OP.face, [x, fy, fz]);
+		g.add(slab(0.05, 0.08, 0.006, 0.024), mat(x, fy, fz), "paint", GLOW, true);
+		// ^ ^
+		g.part(GROUP.head, OP.faceHappy, [x, fy, fz]);
+		for (const k of [-1, 1])
+			g.add(
+				bar(0.05, 0.018),
+				mat(x + k * 0.016, fy, fz, 0, 0, -k * 0.75),
+				"paint",
+				GLOW,
+				true,
+			);
+		// > < (pointing at each other)
+		g.part(GROUP.head, OP.faceHurt, [x, fy, fz]);
+		for (const k of [-1, 1])
+			g.add(
+				bar(0.05, 0.018),
+				mat(x, fy + k * 0.014, fz, 0, 0, s * k * 0.6),
+				"paint",
+				GLOW,
+				true,
+			);
+		// Narrowed eyes, inner ends down.
+		g.part(GROUP.head, OP.faceFocus, [x, fy, fz]);
+		g.add(
+			bar(0.062, 0.03),
+			mat(x, fy - 0.01, fz, 0, 0, s * 0.32),
+			"paint",
+			GLOW,
+			true,
+		);
+	}
+	// A little smile when happy.
+	g.part(GROUP.head, OP.faceHappy, [c.x, fy - 0.06, fz]);
+	g.add(
+		new THREE.TorusGeometry(0.03, 0.007, 3, 8, Math.PI),
+		mat(c.x, fy - 0.05, fz, 0, 0, Math.PI),
+		"paint",
+		GLOW,
+		true,
+	);
 }
 
 /** Every body, helmet, driver, decal and number plate in one geometry. */
@@ -602,28 +1265,34 @@ export function buildBody(): THREE.BufferGeometry {
 	const g = new Gated(BODY_SLOTS);
 	// Shared: chassis tray, axles, seat, steering.
 	// Narrow enough that steered front wheels clear it.
-	g.add(box(0.66, 0.1, 1.85), mat(0, 0.15, 0), "darkMetal");
+	g.add(box(0.66, 0.1, 1.85), mat(0, 0.15, 0), "darkMetal", 0, true);
 	g.add(
-		cyl(0.04, 0.04, 1.3, 5),
+		cyl(0.04, 0.04, 1.3, 6),
 		mat(0, REAR_R, -0.62, 0, 0, Math.PI / 2),
 		"darkMetal",
 	);
 	g.add(
-		cyl(0.035, 0.035, 1.2, 5),
+		cyl(0.035, 0.035, 1.2, 6),
 		mat(0, FRONT_R, 0.66, 0, 0, Math.PI / 2),
 		"darkMetal",
 	);
-	g.add(box(0.48, 0.1, 0.44), mat(0, 0.27, -0.22), "seat");
-	g.add(box(0.5, 0.56, 0.1), mat(0, 0.52, -0.47, -0.25, 0, 0), "seat");
+	g.add(rbox(0.5, 0.1, 0.44, 0.04), mat(0, 0.27, -0.22), "seat");
+	g.add(rbox(0.52, 0.56, 0.1, 0.045), mat(0, 0.52, -0.5, -0.25, 0, 0), "seat");
 	g.add(
-		cyl(0.025, 0.025, 0.48, 5),
-		mat(0, 0.45, 0.48, -0.85, 0, 0),
+		cyl(0.025, 0.025, 0.46, 6),
+		mat(0, 0.45, 0.5, -0.85, 0, 0),
 		"darkMetal",
 	);
 	g.add(
-		new THREE.TorusGeometry(0.14, 0.03, 4, 10),
-		mat(0, 0.64, 0.3, -0.55, 0, 0),
+		new THREE.TorusGeometry(0.14, 0.028, 4, 12),
+		mat(0, 0.645, 0.3, -0.55, 0, 0),
 		"seat",
+	);
+	g.add(
+		cyl(0.045, 0.045, 0.03, 8),
+		mat(0, 0.64, 0.3, Math.PI / 2 - 0.55, 0, 0),
+		"paint",
+		A,
 	);
 	classic(g);
 	bubble(g);
@@ -637,41 +1306,88 @@ export function buildBody(): THREE.BufferGeometry {
 /** Unit wheel (radius 1, width 1 along x), all styles; scaled per instance. */
 export function buildWheel(): THREE.BufferGeometry {
 	const g = new Gated(WHEEL_SLOTS);
-	const side = (r: number, w: number, color: ColorName, ch: Ch = 0, seg = 10) =>
+	/** A disc on the axis, `w` wide in x. */
+	const disc = (r: number, w: number, color: ColorName, ch: Ch = 0, seg = 16) =>
 		g.add(cyl(r, r, w, seg), mat(0, 0, 0, 0, 0, Math.PI / 2), color, ch);
-	side(1, 1, "tyre", 0, 12);
-	// 0 classic: paint rim, chrome hub, tread blocks.
+	/** Something repeated `n` times around the axle. */
+	const around = (
+		n: number,
+		geo: () => THREE.BufferGeometry,
+		r: number,
+		color: ColorName,
+		ch: Ch = 0,
+		x = 0,
+		flat = false,
+		phase = 0,
+	) => {
+		for (let k = 0; k < n; k++) {
+			const a = ((k + phase) / n) * Math.PI * 2;
+			g.add(
+				geo(),
+				mat(x, Math.cos(a) * r, Math.sin(a) * r, a),
+				color,
+				ch,
+				flat,
+			);
+		}
+	};
+	// Shared: a round-shouldered tyre.
+	g.add(
+		wheelLathe(
+			[
+				[0.6, -0.47],
+				[0.88, -0.5],
+				[1.0, -0.37],
+				[1.0, 0.37],
+				[0.88, 0.5],
+				[0.6, 0.47],
+			],
+			16,
+		),
+		I,
+		"tyre",
+	);
+	// 0 classic: paint dish, five chrome spokes and a hub nut.
 	g.set({ wheel: 0 });
-	side(0.58, 1.04, "paint", A, 8);
-	side(0.22, 1.1, "chrome", 0, 6);
-	for (let k = 0; k < 8; k++) {
-		const a = (k / 8) * Math.PI * 2;
+	disc(0.62, 0.9, "paint", A, 14);
+	around(5, () => box(1.0, 0.38, 0.1), 0.32, "darkMetal", 0, 0, true);
+	disc(0.2, 1.08, "chrome", 0, 6);
+	// 1 disc: a slick with a flat aero cap and a contrasting ring.
+	g.set({ wheel: 1 });
+	disc(0.66, 0.96, "paint", A, 16);
+	for (const s of [-1, 1])
 		g.add(
-			box(0.9, 0.16, 0.3),
-			mat(0, Math.cos(a) * 0.98, Math.sin(a) * 0.98, a),
-			"tyreSide",
+			new THREE.TorusGeometry(0.46, 0.03, 3, 16),
+			mat(s * 0.47, 0, 0, 0, Math.PI / 2, 0),
+			"white",
+		);
+	disc(0.28, 1.08, "paint", P, 12);
+	// 2 spokes: a dark deep rim with six thin chrome spokes.
+	g.set({ wheel: 2 });
+	disc(0.64, 0.86, "darkMetal", 0, 16);
+	around(6, () => box(0.9, 0.46, 0.06), 0.38, "chrome", 0, 0, true);
+	for (const s of [-1, 1]) {
+		g.add(
+			new THREE.TorusGeometry(0.6, 0.04, 3, 16),
+			mat(s * 0.44, 0, 0, 0, Math.PI / 2, 0),
+			"chrome",
 		);
 	}
-	// 1 disc: slick with a flat cap.
-	g.set({ wheel: 1 });
-	side(0.74, 1.05, "paint", A, 12);
-	side(0.3, 1.1, "paint", P, 8);
-	// 2 spokes.
-	g.set({ wheel: 2 });
-	side(0.66, 1.03, "darkMetal", 0, 12);
-	for (let k = 0; k < 5; k++)
-		g.add(box(1.07, 0.6, 0.12), mat(0, 0, 0, (k / 5) * Math.PI * 2), "chrome");
-	side(0.2, 1.12, "paint", P, 8);
-	// 3 chunky: big knobs.
+	disc(0.22, 1.1, "paint", P, 10);
+	// 3 chunky: deep dish, bolts and big staggered knobs.
 	g.set({ wheel: 3 });
-	side(0.5, 1.04, "paint", A, 6);
-	side(0.18, 1.1, "darkMetal", 0, 6);
-	for (let k = 0; k < 10; k++) {
-		const a = (k / 10) * Math.PI * 2;
+	disc(0.52, 0.92, "paint", A, 10);
+	disc(0.26, 1.0, "metal", 0, 6);
+	disc(0.15, 1.1, "darkMetal", 0, 6);
+	for (let k = 0; k < 12; k++) {
+		const a = (k / 12) * Math.PI * 2;
+		const x = k % 2 ? 0.18 : -0.18;
 		g.add(
-			box(1.02, 0.2, 0.3),
-			mat(0, Math.cos(a) * 0.95, Math.sin(a) * 0.95, a),
+			box(0.5, 0.14, 0.3),
+			mat(x, Math.cos(a) * 0.97, Math.sin(a) * 0.97, a),
 			"tyreSide",
+			0,
+			true,
 		);
 	}
 	g.set();
@@ -694,13 +1410,20 @@ export function gatedCopy(
 ): THREE.BufferGeometry {
 	const sel = geo.getAttribute("ksel");
 	const opt = geo.getAttribute("kopt");
-	const keep: number[] = [];
-	for (let i = 0; i < sel.count; i++) {
+	const shown = (i: number) => {
 		let d = -opt.getX(i);
 		for (let k = 0; k < 4; k++) d += sel.getComponent(i, k) * (look[k] ?? 0);
 		const bit = opt.getY(i);
 		const on = bit === 0 || Math.floor(mask / bit) % 2 === 1;
-		if (Math.abs(d) < 0.5 && on) keep.push(i);
+		return Math.abs(d) < 0.5 && on;
+	};
+	const idx = geo.index;
+	const count = idx ? idx.count : sel.count;
+	const at = (j: number) => (idx ? idx.getX(j) : j);
+	const keep: number[] = [];
+	for (let t = 0; t + 2 < count; t += 3) {
+		const a = at(t);
+		if (shown(a)) keep.push(a, at(t + 1), at(t + 2));
 	}
 	const out = new THREE.BufferGeometry();
 	for (const [name, size] of [

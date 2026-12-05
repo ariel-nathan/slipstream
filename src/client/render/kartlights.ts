@@ -17,6 +17,15 @@ const TAIL: [number, number, number][] = [
 	[-0.46, 0.55, -1.0],
 	[0.46, 0.55, -1.0],
 ];
+/** Lamp anchors of one kart's body (kart space, mirrored in x). */
+export interface LampAnchors {
+	head: readonly [number, number, number];
+	tail: readonly [number, number, number];
+	/** Lamp box size, 1 = the default box. */
+	lamp: number;
+}
+/** Kart `i`'s body matrix as drawn this frame into `out`, and its lamps. */
+export type BodyFrameOf = (i: number, out: THREE.Matrix4) => LampAnchors;
 const HEAD_COL = new THREE.Color(1.0, 0.96, 0.85);
 const TAIL_COL = new THREE.Color(1.0, 0.12, 0.08);
 const CONE_LEN = 15;
@@ -27,11 +36,15 @@ export interface KartLights {
 	/**
 	 * Draw lights for `karts` at night level `level` (0 hides everything).
 	 * `drafted[i]`: some kart is in kart i's slipstream right now.
+	 * `frameOf`: the drawn body of each kart; lamps then sit on that body's
+	 * own anchors and follow its drift, spin, lean and bob. Without it they
+	 * use fixed offsets on the sim pose.
 	 */
 	update(
 		karts: readonly KartView[],
 		level: number,
 		drafted: readonly boolean[],
+		frameOf?: BodyFrameOf,
 	): void;
 	prime(): void;
 	dispose(): void;
@@ -60,6 +73,9 @@ export function createKartLights(mats: GlowMaterials): KartLights {
 	const hide = new THREE.Matrix4().makeScale(0, 0, 0);
 	const basis = new THREE.Matrix4();
 	const m = new THREE.Matrix4();
+	const body = new THREE.Matrix4();
+	const sc = new THREE.Vector3();
+	const tail = new THREE.Vector3();
 	const x = new THREE.Vector3();
 	const y = new THREE.Vector3();
 	const z = new THREE.Vector3();
@@ -72,7 +88,24 @@ export function createKartLights(mats: GlowMaterials): KartLights {
 			.addScaledVector(y, o[1])
 			.addScaledVector(z, o[2]);
 
-	const update: KartLights["update"] = (karts, level, drafted) => {
+	/** Lamp `o` (mirrored to side `side`) on the drawn body, into `out`. */
+	const onBody = (
+		o: readonly [number, number, number],
+		side: number,
+		out: THREE.Vector3,
+	) => out.set(o[0] * side, o[1], o[2]).applyMatrix4(body);
+
+	/** A lamp box at `o`: turned and sized with the body when there is one. */
+	const lampAt = (
+		fx: LampAnchors | undefined,
+		size: number,
+		o: THREE.Vector3,
+	) =>
+		fx
+			? m.copy(body).scale(sc.setScalar(size)).setPosition(o)
+			: m.copy(basis).setPosition(o);
+
+	const update: KartLights["update"] = (karts, level, drafted, frameOf) => {
 		// Lamps glow from dusk on; tail streaks only once it is properly dark.
 		const on = level > 0.02;
 		const streakAmt = Math.max(0, Math.min(1, (level - 0.4) / 0.4));
@@ -96,26 +129,33 @@ export function createKartLights(mats: GlowMaterials): KartLights {
 			x.crossVectors(y, z);
 			basis.makeBasis(x, y, z);
 			const blink = k.ghost ? 0.4 : 1;
+			const fx = frameOf?.(i, body);
+			const size = fx?.lamp ?? 1;
 			for (let j = 0; j < 2; j++) {
-				at(k, HEAD[j] as [number, number, number], p);
-				lamps.mesh.setMatrixAt(i * 4 + j, m.copy(basis).setPosition(p));
+				const side = j === 0 ? -1 : 1;
+				if (fx) onBody(fx.head, side, p);
+				else at(k, HEAD[j] as [number, number, number], p);
+				lamps.mesh.setMatrixAt(i * 4 + j, lampAt(fx, size, p));
 				la.set(
 					[HEAD_COL.r, HEAD_COL.g, HEAD_COL.b, 3.5 * level * blink],
 					(i * 4 + j) * 4,
 				);
-				at(k, TAIL[j] as [number, number, number], p);
-				lamps.mesh.setMatrixAt(i * 4 + 2 + j, m.copy(basis).setPosition(p));
+				if (fx) onBody(fx.tail, side, tail);
+				else at(k, TAIL[j] as [number, number, number], tail);
+				lamps.mesh.setMatrixAt(i * 4 + 2 + j, lampAt(fx, size, tail));
 				const hot = drafted[i] ? 1.6 : 1;
 				la.set(
 					[TAIL_COL.r, TAIL_COL.g, TAIL_COL.b, 2.2 * level * hot * blink],
 					(i * 4 + 2 + j) * 4,
 				);
-				// Streak: longer with speed, much longer when drafted.
+				// Streak: from the tail lamp, back along the travel heading (not
+				// the body, so a spinning kart doesn't swing it round); longer
+				// with speed, much longer when drafted.
 				const len = Math.min(2.2, k.speed * 0.045) * (drafted[i] ? 1.8 : 1);
 				if (len * streakAmt < 0.2) streaks.mesh.setMatrixAt(i * 2 + j, hide);
 				else {
-					m.copy(basis).scale(p.set(1, 1, len * streakAmt));
-					m.setPosition(at(k, TAIL[j] as [number, number, number], p));
+					m.copy(basis).scale(p.set(size, size, len * streakAmt));
+					m.setPosition(tail);
 					streaks.mesh.setMatrixAt(i * 2 + j, m);
 				}
 				sa.set(
