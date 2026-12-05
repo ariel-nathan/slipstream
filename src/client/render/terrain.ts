@@ -169,11 +169,16 @@ function naturalHeight(
 	return base + (hills + bumps) * nearCalm + peaks;
 }
 
-export function createTerrain(
+/**
+ * Builds the terrain in small steps (a generator: every `yield` is a point
+ * where the caller may hand the main thread back), so a new track never
+ * blocks a frame for the ~50 ms the full grid takes.
+ */
+export function* buildTerrain(
 	info: TrackInfo,
 	mats: TerrainMaterials,
 	quality: Quality,
-): Terrain {
+): Generator<void, Terrain, void> {
 	const seed = info.track.seed;
 	const margin = quality === "high" ? 520 : 380;
 	const minX = info.minX - margin;
@@ -205,6 +210,7 @@ export function createTerrain(
 			}
 			coarse[j * CN + i] = Math.sqrt(best);
 		}
+		if ((j & 7) === 7) yield;
 	}
 	const farDist = (x: number, z: number) => {
 		const fx = clamp(((x - minX) / sx) * (CN - 1), 0, CN - 1.001);
@@ -224,6 +230,7 @@ export function createTerrain(
 	const r = rng(seed * 31 + 7);
 	let lake: Lake | null = null;
 	for (let tries = 0; tries < 150 && !lake; tries++) {
+		if ((tries & 7) === 7) yield;
 		const x = minX + margin * 0.6 + r() * (sx - margin * 1.2);
 		const z = minZ + margin * 0.6 + r() * (sz - margin * 1.2);
 		const fd = farDist(x, z);
@@ -291,6 +298,7 @@ export function createTerrain(
 			terr[k * 2] = near;
 			terr[k * 2 + 1] = sand;
 		}
+		yield;
 	}
 	// Interpolation between grid vertices can still rise above the road where
 	// it is banked or dips between them (mostly on the coarse low grid): push
@@ -319,6 +327,7 @@ export function createTerrain(
 						if ((heights[k] as number) > limit) heights[k] = limit;
 					}
 				}
+				if ((i & 127) === 127) yield;
 			}
 		}
 		for (let k = 0; k < vx * vz; k++) pos[k * 3 + 1] = heights[k] as number;
@@ -339,12 +348,54 @@ export function createTerrain(
 			idx[o++] = c;
 			idx[o++] = d;
 		}
+		if ((j & 31) === 31) yield;
 	}
+	// Same as BufferGeometry.computeVertexNormals() (area-weighted face
+	// normals, summed per vertex in index order), but in steps.
+	const nrm = new Float32Array(vx * vz * 3);
+	const faces = idx.length / 3;
+	const facesPerStep = nx * 2 * 8;
+	for (let f0 = 0; f0 < faces; f0 += facesPerStep) {
+		const f1 = Math.min(faces, f0 + facesPerStep);
+		for (let f = f0; f < f1; f++) {
+			const a = (idx[f * 3] as number) * 3;
+			const b = (idx[f * 3 + 1] as number) * 3;
+			const c = (idx[f * 3 + 2] as number) * 3;
+			const bx = pos[b] as number;
+			const by = pos[b + 1] as number;
+			const bz = pos[b + 2] as number;
+			const cbx = (pos[c] as number) - bx;
+			const cby = (pos[c + 1] as number) - by;
+			const cbz = (pos[c + 2] as number) - bz;
+			const abx = (pos[a] as number) - bx;
+			const aby = (pos[a + 1] as number) - by;
+			const abz = (pos[a + 2] as number) - bz;
+			const fx = cby * abz - cbz * aby;
+			const fy = cbz * abx - cbx * abz;
+			const fz = cbx * aby - cby * abx;
+			for (const v of [a, b, c]) {
+				nrm[v] = (nrm[v] as number) + fx;
+				nrm[v + 1] = (nrm[v + 1] as number) + fy;
+				nrm[v + 2] = (nrm[v + 2] as number) + fz;
+			}
+		}
+		yield;
+	}
+	for (let k = 0; k < nrm.length; k += 3) {
+		const x = nrm[k] as number;
+		const y = nrm[k + 1] as number;
+		const z = nrm[k + 2] as number;
+		const inv = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
+		nrm[k] = x * inv;
+		nrm[k + 1] = y * inv;
+		nrm[k + 2] = z * inv;
+	}
+	yield;
 	const geo = new THREE.BufferGeometry();
 	geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+	geo.setAttribute("normal", new THREE.BufferAttribute(nrm, 3));
 	geo.setAttribute("terr", new THREE.BufferAttribute(terr, 2));
 	geo.setIndex(new THREE.BufferAttribute(idx, 1));
-	geo.computeVertexNormals();
 	geo.computeBoundingSphere();
 
 	const group = new THREE.Group();
