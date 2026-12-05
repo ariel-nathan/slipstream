@@ -91,7 +91,7 @@ Desktop first (keyboard and gamepad). Mobile works from day one on the Low prese
 1. ✅ Solo time trial on one seeded track: kart feel, drift boost, toon look, 120 fps.
 2. ✅ Bots, the full race loop (countdown, laps, results), and ghost racers (your best flying lap per track, stored locally, with live splits).
 3. ✅ 12-kart online rooms over WebTransport (WebSocket fallback), with invite codes and links. Runs against a local room server; public hosting is still undecided. No pre-race lobby yet: joiners spectate until the next race.
-4. In progress. Done: a small set of original items (Gust, Eddy, Tailwind; see Items), and more tracks: each seed picks an environment (meadow, canyon, alpine, coast) and a layout family (classic, speedway, technical), and broadcast-camera replays. The room records each race's inputs plus a world keyframe every 5 s (about 130 KB a minute, current and previous race only) and serves it in chunks; the client seeks by decoding the nearest keyframe and stepping. Still to come: maybe a track editor.
+4. ✅ A small set of original items (Gust, Eddy, Tailwind; see Items); more tracks (each seed picks an environment: meadow, canyon, alpine or coast, and a layout: classic, speedway or technical), plus a daily track; and broadcast-camera replays (the room records every input plus a keyframe every 5 s, about 130 KB a minute, for the current and previous race; seeking decodes the nearest keyframe and steps forward). A track editor is still a maybe and isn't scheduled.
 
 ### Later (backlog, not scheduled)
 
