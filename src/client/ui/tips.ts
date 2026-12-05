@@ -7,13 +7,12 @@
 import type { Device } from "../input/index.ts";
 import { h } from "./dom.ts";
 
-export type TipId = "start" | "go" | "drift" | "boost" | "slip" | "reset";
+export type TipId = "start" | "go" | "drift" | "boost" | "reset";
 export const TIP_IDS: readonly TipId[] = [
 	"start",
 	"go",
 	"drift",
 	"boost",
-	"slip",
 	"reset",
 ];
 
@@ -37,10 +36,9 @@ export interface TipFrame {
 	drift: number;
 	driftLevel: number;
 	boosting: boolean;
-	draft: number;
 	/** A sharp corner (drift-worthy) is just ahead. */
 	sharpAhead: boolean;
-	/** Seconds stuck (barely moving forward). */
+	/** Seconds stuck (driving but barely moving forward). */
 	stuck: number;
 	/** Seconds going the wrong way. */
 	wrongWay: number;
@@ -81,8 +79,6 @@ function content(id: TipId, d: Device): (Node | string)[] {
 			];
 		case "boost":
 			return ["Release to boost — longer drifts charge bigger boosts"];
-		case "slip":
-			return ["Tuck in behind a kart to slipstream"];
 		case "reset":
 			return d === "touch"
 				? ["Stuck? You'll be put back on the track in a moment"]
@@ -186,16 +182,14 @@ export class Tips {
 				(a === "go" && f.accel) ||
 				(a === "drift" && f.drift !== 0) ||
 				(a === "boost" && released) ||
-				(a === "slip" && f.draft < 0.05 && f.boosting) ||
 				(a === "reset" && f.reset);
 			// No longer relevant, but not done by the player: just fade.
 			const moot =
-				(a === "slip" && f.draft < 0.05 && !f.boosting) ||
-				(a === "reset" &&
-					this.age > 3 &&
-					f.stuck === 0 &&
-					f.wrongWay === 0 &&
-					f.speed > 12);
+				a === "reset" &&
+				this.age > 3 &&
+				f.stuck === 0 &&
+				f.wrongWay === 0 &&
+				f.speed > 12;
 			if (done) this.markDone();
 			else if (this.age > LIFE || !f.racing || (moot && this.age > MIN_SHOW))
 				this.hide();
@@ -237,9 +231,7 @@ export class Tips {
 						? "drift"
 						: want("boost") && ((f.drift !== 0 && f.driftLevel >= 1) || fizzled)
 							? "boost"
-							: want("slip") && f.draft > 0.2 && f.speed > 8 && f.accel
-								? "slip"
-								: null;
+							: null;
 		if (pick) this.show(pick, f.device, true);
 	}
 

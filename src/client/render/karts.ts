@@ -1,7 +1,7 @@
 // Procedural low-poly karts: one instanced body mesh (chassis + driver) and
 // one instanced wheel mesh for all 12 karts. Paint comes from a per-instance
 // attribute, so all karts share one material/program. Also drives the kart
-// effects (sparks, smoke, flames, trails, slipstream lines, bump puffs).
+// effects (sparks, smoke, flames, trails, bump puffs).
 import * as THREE from "three/webgpu";
 import type { KartView } from "../../sim/index.ts";
 import { GeoBuilder, mat } from "./geom.ts";
@@ -226,7 +226,6 @@ interface KartFx {
 	smokeAcc: number;
 	flameAcc: number;
 	trailAcc: number;
-	airAcc: number;
 	bumpCd: number;
 	/** Seconds of stalled-engine smoke left. */
 	stallT: number;
@@ -330,7 +329,6 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 		smokeAcc: 0,
 		flameAcc: 0,
 		trailAcc: 0,
-		airAcc: 0,
 		bumpCd: 0,
 		stallT: 0,
 		stallAcc: 0,
@@ -540,36 +538,6 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 				}
 			}
 			s.wasBoost = k.boosting;
-			if (k.draft > 0.3 && k.speed > 8) {
-				s.airAcc += dt * 40 * (k.draft - 0.2) * fx.rate;
-				while (s.airAcc >= 1) {
-					s.airAcc -= 1;
-					const a = Math.random() * Math.PI * 2;
-					const rr = 0.9 + Math.random() * 0.7;
-					const p = local(
-						_base,
-						Math.cos(a) * rr,
-						0.7 + Math.sin(a) * rr * 0.6,
-						2.2 + Math.random() * 1.5,
-					);
-					fx.spawnGlow({
-						x: p.x,
-						y: p.y,
-						z: p.z,
-						vx: s.vx * 0.55,
-						vy: s.vy * 0.55,
-						vz: s.vz * 0.55,
-						r: 0.55,
-						g: 0.65,
-						b: 0.8,
-						size: 0.018,
-						life: 0.35,
-						stretch: 0.09,
-						gravity: 0,
-						drag: 0,
-					});
-				}
-			}
 			if (s.stallT > 0) {
 				// Stalled engine: grey coughs out of the exhausts.
 				s.stallT -= rdt;

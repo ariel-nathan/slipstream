@@ -17,7 +17,6 @@ export interface HudState {
 	drift: number;
 	driftLevel: number;
 	boosting: boolean;
-	draft: number;
 	wrongWay: boolean;
 }
 
@@ -51,8 +50,6 @@ export class Hud {
 	private pips: HTMLElement;
 	private pipLevel = -1;
 	private pipOn: Flag;
-	private slip: Flag;
-	private slipP: Prop;
 	private wrong: Flag;
 	private countdownEl: HTMLDivElement;
 	private bannerEl: HTMLDivElement;
@@ -101,14 +98,6 @@ export class Hud {
 			h("div", "kmh", kmh, h("span", "kmh-u", "km/h")),
 			this.pips,
 		);
-		const slipBar = h("b");
-		const slip = h(
-			"div",
-			"slip",
-			h("span", "slip-chev", "»"),
-			h("span", "slip-t", "Slipstream"),
-			h("span", "slip-bar", slipBar),
-		);
 		const wrong = h("div", "wrongway", h("span", "ww-icon", "↺"), "Wrong way");
 		this.countdownEl = h("div", "countdown");
 		this.bannerEl = h("div", "banner");
@@ -134,7 +123,6 @@ export class Hud {
 			),
 			h("div", "hud-bl", this.minimap.el),
 			h("div", "hud-br", this.speedo),
-			slip,
 			wrong,
 			this.countdownEl,
 			this.bannerEl,
@@ -155,8 +143,6 @@ export class Hud {
 		this.arc = new Prop(fill as unknown as HTMLElement, "stroke-dashoffset");
 		this.boost = new Flag(this.speedo, "boost");
 		this.pipOn = new Flag(this.pips, "on");
-		this.slip = new Flag(slip, "on");
-		this.slipP = new Prop(slipBar, "transform");
 		this.wrong = new Flag(wrong, "on");
 		this.fpsText = new Text(this.fpsEl);
 		this.fpsOn = new Flag(this.fpsEl, "on");
@@ -200,10 +186,6 @@ export class Hud {
 			this.pipLevel = lvl;
 			this.pips.dataset.level = String(lvl);
 		}
-		const drafting = s.draft > 0.02;
-		this.slip.set(drafting);
-		if (drafting)
-			this.slipP.set(`scaleX(${(Math.round(s.draft * 50) / 50).toFixed(2)})`);
 		this.wrong.set(s.wrongWay);
 	}
 

@@ -88,7 +88,6 @@ export class FaustAudio implements Backend, Synth {
 	private prevLevel = 0;
 	private lastLevel = 0;
 	private prevDrift = 0;
-	private prevDraft = 0;
 	private prevBoost = false;
 	private prevBump = 0;
 	private lastBumpAt = -1;
@@ -231,7 +230,6 @@ export class FaustAudio implements Backend, Synth {
 		this.glide("slip", amt * MIX.drift, t, drifting ? 0.05 : 0.08);
 
 		// ---- Air
-		this.glide("draft", p ? clamp01(p.draft) * MIX.wind : 0, t, 0.12);
 		this.glide(
 			"air",
 			this.engineOn * MIX.air * 0.22 * Math.min(1.3, s) ** 2,
@@ -247,7 +245,6 @@ export class FaustAudio implements Backend, Synth {
 			if (boost && (!this.prevBoost || released)) {
 				let g = 0.7;
 				if (released) g = DRIFT_HIT[this.lastLevel] ?? 0.7;
-				else if (this.prevDraft > 0.6) g = 0.72;
 				else if (this.pendingStart && t - this.pendingStart.at < 0.6)
 					g = this.pendingStart.result === "perfect" ? 0.9 : 0.62;
 				this.pendingStart = null;
@@ -260,7 +257,6 @@ export class FaustAudio implements Backend, Synth {
 			this.prevBump = p.bump;
 			this.lastLevel = p.drift !== 0 ? level : 0;
 			this.prevDrift = p.drift;
-			this.prevDraft = p.draft;
 		} else if (this.prevBoost) this.set("boosting", 0, this.now);
 		this.prevLevel = level;
 		this.prevBoost = boost;

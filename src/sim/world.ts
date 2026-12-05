@@ -1,6 +1,6 @@
 /**
  * The race simulation: arcade kart physics on the track surface, drift boosts,
- * slipstream, kart-kart and wall collisions, laps/gates/placing.
+ * kart-kart and wall collisions, laps/gates/placing.
  * Deterministic: fixed DT, sim math only (see math.ts), no hidden state
  * outside World (module scratch is fully rewritten every call).
  */
@@ -53,12 +53,18 @@ import {
 const GRAVITY = 14;
 /** Fraction of along-slope gravity applied while grounded (arcade: hills matter a bit). */
 const SLOPE_GRAVITY = 0.6;
+/**
+ * Below this speed (m/s) a grounded kart that isn't driving (no throttle or
+ * reverse, or both pedals) stops dead and holds on a slope, as long as the
+ * slope's pull is within COAST friction: no creeping downhill.
+ */
+const HOLD_SPEED = 0.5;
 const KART_RADIUS = 1.1;
 const KART_HALF_WIDTH = 0.8;
 const KART_RESTITUTION = 0.35;
 /** Inverse-mass factor for being pushed forward (vs 1 sideways or backward). */
 const PUSH_FORWARD_GIVE = 0.2;
-/** Speed (m/s) a kart off the throttle can at most be shoved up to (well under DRAFT_MIN_SPEED). */
+/** Speed (m/s) a kart off the throttle can at most be shoved up to. */
 const PUSH_IDLE_MAX = 4;
 const WALL_BOUNCE = 0.3;
 const WALL_SCRUB = 0.4;
@@ -73,13 +79,6 @@ const DRIFT_STEER_MIN = 0.3;
 /** Speed scrub (fraction/s) from sliding: gentle while drifting, heavy when sideways. */
 const SLIDE_SCRUB = 0.18;
 const SIDEWAYS_SCRUB = 5;
-const DRAFT_RANGE = 14;
-const DRAFT_TAN = 0.268; // tan(15 degrees)
-const DRAFT_MIN_SPEED = 10;
-const DRAFT_CHARGE_TIME = 1.2;
-const DRAFT_DECAY_TIME = 0.5;
-const DRAFT_TOP_SPEED_BONUS = 0.07;
-const DRAFT_BOOST_TICKS = Math.round(0.6 * TICK_RATE);
 const GRACE_TICKS = Math.round(1.5 * TICK_RATE);
 const STUCK_SPEED = 1.5;
 const STUCK_TICKS = 3 * TICK_RATE;
@@ -96,7 +95,6 @@ const S = emptyTrackSample();
 const proj: TrackProjection = { s: 0, lateral: 0, height: 0 };
 const order: number[] = [];
 const prevS: number[] = [];
-const inCone: boolean[] = [];
 
 function newKart(id: number): KartState {
 	return {
@@ -123,7 +121,6 @@ function newKart(id: number): KartState {
 		place: id + 1,
 		finishTick: -1,
 		air: 0,
-		draft: 0,
 		bump: 0,
 		buttons: 0,
 		driftCharge: 0,
@@ -386,6 +383,7 @@ function drive(k: KartState, input: Input, track: Track): void {
 		vf = nvf;
 	}
 
+	let hold = false;
 	if (contact) {
 		// Grip: rotate the velocity toward the heading (magnitude kept), then scrub.
 		const g = k.drift !== 0 ? DRIFT_GRIP : GRIP;
@@ -403,8 +401,7 @@ function drive(k: KartState, input: Input, track: Track): void {
 
 		// Engine / brakes.
 		const boosting = k.boost > 0;
-		let vmax = VMAX * (1 + DRAFT_TOP_SPEED_BONUS * k.draft);
-		if (boosting) vmax *= BOOST_MULT;
+		const vmax = boosting ? VMAX * BOOST_MULT : VMAX;
 		let a = 0;
 		if (brake && !accel) {
 			if (vf > 0.3) a = -BRAKE;
@@ -421,6 +418,19 @@ function drive(k: KartState, input: Input, track: Track): void {
 			if (Math.abs(a * DT) > Math.abs(vf)) a = -vf / DT;
 		}
 		vf += a * DT;
+		// Parked: static friction holds the kart against the slope.
+		const pull =
+			GRAVITY * SLOPE_GRAVITY * ny * Math.sqrt(Math.max(0, 1 - ny * ny));
+		hold =
+			k.air === 0 &&
+			!boosting &&
+			accel === brake &&
+			pull <= COAST &&
+			vf * vf + vs * vs < HOLD_SPEED * HOLD_SPEED;
+		if (hold) {
+			vf = 0;
+			vs = 0;
+		}
 	}
 	if (k.boost > 0) k.boost--;
 
@@ -430,14 +440,15 @@ function drive(k: KartState, input: Input, track: Track): void {
 	k.vz = fz * vf + rz * vs + nz * vn;
 	if (k.air === 0) {
 		// Normal component pulls into the road (snapped away by constrain);
-		// along-slope component is scaled down.
+		// along-slope component is scaled down (and cancelled while holding).
 		const gn = -GRAVITY * ny;
+		const sg = hold ? 0 : SLOPE_GRAVITY;
 		const tx = GRAVITY * ny * nx;
 		const ty = -GRAVITY + GRAVITY * ny * ny;
 		const tz = GRAVITY * ny * nz;
-		k.vx += (nx * gn + tx * SLOPE_GRAVITY) * DT;
-		k.vy += (ny * gn + ty * SLOPE_GRAVITY) * DT;
-		k.vz += (nz * gn + tz * SLOPE_GRAVITY) * DT;
+		k.vx += (nx * gn + tx * sg) * DT;
+		k.vy += (ny * gn + ty * sg) * DT;
+		k.vz += (nz * gn + tz * sg) * DT;
 	} else {
 		k.vy -= GRAVITY * DT;
 	}
@@ -467,10 +478,9 @@ function cancelDrift(k: KartState): void {
 	k.driftLock = 1;
 }
 
-/** Kart-kart collisions (circles) and slipstream detection. */
+/** Kart-kart collisions (circles). */
 function interact(karts: KartState[]): void {
 	const n = karts.length;
-	for (let i = 0; i < n; i++) inCone[i] = false;
 	const minD = 2 * KART_RADIUS;
 	for (let i = 0; i < n; i++) {
 		const a = karts[i] as KartState;
@@ -481,10 +491,6 @@ function interact(karts: KartState[]): void {
 			const dz = b.z - a.z;
 			if (dy > 2.5 || dy < -2.5) continue;
 			const d2 = dx * dx + dz * dz;
-			if (d2 > DRAFT_RANGE * DRAFT_RANGE) continue;
-			// Slipstream both ways.
-			if (!inCone[i] && draftCone(a, b, dx, dz)) inCone[i] = true;
-			if (!inCone[j] && draftCone(b, a, -dx, -dz)) inCone[j] = true;
 			if (d2 >= minD * minD || a.grace > 0 || b.grace > 0) continue;
 			let d = Math.sqrt(d2);
 			let ux: number;
@@ -517,19 +523,6 @@ function interact(karts: KartState[]): void {
 				if (hit > a.bump) a.bump = hit;
 				if (hit > b.bump) b.bump = hit;
 			}
-		}
-	}
-	for (let i = 0; i < n; i++) {
-		const k = karts[i] as KartState;
-		// (A shoved kart off the throttle can't reach DRAFT_MIN_SPEED: see shove.)
-		if (inCone[i] && k.grace === 0 && k.boost === 0) {
-			k.draft += DT / DRAFT_CHARGE_TIME;
-			if (k.draft >= 1) {
-				k.draft = 0;
-				k.boost = Math.max(k.boost, DRAFT_BOOST_TICKS);
-			}
-		} else {
-			k.draft = Math.max(0, k.draft - DT / DRAFT_DECAY_TIME);
 		}
 	}
 }
@@ -577,25 +570,6 @@ function shove(k: KartState, jx: number, jz: number): void {
 		k.vx *= lim / sp1;
 		k.vz *= lim / sp1;
 	}
-}
-
-/** Is `me` in the slipstream of `lead` (offset dx,dz from me to lead)? */
-function draftCone(
-	me: KartState,
-	lead: KartState,
-	dx: number,
-	dz: number,
-): boolean {
-	const fx = sin(me.yaw);
-	const fz = cos(me.yaw);
-	const along = dx * fx + dz * fz;
-	if (along < 1.5) return false;
-	const side = dx * fz - dz * fx;
-	if (side > along * DRAFT_TAN || side < -along * DRAFT_TAN) return false;
-	const ms = me.vx * fx + me.vz * fz;
-	if (ms < DRAFT_MIN_SPEED) return false;
-	const ls = lead.vx * fx + lead.vz * fz;
-	return ls >= DRAFT_MIN_SPEED;
 }
 
 /** Track constraints: projection, walls, ground contact, up vector. */
@@ -705,11 +679,16 @@ function advanceRace(
 	}
 }
 
-/** Auto-respawn when stuck / going the wrong way for 3 s, or airborne too long. */
+/**
+ * Auto-respawn after 3 s of driving (throttle or reverse held) without making
+ * headway (stuck, or going the wrong way), or when airborne too long. A kart
+ * left without input is never moved (Reset is always there).
+ */
 function watchdog(k: KartState, track: Track): void {
 	sampleTrack(track, k.s, S);
 	const fwd = k.vx * S.tx + k.vy * S.ty + k.vz * S.tz;
-	if (fwd < STUCK_SPEED) k.stuck++;
+	const driving = (k.buttons & (Button.Accel | Button.Brake)) !== 0;
+	if (driving && fwd < STUCK_SPEED) k.stuck++;
 	else k.stuck = 0;
 	if (k.stuck > STUCK_TICKS || k.air > AIR_RESPAWN_TICKS)
 		respawn(k, track, (k.buttons & Button.Drift) !== 0);
@@ -739,7 +718,6 @@ function respawn(k: KartState, track: Track, driftHeld: boolean): void {
 	k.driftTurn = 0;
 	k.stall = 0;
 	k.boost = 0;
-	k.draft = 0;
 	k.air = 0;
 	k.stuck = 0;
 	k.grace = GRACE_TICKS;
@@ -775,7 +753,7 @@ function updatePlaces(world: World): void {
 const KART_FIELDS = Object.keys(newKart(0)) as (keyof KartState)[];
 const PHASES = ["countdown", "racing", "finished"] as const;
 const HEADER_BYTES = 4 + 8 + 8;
-const ENCODE_VERSION = 3;
+const ENCODE_VERSION = 4;
 
 export function cloneWorld(world: World): World {
 	const karts: KartState[] = new Array(world.karts.length);

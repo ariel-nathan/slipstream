@@ -28,7 +28,6 @@ export interface RaceStats {
 	placeChanges: number;
 	drifts: number;
 	driftBoosts: [number, number, number];
-	draftBoosts: number;
 	respawns: number;
 	wallHits: number;
 	jumps: number;
@@ -62,7 +61,6 @@ export function runRace(seed: number, verbose: boolean): RaceStats {
 	let placeChanges = 0;
 	let drifts = 0;
 	const driftBoosts: [number, number, number] = [0, 0, 0];
-	let draftBoosts = 0;
 	let respawns = 0;
 	let wallHits = 0;
 	let jumps = 0;
@@ -76,7 +74,6 @@ export function runRace(seed: number, verbose: boolean): RaceStats {
 		for (let i = 0; i < n; i++)
 			inputs[i] = botInput(world, track, i, skills[i] as number);
 		const b1 = performance.now();
-		const prevDraft = world.karts.map((k) => k.draft);
 		stepWorld(world, track, inputs);
 		simTime += performance.now() - b1;
 		botTime += b1 - b0;
@@ -102,8 +99,6 @@ export function runRace(seed: number, verbose: boolean): RaceStats {
 				k.boost > (prevBoost[i] as number)
 			)
 				driftBoosts[lvl - 1] = (driftBoosts[lvl - 1] ?? 0) + 1;
-			if ((prevDraft[i] as number) > 0.9 && k.draft === 0 && k.boost > 0)
-				draftBoosts++;
 			if (k.grace === 90) respawns++;
 			if (k.bump > 3) wallHits++;
 			if (k.air === 20) jumps++;
@@ -156,7 +151,6 @@ export function runRace(seed: number, verbose: boolean): RaceStats {
 		placeChanges,
 		drifts,
 		driftBoosts,
-		draftBoosts,
 		respawns,
 		wallHits,
 		jumps,
@@ -178,7 +172,7 @@ export function runRace(seed: number, verbose: boolean): RaceStats {
 			);
 		}
 		console.log(
-			`  best lap ${bestLap.toFixed(2)} s · place changes ${placeChanges} · drifts ${drifts} (boosts L1/L2/L3 ${driftBoosts.join("/")}) · draft boosts ${draftBoosts} · respawns ${respawns} · hard bumps ${wallHits} · jumps ${jumps} · fizzled drifts ${fizzles} · starts perfect/good/stall ${starts.join("/")} · skill/result correlation ${skillCorr.toFixed(2)}`,
+			`  best lap ${bestLap.toFixed(2)} s · place changes ${placeChanges} · drifts ${drifts} (boosts L1/L2/L3 ${driftBoosts.join("/")}) · respawns ${respawns} · hard bumps ${wallHits} · jumps ${jumps} · fizzled drifts ${fizzles} · starts perfect/good/stall ${starts.join("/")} · skill/result correlation ${skillCorr.toFixed(2)}`,
 		);
 		console.log(
 			`  sim ${stats.usPerTickSim.toFixed(1)} µs/tick · bots ${stats.usPerTickBots.toFixed(1)} µs/tick · ${world.tick} ticks`,
@@ -197,13 +191,13 @@ if (import.meta.main) {
 			const r = runRace(s, false);
 			all.push(r);
 			console.log(
-				`${String(s).padStart(3)} ${r.name.padEnd(28)} ${r.length.toFixed(0).padStart(5)} m  fin ${r.finished}/12  win ${r.winnerTime.toFixed(1)}s last ${r.lastTime.toFixed(1)}s best ${r.bestLap.toFixed(1)}s  pc ${r.placeChanges}  drifts ${r.drifts} (${r.driftBoosts.join("/")}) draft ${r.draftBoosts} resp ${r.respawns} bumps ${r.wallHits} jumps ${r.jumps} fizz ${r.fizzles} start ${r.starts.join("/")} skill ${r.skillCorr.toFixed(2)}  ${r.usPerTickSim.toFixed(0)}+${r.usPerTickBots.toFixed(0)}µs`,
+				`${String(s).padStart(3)} ${r.name.padEnd(28)} ${r.length.toFixed(0).padStart(5)} m  fin ${r.finished}/12  win ${r.winnerTime.toFixed(1)}s last ${r.lastTime.toFixed(1)}s best ${r.bestLap.toFixed(1)}s  pc ${r.placeChanges}  drifts ${r.drifts} (${r.driftBoosts.join("/")}) resp ${r.respawns} bumps ${r.wallHits} jumps ${r.jumps} fizz ${r.fizzles} start ${r.starts.join("/")} skill ${r.skillCorr.toFixed(2)}  ${r.usPerTickSim.toFixed(0)}+${r.usPerTickBots.toFixed(0)}µs`,
 			);
 		}
 		const avg = (f: (r: RaceStats) => number) =>
 			all.reduce((a, r) => a + f(r), 0) / all.length;
 		console.log(
-			`avg best lap ${avg((r) => r.bestLap).toFixed(1)} s, spread ${avg((r) => r.lastTime - r.winnerTime).toFixed(1)} s, place changes ${avg((r) => r.placeChanges).toFixed(1)}, draft boosts ${avg((r) => r.draftBoosts).toFixed(0)}, respawns ${avg((r) => r.respawns).toFixed(2)}, drifts ${avg((r) => r.drifts).toFixed(0)}, boosts ${avg((r) => r.driftBoosts[0] + r.driftBoosts[1] + r.driftBoosts[2]).toFixed(0)}, fizz ${avg((r) => r.fizzles).toFixed(1)}, bumps ${avg((r) => r.wallHits).toFixed(0)}, skill corr ${avg((r) => r.skillCorr).toFixed(2)}, sim ${avg((r) => r.usPerTickSim).toFixed(0)} µs/tick`,
+			`avg best lap ${avg((r) => r.bestLap).toFixed(1)} s, spread ${avg((r) => r.lastTime - r.winnerTime).toFixed(1)} s, place changes ${avg((r) => r.placeChanges).toFixed(1)}, respawns ${avg((r) => r.respawns).toFixed(2)}, drifts ${avg((r) => r.drifts).toFixed(0)}, boosts ${avg((r) => r.driftBoosts[0] + r.driftBoosts[1] + r.driftBoosts[2]).toFixed(0)}, fizz ${avg((r) => r.fizzles).toFixed(1)}, bumps ${avg((r) => r.wallHits).toFixed(0)}, skill corr ${avg((r) => r.skillCorr).toFixed(2)}, sim ${avg((r) => r.usPerTickSim).toFixed(0)} µs/tick`,
 		);
 	} else {
 		runRace(Number(seedArg ?? 1), true);

@@ -5,7 +5,7 @@
  * per engine voice.
  *
  * Graph:
- *   engine, bots, tyres, wind, air ─► duck ─┐
+ *   engine, bots, tyres, air ───────► duck ─┐
  *   boost roar, world one-shots ────────────┼─► world (engine mix) ─┐
  *   UI one-shots ───────────────────────────────────────────────────┼─► glue comp ─► limiter ─► volume ─► out
  */
@@ -80,8 +80,6 @@ export class GraphAudio implements Backend, Synth {
 	private sqNoiseG!: GainNode;
 	private driftG!: GainNode;
 	// Air
-	private windF!: BiquadFilterNode;
-	private windG!: GainNode;
 	private airG!: GainNode;
 	// Boost roar
 	private roarF!: BiquadFilterNode;
@@ -99,7 +97,6 @@ export class GraphAudio implements Backend, Synth {
 	private prevLevel = 0;
 	private lastLevel = 0;
 	private prevDrift = 0;
-	private prevDraft = 0;
 	private prevBoost = false;
 	private prevBump = 0;
 	private lastBumpAt = -1;
@@ -262,11 +259,7 @@ export class GraphAudio implements Backend, Synth {
 		this.sqNoiseG = gain(0);
 		noiseSrc.connect(this.sqNF).connect(this.sqNoiseG).connect(sqSoft);
 
-		// ---- Air: slipstream wind that brightens as the draft charges, and
-		// a faint speed rush.
-		this.windF = filter("bandpass", 600, 0.8);
-		this.windG = gain(0);
-		noiseSrc.connect(this.windF).connect(this.windG).connect(this.duck);
+		// ---- Air: a faint speed rush.
 		const airF = filter("lowpass", 650, 0.5);
 		this.airG = gain(0);
 		noiseSrc.connect(airF).connect(this.airG).connect(this.duck);
@@ -386,9 +379,6 @@ export class GraphAudio implements Backend, Synth {
 		);
 
 		// ---- Air
-		const draft = p ? clamp01(p.draft) : 0;
-		this.windF.frequency.setTargetAtTime(450 + draft * 1000, t, 0.12);
-		this.windG.gain.setTargetAtTime(draft * 0.5 * MIX.wind, t, 0.12);
 		this.airG.gain.setTargetAtTime(
 			this.engineOn * MIX.air * 0.22 * Math.min(1.3, s) ** 2,
 			t,
@@ -403,7 +393,6 @@ export class GraphAudio implements Backend, Synth {
 			if (boost && (!this.prevBoost || released)) {
 				let g = 0.7;
 				if (released) g = DRIFT_HIT[this.lastLevel] ?? 0.7;
-				else if (this.prevDraft > 0.6) g = 0.72;
 				else if (this.pendingStart && t - this.pendingStart.at < 0.6)
 					g = this.pendingStart.result === "perfect" ? 0.9 : 0.62;
 				this.pendingStart = null;
@@ -416,7 +405,6 @@ export class GraphAudio implements Backend, Synth {
 			this.prevBump = p.bump;
 			this.lastLevel = p.drift !== 0 ? level : 0;
 			this.prevDrift = p.drift;
-			this.prevDraft = p.draft;
 		} else if (this.prevBoost) this.boostEnd();
 		this.prevLevel = level;
 		this.prevBoost = boost;

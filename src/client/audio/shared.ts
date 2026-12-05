@@ -16,8 +16,6 @@ export const MIX = {
 	boost: 1,
 	/** World level at the bottom of the boost duck (lower = punchier). */
 	duck: 0.35,
-	/** Slipstream wind. */
-	wind: 1,
 	/** Speed air rush. */
 	air: 1,
 	/** UI and race-event one-shots. */

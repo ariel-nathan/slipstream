@@ -144,8 +144,6 @@ scrub = nz(3) : fi.svf.bp(260 + 9 * spd, 0.8) : fi.svf.lp(1400, 0.5) : *(1 + 0.4
 tyres = squeal * (0.17 + 0.01 * sqlvl) + scrub * 0.75 : *(slip);
 
 // ---- Air -------------------------------------------------------------------
-draftv = hslider("draft", 0, 0, 1, 0.0001);
-wind = nz(4) : fi.svf.bp(450 + 1000 * draftv, 0.8) : *(0.5 * (draftv : si.smoo));
 air = nz(5) : fi.svf.lp(650, 0.5) : *((hslider("air", 0, 0, 4, 0.0001) : sm));
 
 // ---- Boost -----------------------------------------------------------------
@@ -245,7 +243,7 @@ lvOut = 1.0;
 
 process = mixL, mixR : master : *(vol), *(vol) : lim(-1, 1), lim(-1, 1)
 with {
-	mono = playerEngine + tyres * lvTyres + wind + air;
+	mono = playerEngine + tyres * lvTyres + air;
 	botLR = bots;
 	noteBus = notes;
 	noiseBus = noises;

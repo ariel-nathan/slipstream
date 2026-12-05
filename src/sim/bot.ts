@@ -51,13 +51,18 @@ const PLAN_BRAKE = 13;
 const ZONE_ON = 1 / 42;
 const ZONE_OFF = 1 / 70;
 const ZONE_MIN_LENGTH = 20;
-/** Slipstream: tuck in while more than TUCK_GAP m behind and closing slower than TUCK_CLOSING m/s. */
-const TUCK_GAP = 4;
-const TUCK_CLOSING = 2.5;
-/** m/s over the planned speed a tucked-in bot keeps accelerating to. */
-const TUCK_OVERSPEED = 2;
 /** Lateral offset (m) from a kart being passed. */
 const PASS_OFFSET = 3.2;
+/** Curvature (1/m) from which a bend ahead has an inside worth passing on. */
+const INSIDE_CURVATURE = 1 / 120;
+/** A kart at most this far (m) behind is alongside: keep a lane's width from it. */
+const ALONGSIDE = 2.5;
+/** A kart behind within this many metres puts a bot under pressure. */
+const PRESSURE_RANGE = 14;
+/** Under pressure, the chance per corner (and lap) of fumbling it is NERVES * (1.2 - skill). */
+const NERVES = 0.9;
+/** Fraction of its planned speed a bot lifts to through a fumbled corner. */
+const RATTLED_PACE = 0.8;
 /** Drift arc (driftTurn) bots plan corners for, leaving room to tighten. */
 const PLAN_DRIFT_TURN = 0.8;
 /** Bots end a charged drift once the line needs a driftTurn below this (-2: the line runs straight). */
@@ -309,7 +314,7 @@ export function botInput(
 	const spd = Math.sqrt(k.vx * k.vx + k.vz * k.vz);
 	const fwd = k.vx * hx0 + k.vz * hz0;
 
-	// Where to aim laterally: racing line, imprecision, traffic, slipstream.
+	// Where to aim laterally: racing line, imprecision, traffic.
 	const la = 6 + 0.42 * spd;
 	const sT = k.s + la;
 	const iT = at(sT);
@@ -318,49 +323,42 @@ export function botInput(
 	let lat = (bt.offset[iT] as number) * (0.7 + 0.3 * sk);
 	lat += (valueNoise(world.tick / 80, id, seed) - 0.5) * 2 * (1 - sk) * 2.2;
 	const curZone = bt.zone[at(k.s)] as number;
-	let traffic = false;
-	// Slipstreamers tuck in behind a kart and pull out once the slingshot fires.
-	const drafter = hash01(seed, id, 0x77) < 0.5 + 0.5 * sk;
-	let tucked = false;
+	// The inside of the bend coming up, if it bends enough to pass on.
+	const bend = track.curvature[at(k.s + 15 + spd)] as number;
+	const inside =
+		bend > INSIDE_CURVATURE ? 1 : bend < -INSIDE_CURVATURE ? -1 : 0;
+	let pressured = false;
 	for (let j = 0; j < world.karts.length; j++) {
 		const o = world.karts[j] as KartState;
 		if (o === k || o.grace > 0) continue;
 		const ds = deltaS(track, k.s, o.s);
-		if (ds <= 0) continue;
+		if (ds <= 0) {
+			if (ds > -PRESSURE_RANGE) pressured = true;
+			// Side by side: hold a line clear of it rather than lean on it.
+			const side = k.lateral - o.lateral;
+			if (ds > -ALONGSIDE && side < PASS_OFFSET && side > -PASS_OFFSET) {
+				const away = o.lateral + (side >= 0 ? PASS_OFFSET : -PASS_OFFSET);
+				if (away > -half && away < half) lat = away;
+			}
+			continue;
+		}
 		const near = 9 + spd * 0.35;
 		const oSpd = Math.sqrt(o.vx * o.vx + o.vz * o.vz);
 		if (ds < near) {
 			const closing = spd - oSpd;
-			if (
-				drafter &&
-				curZone < 0 &&
-				k.boost === 0 &&
-				ds > TUCK_GAP &&
-				closing < TUCK_CLOSING &&
-				Math.abs(o.lateral - k.lateral) < 3
-			) {
-				lat = o.lateral;
-				traffic = true;
-				tucked = true;
-			} else if (Math.abs(o.lateral - lat) < 2.6 && closing > -1.5) {
-				// Pass with room to spare (karts are 2.2 m wide at the bumpers).
+			if (Math.abs(o.lateral - lat) < 2.6 && closing > -1.5) {
+				// Pass with room to spare (karts are 2.2 m wide at the bumpers),
+				// on the inside of the coming bend if there's room, else the nearer side.
 				const left = o.lateral - PASS_OFFSET;
 				const right = o.lateral + PASS_OFFSET;
 				const okL = left > -half;
 				const okR = right < half;
-				if (okL && (!okR || Math.abs(left - lat) <= Math.abs(right - lat)))
+				if (inside < 0 && okL) lat = left;
+				else if (inside > 0 && okR) lat = right;
+				else if (okL && (!okR || Math.abs(left - lat) <= Math.abs(right - lat)))
 					lat = left;
 				else if (okR) lat = right;
-				traffic = true;
 			}
-		} else if (
-			!traffic &&
-			ds < 28 &&
-			curZone < 0 &&
-			Math.abs(o.lateral - k.lateral) < 5 &&
-			drafter
-		) {
-			lat = o.lateral;
 		}
 	}
 	lat = clamp(lat, -half, half);
@@ -419,9 +417,16 @@ export function botInput(
 	const up = bt.nextZone[at(k.s)] as number;
 	const plan = useZone(up) ? bt.vDrift : bt.vGrip;
 	const vt = (plan[at(k.s + 2 + spd * 0.2)] as number) * (0.9 + 0.1 * sk);
+	// With a kart close behind, a bot may fumble the next corner: it lifts
+	// early (coasting, never braking harder), which is where passes happen.
+	const rattled =
+		pressured &&
+		up >= 0 &&
+		hash01(seed * 131 + up + 977 * Math.max(0, k.lap), id, 0x5e) <
+			NERVES * (1.2 - sk);
+	const vGas = rattled ? vt * RATTLED_PACE : vt;
 	let buttons = 0;
-	// Tucked in, stay on the power to use the slipstream's extra top speed.
-	if (fwd < vt + (tucked ? TUCK_OVERSPEED : 0)) buttons |= Button.Accel;
+	if (fwd < vGas) buttons |= Button.Accel;
 	else if (fwd > vt + 2.5 && k.drift === 0) buttons |= Button.Brake;
 	// Too hot into a drift: brake in taps short enough to keep it.
 	else if (
