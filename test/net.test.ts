@@ -305,3 +305,42 @@ test("pausing a solo room freezes the authoritative race; online rooms ignore it
 	expect(resumed).toBeGreaterThan(25);
 	expect(run(false)[0]).toBeGreaterThan(140);
 });
+
+test("online rooms: mid-race joiners spectate, a lone racer may restart, 12 players max", () => {
+	const net = new LossyNet(mulberry32(11));
+	const room = new Room({ seed: 4, karts: 4 }); // restart: "alone"
+	const join = (name: string) => {
+		const [clientEnd, serverEnd] = net.link(0, 0, 0);
+		room.join(serverEnd);
+		const client = new NetClient(clientEnd, { name, now: () => net.now });
+		client.ready.catch(() => {}); // the 13th is turned away
+		return client;
+	};
+	const until = (end: number) => {
+		for (let t = net.now + 1; t <= end; t++) {
+			net.deliver(t);
+			room.advance(t);
+		}
+	};
+	const ann = join("ann");
+	until(4000); // countdown over: racing
+	const ben = join("ben");
+	until(4100);
+	expect(ben.spectating).toBe(true);
+	expect(ann.spectators).toEqual(["ben"]);
+
+	ben.restart(); // a spectator cannot cut a race short...
+	until(4200);
+	expect(ann.raceId).toBe(0);
+	ann.restart(); // ...but the only racer can, and that seats ben
+	until(4300);
+	expect(ann.raceId).toBe(1);
+	expect(ben.spectating).toBe(false);
+	expect(ann.spectators).toEqual([]);
+
+	const more = Array.from({ length: 11 }, (_, i) => join(`p${i}`));
+	until(4400);
+	expect(room.playerCount).toBe(12);
+	expect(more[9]?.connected).toBe(true);
+	expect(more[10]?.connected).toBe(false);
+});

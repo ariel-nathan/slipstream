@@ -62,7 +62,7 @@ export interface Session {
 	/**
 	 * Ask the server for a new race (same or new seed). Asynchronous: the new
 	 * race (raceId + 1, maybe a new `track`) shows up a few ms later. Online
-	 * rooms only honour it when you are the only player.
+	 * rooms only honour it when nobody else is racing (spectators don't count).
 	 */
 	restart(seed?: number): void;
 	close(): void;
@@ -75,6 +75,8 @@ export interface Session {
 	readonly raceId?: number;
 	/** Per kart index: display name and whether a bot drives it. */
 	readonly roster?: readonly RosterEntry[];
+	/** Names of players spectating until the next race (joined mid-race). */
+	readonly spectators?: readonly string[];
 	/** Smoothed round-trip time to the server in ms (≈0 in solo). */
 	readonly ping?: number;
 	/** Seconds until the next race starts while showing results (phase 'finished'), else -1. */
@@ -93,6 +95,7 @@ export interface NetSession extends Session {
 	readonly spectating: boolean;
 	readonly raceId: number;
 	readonly roster: readonly RosterEntry[];
+	readonly spectators: readonly string[];
 	readonly ping: number;
 	readonly nextRaceIn: number;
 	readonly connected: boolean;
@@ -115,6 +118,9 @@ function wrap(client: NetClient, dispose: () => void): NetSession {
 		},
 		get roster() {
 			return client.roster;
+		},
+		get spectators() {
+			return client.spectators;
 		},
 		get ping() {
 			return client.ping;

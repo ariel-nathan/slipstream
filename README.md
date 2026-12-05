@@ -4,10 +4,22 @@ An original kart racer for the browser. Toon world, seeded tracks, 12 karts, dri
 
 ```sh
 bun install
-bun dev          # http://localhost:5173
+bun dev          # http://localhost:5173 (and the online room server on :8787)
 ```
 
 Press **Race**. Every track is a seed: `?t=1234` shares one.
+
+## Online
+
+Press **Online**, then **Create room**. You get a short invite code (`?room=K7QX` in the address bar); **Copy link** in the pause menu shares it, and opening the link joins straight away. Friends can also type the code under **Join**.
+
+- Up to 12 players per room. Bots fill the empty seats and take over for anyone who leaves.
+- The room races on its own: after the results it starts the next race. Joining mid-race means spectating until then.
+- Restart (pause menu, results) appears only when nobody else is racing. Spectators don't count, so a lone racer can pull friends who just joined into a new race at once.
+
+To try it locally, run `bun dev` and open two browser tabs: create a room in one, paste the link into the other. `bun dev` starts the room server for you; to run it on its own use `bun scripts/server.ts` (and `ROOM=0 bun dev`).
+
+The page looks for the room server on port 8787 of its own host. Point it elsewhere with `?server=host:port` (or `ws://host:port/ws` to force WebSocket), or bake a default into a build with `SLIPSTREAM_SERVER=https://example.com bun run build`.
 
 ## Controls
 
@@ -26,9 +38,9 @@ Drift through corners to charge cyan → amber → magenta boosts. Tuck in behin
 
 | Command                          | What it does                                                             |
 | -------------------------------- | ------------------------------------------------------------------------ |
-| `bun dev`                        | Dev server with hot reload                                               |
+| `bun dev`                        | Dev server with hot reload, plus the online room server (`ROOM=0` skips) |
 | `bun run build`                  | Static production build in `dist/`                                       |
-| `bun scripts/server.ts`          | Online race server (WebSocket, and WebTransport when available) on :8787 |
+| `bun scripts/server.ts`          | Online room server (WebSocket, and WebTransport when available) on :8787 |
 | `bun scripts/sim-race.ts [seed]` | Headless 12-bot race: results, lap times, µs per tick                    |
 | `bun test`                       | Sim determinism and robustness, plus the rollback netcode test           |
 | `bun run check`                  | Biome + TypeScript                                                       |
@@ -47,4 +59,5 @@ See [DESIGN.md](DESIGN.md) for the full design.
 
 - `?debug`: exposes `window.slipstream` (session, world, tracker, startRace, goTitle)
 - `?autopilot`: the bot brain drives your kart
+- `?server=host:port`: online room server to use
 - `?rdebug`: exposes renderer internals

@@ -52,6 +52,7 @@ const kbd = (k: string) => h("kbd", "", k);
 
 export class TitleScreen extends Screen {
 	readonly race = button("Race", "btn btn-primary", true);
+	readonly online = button("Online", "btn btn-ghost");
 	readonly newTrack = button("New track", "btn btn-ghost");
 	readonly settings = button("Settings", "btn btn-ghost");
 	readonly share = h(
@@ -86,6 +87,7 @@ export class TitleScreen extends Screen {
 					"div",
 					{ class: "title-actions", "data-row": "" },
 					this.race,
+					this.online,
 					this.newTrack,
 					this.settings,
 				),
@@ -129,6 +131,7 @@ export class TitleScreen extends Screen {
 
 	setReady(ready: boolean): void {
 		this.race.disabled = !ready;
+		this.online.disabled = !ready;
 		this.newTrack.disabled = !ready;
 		this.el.classList.toggle("loading", !ready);
 	}
@@ -374,6 +377,9 @@ export class SettingsScreen extends Screen {
 
 	override show(focus = true): void {
 		this.syncTips();
+		// The name can also change in the Online panel.
+		const name = this.el.querySelector<HTMLInputElement>(".text");
+		if (name) name.value = this.s.name;
 		super.show(focus);
 	}
 
@@ -459,6 +465,11 @@ export class ResultsScreen extends Screen {
 			);
 			this.heading.dataset.place = String(me.place);
 			this.sub.textContent = `${trackName} · ${me.time >= 0 ? formatTime(me.time) : "—"}`;
+		} else {
+			// Spectating (online, joined mid-race): no place of our own.
+			this.heading.replaceChildren(h("span", "res-suf", "Results"));
+			delete this.heading.dataset.place;
+			this.sub.textContent = trackName;
 		}
 		const lead = rows.find((r) => r.time >= 0)?.time ?? 0;
 		this.table.replaceChildren(
