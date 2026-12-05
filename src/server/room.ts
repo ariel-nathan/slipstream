@@ -25,12 +25,19 @@
  *   loops by itself: the room doesn't step or snapshot it, so a lobby costs
  *   the host one cheap tick per refresh, not a 60 Hz sim. Members toggle Ready;
  *   once every member who isn't watching is ready, LOBBY_COUNTDOWN_TICKS
- *   count down (an un-ready, a newcomer or a settings change cancels) and the
- *   race starts. A lone member, or the host if the kind allows, may Start now.
+ *   count down and the race starts. An un-ready or a settings change cancels
+ *   the count; a newcomer (not ready yet) only holds it: it goes on from
+ *   where it was once everyone is ready again (or the newcomer leaves), so a
+ *   join/leave loop can't keep a room from starting. A lone member (if the
+ *   kind allows: not ranked), or the host if the kind allows, may Start now.
+ * - Settings changes are applied (new preview, maybe a new track) at most
+ *   every SETTINGS_MIN_TICKS; Lobby messages go out at most once per tick
+ *   (a burst of changes is coalesced into the next tick's).
  * - phase "race": as without a lobby; joiners spectate. When the race has
  *   been finished for INTERMISSION_TICKS (or no member is racing any more,
  *   or the host ends it with Restart) everyone goes back to the lobby and
- *   ready states reset.
+ *   ready states reset. Rooms with `onResult` never drop a race unreported:
+ *   if the last racer leaves, the race is called there and then.
  * - Host: the first member; when the host leaves, the longest present. Only
  *   the host changes settings, and only if roomRules(kind) allows it.
  * - The grid is every racing member plus `settings.bots` bots (at most
@@ -44,6 +51,7 @@ import type { Looks } from "../net/looks.ts";
 import {
 	botName,
 	botSkill,
+	cleanName,
 	cleanSettings,
 	decodeClient,
 	encodeServer,
@@ -80,6 +88,23 @@ import {
 const TICK_MS = 1000 / TICK_RATE;
 /** Longest wall-clock gap one advance() will catch up on. */
 const MAX_CATCHUP_MS = 250;
+/**
+ * The same in the lobby, where a tick costs nothing and hosts sleep until
+ * msUntilNextTick() (up to a refresh): the countdown must keep real time.
+ */
+const LOBBY_CATCHUP_MS = 2000;
+/** Lobby: settings changes are applied (new preview) at most this often. */
+const SETTINGS_MIN_TICKS = TICK_RATE / 10;
+/** A connection that hasn't sent Join by then is closed. */
+const JOIN_TIMEOUT_MS = 10_000;
+/**
+ * Replay bandwidth per player: a burst of REPLAY_BURST_BYTES (several full
+ * chunks: a whole race downloads at once), then REPLAY_BYTES_PER_MS. A
+ * request over budget is answered once the budget allows, well inside the
+ * client's REPLAY_TIMEOUT_MS.
+ */
+const REPLAY_BURST_BYTES = 1 << 20;
+const REPLAY_BYTES_PER_MS = 256;
 /** The replay keeps recording this long after the race finishes. */
 const REPLAY_TAIL_TICKS = 3 * TICK_RATE;
 /** Lobby rooms re-send the lobby (members' pings) this often. */
@@ -174,6 +199,12 @@ interface Player {
 	watch: boolean;
 	/** Round-trip time the client reports (ms). */
 	ping: number;
+	/** Replay bytes this player may still be sent now (may dip below 0). */
+	replayBudget: number;
+	/** Room time (ms) replayBudget was last topped up. */
+	replayAt: number;
+	/** A replay request waiting for budget (the newest replaces it). */
+	replayWait: { raceId: number; from: number } | null;
 }
 
 export class Room {
@@ -187,14 +218,36 @@ export class Room {
 	private names: string[] = [];
 	/** Looks per seat this race (kept when a bot takes over a seat). */
 	private looks: (Looks | null)[] = [];
+	/** Per seat: its starter left before finishing (for RaceResult). */
+	private leftEarly: boolean[] = [];
+	/** The current race's result has gone to onResult. */
+	private reported = false;
 	private applied: Input[] = [];
 	private readonly players: Player[] = [];
+	/** Connections that haven't sent Join yet, with the room time they came. */
+	private readonly waiting = new Map<Connection, number>();
 	private nextPlayerId = 1;
 	private last = -1;
 	private acc = 0;
+	/** Wall-clock time of the latest advance() (ms). */
+	private nowMs = 0;
+	/** Ticks run so far, lobby or race (paces Lobby broadcasts). */
+	private clock = 0;
 	private closed = false;
 	private paused = false;
 	private settings: RoomSettings;
+	/** Lobby: the host's latest settings, not applied yet (SETTINGS_MIN_TICKS). */
+	private nextSettings: RoomSettings | null = null;
+	/** lobbyTicks when settings were last applied. */
+	private settingsAt = -Infinity;
+	/** A start that waits for nextSettings to be applied first. */
+	private startPending = false;
+	/** Lobby state changed since the last Lobby broadcast. */
+	private lobbyDirty = false;
+	/** `clock` at the last Lobby broadcast. */
+	private lobbySentAt = -1;
+	/** A countdown held by a newcomer: ticks it had left, -1 = none. */
+	private heldCountdown = -1;
 	/** Recording of the current race; null for lobby previews. */
 	private replay: Replay | null = null;
 	private lastReplay: { raceId: number; replay: Replay } | null = null;
@@ -210,7 +263,10 @@ export class Room {
 	constructor(private readonly opts: RoomOptions) {
 		this.lobbyOn = opts.lobby === true;
 		this.kind = opts.kind ?? "private";
-		this.kartCount = Math.max(1, Math.min(opts.karts ?? MAX_KARTS, MAX_KARTS));
+		const karts = Math.floor(opts.karts ?? MAX_KARTS);
+		this.kartCount = Number.isFinite(karts)
+			? Math.max(1, Math.min(karts, MAX_KARTS))
+			: MAX_KARTS;
 		this.settings = cleanSettings(
 			{
 				seed: opts.seed,
@@ -248,7 +304,7 @@ export class Room {
 			phase: this.phase,
 			countdown: this.countdown,
 			hostId: this.hostId,
-			settings: { ...this.settings },
+			settings: { ...(this.nextSettings ?? this.settings) },
 			members: this.players.map((p) => ({
 				id: p.id,
 				name: p.name,
@@ -272,17 +328,25 @@ export class Room {
 			return;
 		}
 		let player: Player | null = null;
+		this.waiting.set(conn, this.nowMs);
 		conn.onMessage((data) => {
 			const m = decodeClient(data);
 			if (!m) return;
 			if (m.type === Msg.Join) {
 				if (player) return;
-				// Full: the client sees the connection close before Welcome.
-				if (this.players.length >= MAX_PLAYERS) conn.close();
+				this.waiting.delete(conn);
+				// Closed, full or another protocol version: the client sees the
+				// connection close before Welcome.
+				if (
+					this.closed ||
+					this.players.length >= MAX_PLAYERS ||
+					(m.version !== undefined && m.version !== PROTOCOL_VERSION)
+				)
+					conn.close();
 				else
 					player = this.addPlayer(
 						conn,
-						identity?.name ?? m.name,
+						identity?.name !== undefined ? cleanName(identity.name) : m.name,
 						m.time,
 						identity?.id ?? null,
 						m.looks ?? null,
@@ -326,7 +390,7 @@ export class Room {
 					if (this.opts.pausable) this.paused = m.paused;
 					break;
 				case Msg.ReplayRequest:
-					this.sendReplay(conn, m.raceId, m.from);
+					this.requestReplay(player, m.raceId, m.from);
 					break;
 				case Msg.Ready:
 					this.onReady(player, m.ready, m.watch);
@@ -340,6 +404,7 @@ export class Room {
 			}
 		});
 		conn.onClose(() => {
+			this.waiting.delete(conn);
 			if (player) this.removePlayer(player);
 		});
 	}
@@ -347,6 +412,12 @@ export class Room {
 	/** Step the race up to wall-clock `nowMs`. */
 	advance(nowMs: number): void {
 		if (this.closed) return;
+		this.nowMs = nowMs;
+		for (const [conn, since] of this.waiting)
+			if (nowMs - since > JOIN_TIMEOUT_MS) {
+				this.waiting.delete(conn);
+				conn.close();
+			}
 		// Nobody to show the lobby preview to: idle.
 		if (this.phase === "lobby" && this.players.length === 0) {
 			this.last = nowMs;
@@ -355,24 +426,32 @@ export class Room {
 		}
 		if (this.last < 0) this.last = nowMs;
 		const elapsed = this.paused ? 0 : Math.max(0, nowMs - this.last);
-		this.acc += Math.min(MAX_CATCHUP_MS, elapsed);
+		const cap = this.phase === "lobby" ? LOBBY_CATCHUP_MS : MAX_CATCHUP_MS;
+		this.acc += Math.min(cap, elapsed);
 		this.last = nowMs;
 		while (this.acc >= TICK_MS) {
 			this.acc -= TICK_MS;
+			this.clock++;
 			if (this.phase === "lobby") this.lobbyStep();
 			else this.step();
 		}
+		if (this.lobbyDirty && this.lobbySentAt !== this.clock)
+			this.broadcastLobby();
+		for (const p of this.players) if (p.replayWait) this.serveReplay(p);
 	}
 
 	/**
 	 * Milliseconds until the room next has work to do (for host scheduling).
-	 * In the lobby that is the next refresh or the end of the countdown.
+	 * In the lobby that is the next refresh or the end of the countdown, or
+	 * the next tick while a coalesced change or a replay request waits.
 	 */
 	msUntilNextTick(): number {
 		let ticks = 1;
-		if (this.phase === "lobby") {
+		const busy = this.lobbyDirty || this.nextSettings || this.startPending;
+		if (this.phase === "lobby" && !busy) {
 			ticks = LOBBY_REFRESH_TICKS - (this.lobbyTicks % LOBBY_REFRESH_TICKS);
 			if (this.countdown > 0) ticks = Math.min(ticks, this.countdown);
+			if (this.players.some((p) => p.replayWait)) ticks = 1;
 		}
 		return Math.max(0, ticks * TICK_MS - this.acc);
 	}
@@ -388,6 +467,9 @@ export class Room {
 		this.closed = true;
 		for (const p of [...this.players]) p.conn.close();
 		this.players.length = 0;
+		// Not joined yet: they must not be welcomed into a dead room later.
+		for (const conn of [...this.waiting.keys()]) conn.close();
+		this.waiting.clear();
 	}
 
 	// ------------------------------------------------------------ internals
@@ -400,7 +482,7 @@ export class Room {
 		looks: Looks | null,
 	): Player {
 		const p: Player = {
-			id: this.nextPlayerId++,
+			id: this.allocId(),
 			conn,
 			name,
 			identity,
@@ -413,6 +495,9 @@ export class Room {
 			ready: false,
 			watch: false,
 			ping: 0,
+			replayBudget: REPLAY_BURST_BYTES,
+			replayAt: this.nowMs,
+			replayWait: null,
 		};
 		this.players.push(p);
 		if (this.hostId === 0) this.hostId = p.id;
@@ -421,10 +506,12 @@ export class Room {
 			if (free >= 0) this.seat(p, free);
 		}
 		if (this.lobbyOn) {
-			// A newcomer isn't ready yet. Lobby before Welcome, so the client
-			// knows it is in a lobby room as soon as it is welcomed.
-			if (this.phase === "lobby") this.countdown = -1;
-			this.broadcastLobby();
+			// A newcomer isn't ready yet: that holds the countdown.
+			this.checkReady();
+			// Lobby before Welcome, so the client knows it is in a lobby room as
+			// soon as it is welcomed (the others may hear next tick).
+			if (!this.markLobby())
+				conn.send(encodeServer({ type: Msg.Lobby, lobby: this.lobby }), true);
 		}
 		conn.send(
 			encodeServer({
@@ -442,25 +529,44 @@ export class Room {
 		return p;
 	}
 
+	/** Player ids are u16 on the wire: 1..65535, skipping ids in use. */
+	private allocId(): number {
+		for (;;) {
+			const id = this.nextPlayerId;
+			this.nextPlayerId = id >= 0xffff ? 1 : id + 1;
+			if (!this.players.some((p) => p.id === id)) return id;
+		}
+	}
+
 	private removePlayer(p: Player): void {
 		const i = this.players.indexOf(p);
 		if (i < 0) return;
 		this.players.splice(i, 1);
 		// A bot takes over a seat; it keeps the player's name for the results.
-		if (p.kart >= 0 && this.seats[p.kart] === p) this.seats[p.kart] = null;
+		if (p.kart >= 0 && this.seats[p.kart] === p) {
+			this.seats[p.kart] = null;
+			if ((this.world.karts[p.kart]?.finishTick ?? -1) < 0)
+				this.leftEarly[p.kart] = true;
+		}
 		if (p.id === this.hostId) this.hostId = this.players[0]?.id ?? 0;
 		this.broadcastRace();
 		if (!this.lobbyOn) return;
-		// Only bots left racing: nobody to wait for.
-		if (this.phase === "race" && !this.players.some((o) => o.kart >= 0))
+		if (this.phase === "race" && !this.players.some((o) => o.kart >= 0)) {
+			// Only bots left racing: nobody to wait for. A race whose result
+			// counts is called now (leavers marked left), never dropped.
+			if (!this.reported) this.reportResult();
 			this.toLobby();
-		else if (!this.checkReady()) this.broadcastLobby();
+		} else {
+			this.checkReady();
+			this.markLobby();
+		}
 	}
 
 	private seat(p: Player, kart: number): void {
 		p.kart = kart;
 		this.seats[kart] = p;
 		this.starters[kart] = p;
+		this.leftEarly[kart] = false;
 		this.names[kart] = p.name;
 		this.looks[kart] = p.looks;
 	}
@@ -473,57 +579,75 @@ export class Room {
 
 	private onReady(p: Player, ready: boolean, watch: boolean): void {
 		if (!this.lobbyOn) return;
+		const next = this.phase === "lobby" && ready && !watch;
+		if (p.ready === next && p.watch === watch) return;
+		// Taking a Ready back cancels the count outright (no resuming it).
+		const cancel = p.ready && !next && !watch;
 		p.watch = watch;
-		p.ready = this.phase === "lobby" && ready && !watch;
-		if (!this.checkReady()) this.broadcastLobby();
+		p.ready = next;
+		this.checkReady();
+		if (cancel) this.heldCountdown = -1;
+		this.markLobby();
 	}
 
 	private onSettings(p: Player, next: RoomSettings): void {
 		if (!this.lobbyOn || this.phase !== "lobby" || !this.isHost(p)) return;
 		const s = cleanSettings(next, this.kind);
-		const old = this.settings;
-		if (
-			s.seed === old.seed &&
-			s.laps === old.laps &&
-			s.items === old.items &&
-			s.bots === old.bots
-		)
-			return;
-		this.settings = s;
+		if (sameSettings(s, this.nextSettings ?? this.settings)) return;
+		// Applied (new preview, maybe a new track) by lobbyStep, rate-limited.
+		this.nextSettings = sameSettings(s, this.settings) ? null : s;
 		// Nobody races a setup they haven't seen: the others ready up again.
 		for (const o of this.players) if (o !== p) o.ready = false;
-		if (this.checkReady()) return;
-		this.newRace(); // the preview shows the new setup
-		this.broadcastLobby();
+		this.checkReady();
+		this.heldCountdown = -1;
+		this.markLobby();
 	}
 
 	private onStart(p: Player): void {
 		if (!this.lobbyOn || this.phase !== "lobby") return;
-		if (this.isHost(p) || this.players.length === 1) this.startRace();
+		const alone = this.players.length === 1;
+		if (this.isHost(p) || (alone && roomRules(this.kind).soloStart))
+			this.startRace();
+		// Ranked: a lone member's "Start race" is a Ready (the count runs).
+		else if (alone) this.onReady(p, true, false);
 	}
 
-	/**
-	 * Start or cancel the lobby countdown after a change. Returns true if that
-	 * already told everyone (the race started).
-	 */
-	private checkReady(): boolean {
-		if (this.phase !== "lobby") return false;
+	/** Start, hold or resume the lobby countdown after a change. */
+	private checkReady(): void {
+		if (this.phase !== "lobby") return;
 		const racers = this.players.filter((p) => !p.watch);
 		const all = racers.length > 0 && racers.every((p) => p.ready);
-		if (!all) this.countdown = -1;
-		else if (this.players.length === 1) {
+		if (!all) {
+			// Held: if everyone is ready again it goes on from here (a newcomer
+			// can't restart it); an un-ready or a settings change clears this.
+			if (this.countdown > 0) this.heldCountdown = this.countdown;
+			this.countdown = -1;
+		} else if (this.players.length === 1 && roomRules(this.kind).soloStart) {
 			// Alone in the room: nobody to wait for.
 			this.startRace();
-			return true;
-		} else if (this.countdown < 0) this.countdown = LOBBY_COUNTDOWN_TICKS;
-		return false;
+		} else if (this.countdown < 0) {
+			this.countdown =
+				this.heldCountdown > 0 ? this.heldCountdown : LOBBY_COUNTDOWN_TICKS;
+			this.heldCountdown = -1;
+			// Count from the next advance(): a host asleep until then (see
+			// msUntilNextTick) must not eat into the countdown.
+			this.last = -1;
+		}
 	}
 
 	/** Lobby -> race: seat every member who isn't watching. */
 	private startRace(): void {
 		if (!this.players.some((p) => !p.watch)) return;
+		// The host's latest settings first (lobbyStep, at most every
+		// SETTINGS_MIN_TICKS); the race starts right after.
+		if (this.nextSettings) {
+			this.startPending = true;
+			return;
+		}
 		this.phase = "race";
+		this.startPending = false;
 		this.countdown = -1;
+		this.heldCountdown = -1;
 		for (const p of this.players) p.ready = false;
 		this.newRace();
 		this.broadcastLobby();
@@ -533,6 +657,7 @@ export class Room {
 	private toLobby(): void {
 		this.phase = "lobby";
 		this.countdown = -1;
+		this.heldCountdown = -1;
 		for (const p of this.players) p.ready = false;
 		// Say "lobby" before the preview's Race message, so clients don't
 		// take the preview for the next race; then again with its details.
@@ -541,8 +666,26 @@ export class Room {
 		this.broadcastLobby();
 	}
 
+	/**
+	 * The lobby changed: tell everyone now, or with the next tick if they
+	 * already heard this tick (a burst of changes costs one broadcast per
+	 * tick). Returns true if it went out now.
+	 */
+	private markLobby(): boolean {
+		if (!this.lobbyOn) return false;
+		if (this.lobbySentAt !== this.clock) {
+			this.broadcastLobby();
+			return true;
+		}
+		this.lobbyDirty = true;
+		return false;
+	}
+
+	/** Send the lobby to everyone right away. */
 	private broadcastLobby(): void {
+		this.lobbyDirty = false;
 		if (!this.lobbyOn || this.players.length === 0) return;
+		this.lobbySentAt = this.clock;
 		const data = encodeServer({ type: Msg.Lobby, lobby: this.lobby });
 		for (const p of this.players) p.conn.send(data, true);
 	}
@@ -600,7 +743,8 @@ export class Room {
 		if (
 			this.phase === "race" &&
 			w.phase === "finished" &&
-			w.phaseTick === w.tick
+			w.phaseTick === w.tick &&
+			!this.reported
 		)
 			this.reportResult();
 		if (w.tick % SNAPSHOT_INTERVAL === 0) this.broadcastSnapshot();
@@ -610,17 +754,39 @@ export class Room {
 		}
 	}
 
-	/** One lobby tick: the countdown and the members' refresh, no sim. */
+	/**
+	 * One lobby tick: the host's latest settings (rate-limited), the
+	 * countdown and the members' refresh, no sim.
+	 */
 	private lobbyStep(): void {
 		this.lobbyTicks++;
+		const s = this.nextSettings;
+		if (s && this.lobbyTicks - this.settingsAt >= SETTINGS_MIN_TICKS) {
+			this.settings = s;
+			this.nextSettings = null;
+			this.settingsAt = this.lobbyTicks;
+			if (this.startPending) {
+				this.startPending = false;
+				this.startRace();
+				if (this.phase === "race") return;
+			}
+			this.newRace(); // the preview shows the new setup
+			this.markLobby();
+		} else if (this.startPending && !s) {
+			// The host put the settings back before they were applied.
+			this.startPending = false;
+			this.startRace();
+			if (this.phase === "race") return;
+		}
 		if (this.countdown > 0 && --this.countdown === 0) {
 			this.startRace();
 			return;
 		}
-		if (this.lobbyTicks % LOBBY_REFRESH_TICKS === 0) this.broadcastLobby();
+		if (this.lobbyTicks % LOBBY_REFRESH_TICKS === 0) this.markLobby();
 	}
 
 	private reportResult(): void {
+		this.reported = true;
 		if (!this.opts.onResult) return;
 		const w = this.world;
 		this.opts.onResult({
@@ -636,28 +802,44 @@ export class Room {
 					name: this.names[i] ?? "",
 					human: p !== null,
 					id: p?.identity ?? null,
-					left: p !== null && this.seats[i] !== p,
+					left: p !== null && this.leftEarly[i] === true,
 				};
 			}),
 		});
 	}
 
-	private sendReplay(conn: Connection, raceId: number, from: number): void {
+	private requestReplay(p: Player, raceId: number, from: number): void {
+		p.replayWait = { raceId, from };
+		this.serveReplay(p);
+	}
+
+	/** Answer p's waiting replay request if its bandwidth budget allows. */
+	private serveReplay(p: Player): void {
+		const req = p.replayWait;
+		if (!req) return;
+		const dt = Math.max(0, this.nowMs - p.replayAt);
+		p.replayAt = this.nowMs;
+		p.replayBudget = Math.min(
+			REPLAY_BURST_BYTES,
+			p.replayBudget + dt * REPLAY_BYTES_PER_MS,
+		);
+		if (p.replayBudget <= 0) return;
+		p.replayWait = null;
+		const { raceId, from } = req;
 		const r =
 			raceId === this.raceId && this.replay
 				? this.replay
 				: raceId === this.lastReplay?.raceId
 					? this.lastReplay.replay
 					: null;
-		conn.send(
-			encodeServer({
-				type: Msg.Replay,
-				raceId,
-				from,
-				chunk: r ? r.chunk(from, REPLAY_CHUNK_TICKS) : null,
-			}),
-			true,
-		);
+		const data = encodeServer({
+			type: Msg.Replay,
+			raceId,
+			from,
+			chunk: r ? r.chunk(from, REPLAY_CHUNK_TICKS) : null,
+		});
+		p.replayBudget -= data.length;
+		p.conn.send(data, true);
 	}
 
 	private botMask(): number {
@@ -753,6 +935,8 @@ export class Room {
 		this.replay = live ? Replay.start(this.world, s.seed) : null;
 		this.seats = new Array(this.kartCount).fill(null);
 		this.starters = new Array(this.kartCount).fill(null);
+		this.leftEarly = new Array(this.kartCount).fill(false);
+		this.reported = false;
 		this.names = Array.from({ length: this.kartCount }, (_, k) => botName(k));
 		this.looks = new Array(this.kartCount).fill(null);
 		this.applied = Array.from({ length: this.kartCount }, () => ({
@@ -775,4 +959,13 @@ export class Room {
 		this.acc = Math.min(this.acc, TICK_MS);
 		this.broadcastRace();
 	}
+}
+
+function sameSettings(a: RoomSettings, b: RoomSettings): boolean {
+	return (
+		a.seed === b.seed &&
+		a.laps === b.laps &&
+		a.items === b.items &&
+		a.bots === b.bots
+	);
 }

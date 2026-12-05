@@ -9,12 +9,17 @@
  *   GET /room/CODE        -> { exists, players, capacity }  (before joining)
  *
  * Every room is advanced by one shared 60 Hz-or-better timer; empty rooms are
- * dropped after a grace period.
+ * dropped after a grace period. A room is made (or found) only once a
+ * connection sends a valid Join; connections that don't within
+ * JOIN_TIMEOUT_MS are closed. Per client IP (WebSocket): at most
+ * MAX_CONNECTIONS_PER_IP open connections and NEW_ROOMS_PER_IP new rooms a
+ * minute.
  */
 import { existsSync } from "node:fs";
 import { join, normalize, resolve } from "node:path";
 import type { ServerWebSocket } from "bun";
 import type { TransportHello } from "../net/framing.ts";
+import { decodeClient, Msg } from "../net/protocol.ts";
 import type { Connection } from "../net/transport.ts";
 import { MAX_KARTS } from "../sim/index.ts";
 import { ensureDevCert } from "./certs.ts";
@@ -55,6 +60,7 @@ interface SocketData {
 	seed: number;
 	karts: number;
 	items: boolean;
+	ip: string;
 	onMessage: (data: Uint8Array, reliable: boolean) => void;
 	onClose: () => void;
 }
@@ -68,9 +74,18 @@ const EMPTY_ROOM_TTL_MS = 60_000;
 /** Pages are served from another origin (the dev server, any static host). */
 const CORS = { "access-control-allow-origin": "*" };
 const TIMER_MS = 4;
+/** A connection must send Join within this long. */
+const JOIN_TIMEOUT_MS = 5000;
+const MAX_CONNECTIONS_PER_IP = 32;
+/** New rooms one IP may create per minute. */
+const NEW_ROOMS_PER_IP = 20;
 
 export function startServer(opts: ServerOptions = {}) {
 	const rooms = new Map<string, RoomEntry>();
+	/** Open WebSocket connections per client IP. */
+	const connections = new Map<string, number>();
+	/** Per client IP: when it created rooms in the last minute. */
+	const created = new Map<string, number[]>();
 	const staticDir =
 		opts.staticDir === undefined
 			? existsSync("dist")
@@ -78,6 +93,7 @@ export function startServer(opts: ServerOptions = {}) {
 				: null
 			: opts.staticDir && resolve(opts.staticDir);
 
+	let prunedAt = 0;
 	const timer = setInterval(() => {
 		const now = performance.now();
 		for (const [code, entry] of rooms) {
@@ -88,17 +104,31 @@ export function startServer(opts: ServerOptions = {}) {
 				rooms.delete(code);
 			}
 		}
+		if (now - prunedAt > 60_000) {
+			prunedAt = now;
+			for (const [ip, times] of created)
+				if (times.every((t) => now - t > 60_000)) created.delete(ip);
+		}
 	}, TIMER_MS);
 
+	/** The room for `code`, made if new (null: `ip` made too many lately). */
 	const getRoom = (
 		code: string,
 		seed: number,
 		karts: number,
-		items = true,
-	): Room => {
+		items: boolean,
+		ip: string | null,
+	): Room | null => {
 		karts = Math.min(MAX_KARTS, Math.max(1, Math.floor(karts) || MAX_KARTS));
 		let entry = rooms.get(code);
 		if (!entry) {
+			if (ip !== null) {
+				const now = performance.now();
+				const times = (created.get(ip) ?? []).filter((t) => now - t < 60_000);
+				if (times.length >= NEW_ROOMS_PER_IP) return null;
+				times.push(now);
+				created.set(ip, times);
+			}
 			entry = {
 				// Invite-code rooms: a private lobby the creator hosts.
 				room: new Room({
@@ -128,12 +158,16 @@ export function startServer(opts: ServerOptions = {}) {
 				const seed = Number(url.searchParams.get("seed") ?? 1) >>> 0;
 				const karts = Number(url.searchParams.get("karts"));
 				const items = url.searchParams.get("items") !== "0";
+				const ip = srv.requestIP(req)?.address ?? "";
+				if ((connections.get(ip) ?? 0) >= MAX_CONNECTIONS_PER_IP)
+					return new Response("too many connections", { status: 429 });
 				const ok = srv.upgrade(req, {
 					data: {
 						code,
 						seed,
 						karts,
 						items,
+						ip,
 						onMessage: () => {},
 						onClose: () => {},
 					},
@@ -162,8 +196,17 @@ export function startServer(opts: ServerOptions = {}) {
 		},
 		websocket: {
 			open(ws) {
-				const { code, seed, karts, items } = ws.data;
-				getRoom(code, seed, karts, items).join(socketConnection(ws));
+				const { code, seed, karts, items, ip } = ws.data;
+				connections.set(ip, (connections.get(ip) ?? 0) + 1);
+				admit(
+					socketConnection(ws),
+					() => getRoom(code, seed, karts, items, ip),
+					() => {
+						const n = (connections.get(ip) ?? 1) - 1;
+						if (n > 0) connections.set(ip, n);
+						else connections.delete(ip);
+					},
+				);
 			},
 			message(ws, message) {
 				const bytes =
@@ -199,12 +242,16 @@ export function startServer(opts: ServerOptions = {}) {
 							onSession(hello: TransportHello, conn: Connection) {
 								const code = roomCode(hello.room);
 								if (!code) return conn.close();
-								getRoom(
-									code,
-									Number(hello.seed) >>> 0,
-									Number(hello.karts),
-									hello.items !== false,
-								).join(conn);
+								// No client address here: no per-IP limits.
+								admit(conn, () =>
+									getRoom(
+										code,
+										Number(hello.seed) >>> 0,
+										Number(hello.karts),
+										hello.items !== false,
+										null,
+									),
+								);
 							},
 						});
 						transportInfo.webtransport = {
@@ -239,6 +286,55 @@ export function startServer(opts: ServerOptions = {}) {
 function roomCode(raw: unknown): string | null {
 	const code = String(raw ?? "").toUpperCase();
 	return /^[A-Z0-9]{1,12}$/.test(code) ? code : null;
+}
+
+/**
+ * Hand `conn` to a room once it sends a valid Join (the room is made then,
+ * by `open`; null = refused); close it if it doesn't within JOIN_TIMEOUT_MS.
+ * `gone` runs when the connection closes, joined or not.
+ */
+function admit(
+	conn: Connection,
+	open: () => Room | null,
+	gone: () => void = () => {},
+): void {
+	/** The room's handlers, once it has the connection. */
+	const to: {
+		room: ((data: Uint8Array, reliable: boolean) => void) | null;
+		closed: () => void;
+	} = { room: null, closed: () => {} };
+	const timer = setTimeout(() => conn.close(), JOIN_TIMEOUT_MS);
+	conn.onClose(() => {
+		clearTimeout(timer);
+		gone();
+		to.closed();
+	});
+	const deliver = (data: Uint8Array, reliable: boolean) => {
+		if (to.room) {
+			to.room(data, reliable);
+			return;
+		}
+		if (decodeClient(data)?.type !== Msg.Join) return;
+		clearTimeout(timer);
+		const room = open();
+		if (!room) {
+			conn.close();
+			return;
+		}
+		room.join({
+			send: (d, r) => conn.send(d, r),
+			onMessage: (fn) => {
+				to.room = fn;
+			},
+			onClose: (fn) => {
+				to.closed = fn;
+			},
+			close: () => conn.close(),
+		});
+		// The room has its handler now (unless it refused): pass it the Join.
+		if (to.room) deliver(data, reliable);
+	};
+	conn.onMessage(deliver);
 }
 
 function socketConnection(ws: ServerWebSocket<SocketData>): Connection {
