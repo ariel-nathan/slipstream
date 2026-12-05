@@ -178,7 +178,11 @@ export class CloudUi {
 	 * connection is that (the race had finished), not a lost server.
 	 */
 	rankedOver(code: string, s: NetSession): boolean {
-		return this.kindOf(code) === "ranked" && s.nextRaceIn >= 0;
+		return (
+			this.kindOf(code) === "ranked" &&
+			s.lobby?.phase !== "lobby" &&
+			s.nextRaceIn >= 0
+		);
 	}
 
 	/** After a ranked race: open the profile to show the new rating. */

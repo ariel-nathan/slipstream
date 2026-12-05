@@ -131,7 +131,7 @@ export class MatchmakerDO extends DurableObject<Env> {
 		const open = this.sql
 			.exec<{ code: string }>(
 				`SELECT code FROM casual WHERE players + reserved < capacity
-				ORDER BY (phase = 'finished') DESC, players + reserved DESC LIMIT 1`,
+				ORDER BY (phase = 'lobby') DESC, players + reserved DESC LIMIT 1`,
 			)
 			.toArray()[0];
 		if (open) {
@@ -155,7 +155,7 @@ export class MatchmakerDO extends DurableObject<Env> {
 		});
 		if (!res.ok) throw new Error(`room init failed: ${res.status}`);
 		this.sql.exec(
-			"INSERT INTO casual (code, players, reserved, capacity, seed, phase, updated) VALUES (?, 0, 1, ?, ?, 'countdown', ?)",
+			"INSERT INTO casual (code, players, reserved, capacity, seed, phase, updated) VALUES (?, 0, 1, ?, ?, 'lobby', ?)",
 			code,
 			MAX_KARTS,
 			init.seed,

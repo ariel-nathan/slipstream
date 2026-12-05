@@ -8,6 +8,7 @@ import {
 	botInput,
 	COUNTDOWN_TICKS,
 	emptyKartView,
+	generateTrack,
 	type Input,
 	interpolateKart,
 	type KartState,
@@ -15,6 +16,7 @@ import {
 	START_GOOD_BOOST_TICKS,
 	TICK_RATE,
 	type Track,
+	VMAX,
 	type World,
 } from "../sim/index.ts";
 import { GameAudio } from "./audio/index.ts";
@@ -26,6 +28,7 @@ import {
 	loadKeyboardLayout,
 	onGlyphsChange,
 	setGlyphBindings,
+	setGlyphMouse,
 } from "./input/glyphs.ts";
 import { Controls, type MenuAction } from "./input/index.ts";
 import { Rumble } from "./input/rumble.ts";
@@ -45,6 +48,7 @@ import { trackTitle } from "./theme.ts";
 import { ControlsPanel } from "./ui/controls.ts";
 import { formatTime, ordinal } from "./ui/dom.ts";
 import { Hud, type StartResult } from "./ui/hud.ts";
+import { LobbyScreen } from "./ui/lobby.ts";
 import { driverName, driverNames } from "./ui/names.ts";
 import { navigate } from "./ui/nav.ts";
 import {
@@ -67,6 +71,7 @@ import {
 	TitleScreen,
 } from "./ui/screens.ts";
 import { loadSettings, type Settings, saveSettings } from "./ui/settings.ts";
+import { SteerBar } from "./ui/steerbar.ts";
 import { TIP_IDS, type TipId, Tips } from "./ui/tips.ts";
 
 /** Optional renderer capability flag for the cinematic title camera. */
@@ -96,11 +101,17 @@ const ui = document.getElementById("ui") as HTMLDivElement;
 const settings: Settings = loadSettings();
 root.classList.toggle("calm", settings.calm);
 
-const controls = new Controls(ui);
+const controls = new Controls(ui, canvas);
 controls.autoAccel = settings.autoAccel;
 controls.setTouchMode(settings.touchSteer);
 controls.setBindings(settings.bindings);
+controls.setKeyboardSteer(settings.keyboardSteer);
+controls.mouse.setEnabled(settings.mouseSteer);
+controls.mouse.sens = settings.mouseSens;
+// Losing Pointer Lock while racing (Esc, alt-tab) pauses, like Esc.
+controls.mouse.onLockLost = () => openPause();
 setGlyphBindings(settings.bindings);
+setGlyphMouse(settings.mouseSteer);
 loadKeyboardLayout();
 /** Rumble only the pad the player is actually using. */
 const rumble = new Rumble(() =>
@@ -116,6 +127,10 @@ const tips = new Tips(settings.tips);
 hud.el.append(tips.el);
 const ghost = new GhostRacer();
 hud.el.querySelector(".hud-tr")?.append(ghost.el);
+const steerBar = new SteerBar();
+hud.el.append(steerBar.el);
+/** Kart grace last frame: it only rises on a respawn (mouse recentres). */
+let lastGrace = 0;
 tips.onLearn = (seen) => {
 	settings.tips = seen;
 	saveSettings(settings);
@@ -137,10 +152,21 @@ const controlsPanel = new ControlsPanel(settings, controls);
 settingsScreen.controlsSlot.append(controlsPanel.el);
 controlsPanel.onChange = (key) => {
 	saveSettings(settings);
-	if (key === "vibration") {
-		rumble.enabled = settings.vibration;
-		rumble.test();
-		return;
+	switch (key) {
+		case "vibration":
+			rumble.enabled = settings.vibration;
+			rumble.test();
+			return;
+		case "keyboardSteer":
+			controls.setKeyboardSteer(settings.keyboardSteer);
+			return;
+		case "mouseSteer":
+			controls.mouse.setEnabled(settings.mouseSteer);
+			setGlyphMouse(settings.mouseSteer);
+			return;
+		case "mouseSens":
+			controls.mouse.sens = settings.mouseSens;
+			return;
 	}
 	controls.setBindings(settings.bindings);
 	setGlyphBindings(settings.bindings);
@@ -149,9 +175,11 @@ const onlineScreen = new OnlineScreen();
 const lostScreen = new LostScreen();
 const roomMenus = new RoomMenus(pause, results);
 const toasts = new RoomToasts();
+const lobbyScreen = new LobbyScreen();
 ui.append(
 	title.el,
 	results.el,
+	lobbyScreen.el,
 	replayScreen.el,
 	pause.el,
 	settingsScreen.el,
@@ -236,7 +264,8 @@ const gpuLabel = (renderer as RendererExtras).capabilities?.gpu ?? "";
 
 // ---- App state --------------------------------------------------------------
 
-type Mode = "title" | "race" | "results" | "replay";
+/** "lobby": an online room's waiting room, over its bots-only preview race. */
+type Mode = "title" | "race" | "results" | "replay" | "lobby";
 type Overlay = "pause" | "settings" | "online" | "lost" | null;
 let mode: Mode = "title";
 let overlay: Overlay = null;
@@ -362,6 +391,7 @@ function activeScreen(): Screen | null {
 	if (overlay === "pause") return pause;
 	if (overlay === "online") return onlineScreen;
 	if (overlay === "lost") return lostScreen;
+	if (mode === "lobby") return lobbyScreen;
 	if (mode === "title") return title;
 	if (mode === "results") return results;
 	if (mode === "replay") return replayScreen;
@@ -370,7 +400,8 @@ function activeScreen(): Screen | null {
 
 function startRace(newSeed?: number) {
 	if (room) {
-		// Online the room decides; the new race arrives by itself (watchRoom).
+		// Online the room decides; the new race (or, in a lobby room, the
+		// lobby) arrives by itself (watchRoom).
 		if (!net || !canRestart(net)) return;
 		session.restart(newSeed ?? seed, settings.items);
 		resume();
@@ -406,6 +437,7 @@ function enterRace() {
 	pause.hide();
 	settingsScreen.hide();
 	results.hide();
+	lobbyScreen.hide();
 	hud.show(true);
 	root.classList.remove("paused");
 	controls.setDriving(true);
@@ -434,6 +466,7 @@ function goTitle(newSeed?: number) {
 	pause.hide();
 	results.hide();
 	settingsScreen.hide();
+	lobbyScreen.hide();
 	hud.show(false);
 	root.classList.remove("paused");
 	controls.setDriving(false);
@@ -605,8 +638,63 @@ function enterRoom({ code, session: s }: Joined) {
 	toasts.reset();
 	onlineScreen.hide();
 	onlineScreen.clear();
-	enterRace();
+	// The room says Lobby before Welcome, so this is known by now. Mid-race
+	// joiners watch the race first.
+	if (s.lobby?.phase === "lobby") enterLobby();
+	else enterRace();
 }
+
+/** Online: the room's lobby, over its bots-only preview of the next track. */
+function enterLobby() {
+	shownRace = raceOf();
+	syncTrack();
+	tracker.reset();
+	itemFx.reset();
+	hud.clearTransient();
+	setPaused(false);
+	overlay = null;
+	mode = "lobby";
+	attractFocusAt = 0;
+	title.hide();
+	pause.hide();
+	settingsScreen.hide();
+	results.hide();
+	replayScreen.hide();
+	hud.show(false);
+	root.classList.remove("paused");
+	controls.setDriving(false);
+	audio.setEngineMix(0.35);
+	updateLobby();
+	lobbyScreen.show();
+}
+
+let lobbyTrack: Track | null = null;
+/** Name of the lobby's track (the preview usually already runs on it). */
+function lobbyTrackName(seed: number): string {
+	if (session.track.seed === seed) return trackTitle(session.track);
+	if (lobbyTrack?.seed !== seed) lobbyTrack = generateTrack(seed);
+	return trackTitle(lobbyTrack);
+}
+
+function updateLobby() {
+	const l = net?.lobby;
+	if (!room || !net || !l) return;
+	lobbyScreen.update({
+		code: room,
+		lobby: l,
+		me: net.playerId,
+		countdown: net.lobbyCountdown,
+		trackName: lobbyTrackName(l.settings.seed),
+		// The race the results showed, if the room still keeps its replay.
+		canReplay: l.lastRace >= 0 && l.lastRace === resultsRace,
+	});
+}
+
+lobbyScreen.onReady = (ready, watch) => net?.setReady(ready, watch);
+lobbyScreen.onSettings = (s) => net?.setRoomSettings(s);
+lobbyScreen.onStart = () => net?.startNow();
+lobbyScreen.leave.addEventListener("click", () => void leaveRoom());
+lobbyScreen.replay.addEventListener("click", () => enterReplay());
 
 /** Back to solo: a fresh local session, then the title's attract race. */
 async function leaveRoom() {
@@ -634,6 +722,7 @@ function showLost() {
 	pause.hide();
 	settingsScreen.hide();
 	results.hide();
+	lobbyScreen.hide();
 	root.classList.add("paused");
 	controls.setDriving(false);
 	audio.setEngineMix(0);
@@ -653,7 +742,17 @@ function watchRoom(now: number) {
 		return showLost();
 	}
 	// The room moves on by itself; a replay being watched holds the view.
-	if (
+	const lobby = net.lobby;
+	if (lobby?.phase === "lobby") {
+		// Back from the race (results shown): the lobby. Its preview races
+		// come and go underneath without leaving it.
+		if (
+			(mode === "race" || mode === "results") &&
+			(overlay === null || overlay === "pause")
+		)
+			enterLobby();
+		if (mode === "lobby") updateLobby();
+	} else if (
 		mode !== "title" &&
 		mode !== "replay" &&
 		!overlay &&
@@ -724,7 +823,7 @@ function updateResults() {
 
 /** Results → the broadcast replay of the race they describe. */
 function enterReplay() {
-	if (mode !== "results" || overlay) return;
+	if ((mode !== "results" && mode !== "lobby") || overlay) return;
 	if (replay?.raceId !== resultsRace) {
 		replay?.close();
 		replay = new ReplayViewer(
@@ -743,6 +842,7 @@ function enterReplay() {
 	}
 	mode = "replay";
 	results.hide();
+	lobbyScreen.hide();
 	hud.show(false);
 	controls.setDriving(false);
 	audio.setEngineMix(0.8);
@@ -753,8 +853,14 @@ function enterReplay() {
 function exitReplay() {
 	if (mode !== "replay") return;
 	if (replay) replay.playing = false;
-	mode = "results";
 	replayScreen.hide();
+	// A lobby room that went back to its lobby meanwhile: go there.
+	if (room && net?.lobby?.phase === "lobby") {
+		enterLobby();
+		lobbyScreen.replay.focus({ preventScroll: true });
+		return;
+	}
+	mode = "results";
 	audio.setEngineMix(0.5);
 	updateResults();
 	results.show(false);
@@ -894,6 +1000,7 @@ controls.onAction = (a: MenuAction, device) => {
 		if (overlay === "settings") closeSettings();
 		else if (overlay === "pause") resume();
 		else if (overlay === "online") closeOnline();
+		else if (mode === "lobby" && !overlay) lobbyScreen.unready();
 		audio.back();
 		return;
 	}
@@ -1080,6 +1187,9 @@ if (new URLSearchParams(location.search).has("debug"))
 			tipIds: TIP_IDS,
 			hud,
 			results,
+			/** Online lobby screen and the app mode (title, race, lobby...). */
+			lobby: lobbyScreen,
+			mode: () => mode,
 			tips,
 			controls,
 			rumble,
@@ -1152,7 +1262,8 @@ function frame(now: number) {
 	let focus = local;
 	// Spectators ride along with the kart the HUD shows (session.localKart
 	// follows the first human racer).
-	if (mode === "title") {
+	// The lobby's preview race is filmed like the title's attract race.
+	if (mode === "title" || mode === "lobby") {
 		if (now - attractFocusAt > ATTRACT_FOCUS_MS || attractFocus >= n) {
 			attractFocus = leaderIndex(curr);
 			attractFocusAt = now;
@@ -1213,6 +1324,15 @@ function frame(now: number) {
 			boosting: mv.boosting,
 			wrongWay: wrongWayTime > 0.7,
 		});
+		// Input feel: smooth keys' speed limit, mouse recentre on respawn.
+		const vf = me.vx * Math.sin(me.yaw) + me.vz * Math.cos(me.yaw);
+		controls.setKartState(vf / VMAX, me.drift !== 0, me.grace > lastGrace);
+		lastGrace = me.grace;
+		steerBar.update(
+			settings.mouseSteer && !paused && !spectating && !localDone,
+			controls.mouse.locked,
+			controls.mouse.v,
+		);
 		hud.item.update({
 			enabled: curr.items && !spectating,
 			item: me.item,
@@ -1246,7 +1366,12 @@ function frame(now: number) {
 			});
 		const status: string[] = [];
 		if (room) status.push(`Room ${room}`);
-		if (spectating) status.push("Spectating · you join the next race");
+		if (spectating)
+			status.push(
+				net?.lobby
+					? "Spectating · the lobby opens after this race"
+					: "Spectating · you join the next race",
+			);
 		// Ping only means something when another human is racing.
 		const others = session.roster?.some(
 			(r, i) => !r.bot && (spectating || i !== session.localKart),

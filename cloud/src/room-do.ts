@@ -9,12 +9,15 @@
  * that wall-clock time. With nobody left it waits a grace period, then
  * stops the timer and forgets the room, so an idle room costs nothing.
  *
- * Kinds:
- * - private: created by the first connection to a code (?seed&karts&items).
- * - casual: created by the matchmaker (quick play); listed in /api/rooms.
+ * Every room has the pre-race lobby; its kind sets the rules (roomRules):
+ * - private: created by the first connection to a code (?seed&karts&items);
+ *   the first member hosts.
+ * - casual: created by the matchmaker (quick play); listed in /api/rooms; no
+ *   host, bots fill the grid.
  * - ranked: created by the matchmaker for a fixed set of accounts. Nobody
- *   else may enter, there are no bot seats, settings are locked, the race
- *   starts once everyone is in, and the room closes after the one race.
+ *   else may enter, no bots, settings locked, no restarts. The lobby opens
+ *   once everyone is in; the race starts when all are ready (or after
+ *   RANKED_READY_MS anyway), and the room closes after that one race.
  *
  * Results come from the authoritative sim (Room.onResult), never from
  * clients, and go to D1.
@@ -58,6 +61,8 @@ const EMPTY_TTL_MS: Record<RoomKind, number> = {
 };
 /** Ranked: start with whoever is in after this long (if still enough). */
 const RANKED_GATHER_MS = 20_000;
+/** Ranked: the race starts after this long in the lobby, ready or not. */
+const RANKED_READY_MS = 30_000;
 /** Casual rooms tell the matchmaker they are alive this often. */
 const HEARTBEAT_MS = 10_000;
 
@@ -72,7 +77,11 @@ export class RoomDO extends DurableObject<Env> {
 	/** Ranked: connections waiting for the race to be created. */
 	private pending: Pending[] = [];
 	private gatherUntil = 0;
-	private phase = "countdown";
+	/** "lobby", or the race's sim phase (for the room list). */
+	private phase = "lobby";
+	/** Ranked: when the lobby stops waiting for ready. */
+	private readyBy = 0;
+	private raced = false;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
@@ -161,12 +170,18 @@ export class RoomDO extends DurableObject<Env> {
 			seed: init.seed,
 			karts: ranked ? Math.max(1, init.expected?.length ?? 1) : init.karts,
 			items: init.items,
+			lobby: true,
+			kind: init.kind,
 			restart: ranked ? "never" : "alone",
 			onStep: (w) => {
-				this.phase = w.phase;
-				// One race per ranked match: close before the room would start the next.
+				if (w.tick % 30 !== 0 && w.phase !== "finished") return;
+				const racing = this.room?.lobby.phase === "race";
+				this.phase = racing ? w.phase : "lobby";
+				if (racing) this.raced = true;
+				// One race per ranked match: close before it would go back to the lobby.
 				if (
 					ranked &&
+					racing &&
 					w.phase === "finished" &&
 					w.tick - w.phaseTick >= INTERMISSION_TICKS - TICK_RATE
 				)
@@ -177,6 +192,7 @@ export class RoomDO extends DurableObject<Env> {
 		room.advance(performance.now());
 		this.room = room;
 		this.emptySince = Date.now();
+		this.readyBy = Date.now() + RANKED_READY_MS;
 		return room;
 	}
 
@@ -222,6 +238,16 @@ export class RoomDO extends DurableObject<Env> {
 		if (this.room) {
 			this.room.advance(performance.now());
 			if (this.room.playerCount > 0) this.emptySince = now;
+			// Ranked: nobody holds the match hostage by not readying up.
+			if (
+				this.init?.kind === "ranked" &&
+				!this.raced &&
+				now > this.readyBy &&
+				this.room.lobby.phase === "lobby"
+			) {
+				this.raced = true;
+				this.room.restart();
+			}
 		} else if (this.pending.length > 0) {
 			this.emptySince = now;
 			this.maybeStartRanked();

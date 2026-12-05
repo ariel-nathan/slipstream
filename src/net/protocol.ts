@@ -8,12 +8,15 @@
  */
 import {
 	type Input,
+	LAPS,
 	MAX_KARTS,
+	MAX_LAPS,
 	type ReplayChunk,
 	TICK_RATE,
 } from "../sim/index.ts";
 
-export const PROTOCOL_VERSION = 4;
+/** v5: pre-race lobby (Lobby, Ready, Settings, Start), laps in RaceInfo, RTT in Ping. */
+export const PROTOCOL_VERSION = 5;
 
 /** Server sends a snapshot every this many ticks (60 Hz / 2 = 30 Hz). */
 export const SNAPSHOT_INTERVAL = 2;
@@ -39,13 +42,103 @@ export const Msg = {
 	Pause: 5,
 	/** Ask for a race's replay from a tick on (answered with Replay). */
 	ReplayRequest: 6,
+	/** Lobby rooms: ready / watch the next race. */
+	Ready: 7,
+	/** Lobby rooms: the host changes the room settings. */
+	Settings: 8,
+	/** Lobby rooms: the host (or a lone player) starts the race now. */
+	Start: 9,
 	// server -> client
 	Welcome: 10,
 	Snapshot: 11,
 	Race: 12,
 	Pong: 13,
 	Replay: 14,
+	/** Lobby rooms: who's in, who's ready, the settings (sent on change and every second). */
+	Lobby: 15,
 } as const;
+
+// ---------------------------------------------------------------- lobby
+
+/**
+ * What a room is for. "private": made from an invite code, the host picks
+ * the settings. "casual" / "ranked" (made by a matchmaker, later) lock the
+ * settings; ranked also races without bots.
+ */
+export const ROOM_KINDS = ["private", "casual", "ranked"] as const;
+export type RoomKind = (typeof ROOM_KINDS)[number];
+
+export interface RoomRules {
+	/** The host may change settings and start the race early. */
+	hostControls: boolean;
+	/** Bots may fill empty seats. */
+	bots: boolean;
+}
+
+export function roomRules(kind: RoomKind): RoomRules {
+	switch (kind) {
+		case "private":
+			return { hostControls: true, bots: true };
+		case "casual":
+			return { hostControls: false, bots: true };
+		case "ranked":
+			return { hostControls: false, bots: false };
+	}
+}
+
+/** The next race, as the host set it up. */
+export interface RoomSettings {
+	seed: number;
+	laps: number;
+	items: boolean;
+	/** Bots to add to the grid (MAX_BOTS = fill every empty seat). */
+	bots: number;
+}
+
+export const MAX_BOTS = MAX_KARTS - 1;
+/** The lobby counts down this long once everyone is ready. */
+export const LOBBY_COUNTDOWN_TICKS = 3 * TICK_RATE;
+
+/** Settings made safe for a room of `kind` (clamped; ranked has no bots). */
+export function cleanSettings(s: RoomSettings, kind: RoomKind): RoomSettings {
+	return {
+		seed: s.seed >>> 0,
+		laps: Math.max(1, Math.min(MAX_LAPS, Math.floor(s.laps) || LAPS)),
+		items: s.items,
+		bots: roomRules(kind).bots
+			? Math.max(0, Math.min(MAX_BOTS, Math.floor(s.bots) || 0))
+			: 0,
+	};
+}
+
+export interface LobbyMember {
+	/** Welcome.playerId of this member. */
+	id: number;
+	name: string;
+	/** Ready for the next race (lobby only; resets after every race). */
+	ready: boolean;
+	/** Sits out the next race and watches instead. */
+	watch: boolean;
+	/** Seat in the current race, -1 = not racing (lobby, or watching). */
+	kart: number;
+	/** Round-trip time the member's client reports, ms. */
+	ping: number;
+}
+
+export interface LobbyState {
+	kind: RoomKind;
+	/** "lobby": waiting room (bots race a preview); "race": a race is on. */
+	phase: "lobby" | "race";
+	/** Ticks until the race starts (everyone ready), -1 = not counting down. */
+	countdown: number;
+	/** Member who controls the settings: the creator, then the longest present. */
+	hostId: number;
+	settings: RoomSettings;
+	/** Everyone in the room, in join order (seats go in this order). */
+	members: LobbyMember[];
+	/** raceId of the last finished race whose replay the room keeps, -1 none. */
+	lastRace: number;
+}
 
 /** Who sits where in the current race. */
 export interface RaceInfo {
@@ -62,6 +155,8 @@ export interface RaceInfo {
 	items: boolean;
 	/** Names of connected players without a seat (joined mid-race), in join order. */
 	spectators: string[];
+	/** Laps this race (World.laps). */
+	laps: number;
 }
 
 export type ClientMsg =
@@ -73,7 +168,12 @@ export type ClientMsg =
 			latestTick: number;
 			inputs: Input[];
 	  }
-	| { type: typeof Msg.Ping; time: number }
+	| {
+			type: typeof Msg.Ping;
+			time: number;
+			/** The client's smoothed RTT in ms (shown in the lobby). */
+			rtt?: number;
+	  }
 	| {
 			type: typeof Msg.Restart;
 			seed: number | null;
@@ -86,7 +186,10 @@ export type ClientMsg =
 			raceId: number;
 			/** Ticks the client already has (0 = from the start). */
 			from: number;
-	  };
+	  }
+	| { type: typeof Msg.Ready; ready: boolean; watch: boolean }
+	| { type: typeof Msg.Settings; settings: RoomSettings }
+	| { type: typeof Msg.Start };
 
 export type ServerMsg =
 	| {
@@ -126,7 +229,8 @@ export type ServerMsg =
 			raceId: number;
 			from: number;
 			chunk: ReplayChunk | null;
-	  };
+	  }
+	| { type: typeof Msg.Lobby; lobby: LobbyState };
 
 /** Deterministic, varied bot skill per kart slot, in [0.55, 0.95]. */
 export function botSkill(slot: number): number {
@@ -312,6 +416,7 @@ function writeRace(w: Writer, r: RaceInfo): void {
 	const spectators = r.spectators.slice(0, 255);
 	w.u8(spectators.length);
 	for (const name of spectators) w.str(name);
+	w.u8(r.laps);
 }
 
 function readRace(r: Reader): RaceInfo {
@@ -325,7 +430,74 @@ function readRace(r: Reader): RaceInfo {
 	for (let i = 0; i < kartCount; i++) names.push(r.str());
 	const spectators: string[] = [];
 	for (let n = r.u8(); n > 0; n--) spectators.push(r.str());
-	return { raceId, seed, kartCount, kartIndex, names, bots, items, spectators };
+	const laps = r.more() ? r.u8() : LAPS;
+	return {
+		raceId,
+		seed,
+		kartCount,
+		kartIndex,
+		names,
+		bots,
+		items,
+		spectators,
+		laps,
+	};
+}
+
+function writeSettings(w: Writer, s: RoomSettings): void {
+	w.u32(s.seed)
+		.u8(s.laps)
+		.u8(s.items ? 1 : 0)
+		.u8(s.bots);
+}
+
+function readSettings(r: Reader): RoomSettings {
+	const seed = r.u32();
+	const laps = r.u8();
+	const items = r.u8() !== 0;
+	return { seed, laps, items, bots: r.u8() };
+}
+
+function writeLobby(w: Writer, l: LobbyState): void {
+	w.u8(Math.max(0, ROOM_KINDS.indexOf(l.kind)))
+		.u8(l.phase === "race" ? 1 : 0)
+		.i16(l.countdown)
+		.u16(l.hostId)
+		.i32(l.lastRace);
+	writeSettings(w, l.settings);
+	const members = l.members.slice(0, 255);
+	w.u8(members.length);
+	for (const m of members)
+		w.u16(m.id)
+			.str(m.name)
+			.u8((m.ready ? 1 : 0) | (m.watch ? 2 : 0))
+			.i8(m.kart)
+			.u16(Math.max(0, Math.min(0xffff, Math.round(m.ping) || 0)));
+}
+
+function readLobby(r: Reader): LobbyState {
+	const kind = ROOM_KINDS[r.u8()] ?? "private";
+	const phase = r.u8() === 1 ? "race" : "lobby";
+	const countdown = r.i16();
+	const hostId = r.u16();
+	const lastRace = r.i32();
+	const settings = readSettings(r);
+	const members: LobbyMember[] = [];
+	for (let n = r.u8(); n > 0; n--) {
+		const id = r.u16();
+		const name = r.str();
+		const flags = r.u8();
+		const kart = r.i8();
+		members.push({
+			id,
+			name,
+			ready: (flags & 1) !== 0,
+			watch: (flags & 2) !== 0,
+			kart,
+			ping: r.u16(),
+		});
+	}
+	return { kind, phase, countdown, hostId, settings, members, lastRace };
 }
 
 /** u8 status (0 none, 1 more to come, 2 complete), then the chunk. */
@@ -385,7 +557,17 @@ export function encodeClient(m: ClientMsg): Uint8Array {
 			for (const i of m.inputs) w.input(i);
 			break;
 		case Msg.Ping:
-			w.f64(m.time);
+			w.f64(m.time).u16(
+				Math.max(0, Math.min(0xffff, Math.round(m.rtt ?? 0) || 0)),
+			);
+			break;
+		case Msg.Ready:
+			w.u8((m.ready ? 1 : 0) | (m.watch ? 2 : 0));
+			break;
+		case Msg.Settings:
+			writeSettings(w, m.settings);
+			break;
+		case Msg.Start:
 			break;
 		case Msg.Restart:
 			w.u8(m.seed === null ? 0 : 1)
@@ -421,8 +603,18 @@ export function decodeClient(data: Uint8Array): ClientMsg | null {
 				for (let i = 0; i < n; i++) inputs.push(r.input());
 				return { type, raceId, latestTick, inputs };
 			}
-			case Msg.Ping:
-				return { type, time: r.f64() };
+			case Msg.Ping: {
+				const time = r.f64();
+				return { type, time, rtt: r.more() ? r.u16() : 0 };
+			}
+			case Msg.Ready: {
+				const flags = r.u8();
+				return { type, ready: (flags & 1) !== 0, watch: (flags & 2) !== 0 };
+			}
+			case Msg.Settings:
+				return { type, settings: readSettings(r) };
+			case Msg.Start:
+				return { type };
 			case Msg.Restart: {
 				const has = r.u8();
 				const seed = r.u32();
@@ -471,6 +663,9 @@ export function encodeServer(m: ServerMsg): Uint8Array {
 		case Msg.Replay:
 			w.u16(m.raceId).u32(m.from);
 			writeReplay(w, m.chunk);
+			break;
+		case Msg.Lobby:
+			writeLobby(w, m.lobby);
 			break;
 	}
 	return w.done();
@@ -521,6 +716,8 @@ export function decodeServer(data: Uint8Array): ServerMsg | null {
 				const from = r.u32();
 				return { type, raceId, from, chunk: readReplay(r) };
 			}
+			case Msg.Lobby:
+				return { type, lobby: readLobby(r) };
 		}
 	} catch {}
 	return null;

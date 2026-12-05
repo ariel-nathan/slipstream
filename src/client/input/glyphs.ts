@@ -80,6 +80,14 @@ export function setGlyphBindings(b: Bindings): void {
 	changed();
 }
 
+/** Mouse steering on: keyboard-device hints show the mouse for steer, go and drift. */
+let mouseSteer = false;
+export function setGlyphMouse(on: boolean): void {
+	if (on === mouseSteer) return;
+	mouseSteer = on;
+	changed();
+}
+
 /** Read the physical keyboard layout once (Chromium only; elsewhere US labels). */
 export function loadKeyboardLayout(): void {
 	const kb = (
@@ -218,9 +226,46 @@ export function stickGlyph(): HTMLElement {
 	return el;
 }
 
+/** Mouse outline, then left, right and middle (wheel) buttons. */
+const MOUSE: readonly string[] = [
+	"M5 0.8C3.1 0.8 2.2 2 2.2 3.8v2.6c0 1.7 1.2 2.8 2.8 2.8s2.8-1.1 2.8-2.8V3.8C7.8 2 6.9 0.8 5 0.8z",
+	"M4.6 1.5C3.4 1.6 2.9 2.5 2.9 3.8v0.6h1.7z",
+	"M5.4 1.5c1.2 0.1 1.7 1 1.7 2.3v0.6H5.4z",
+	"M4.7 2.1h0.6v1.6h-0.6z",
+];
+const MOUSE_LABEL = {
+	left: "Left mouse button",
+	right: "Right mouse button",
+	middle: "Middle mouse button",
+	move: "Move the mouse",
+} as const;
+
+/** A mouse with one button lit, or "move" (sideways motion: steering). */
+export function mouseGlyph(b: keyof typeof MOUSE_LABEL): HTMLElement {
+	const label = MOUSE_LABEL[b];
+	const el = h("kbd", {
+		class: "pad mouse",
+		"aria-label": label,
+		title: label,
+	});
+	const lit = b === "left" ? 1 : b === "right" ? 2 : b === "middle" ? 3 : -1;
+	el.append(svg(MOUSE, lit));
+	if (b === "move") el.append(h("span", "", "↔"));
+	return el;
+}
+
+/** Steering glyphs for keyboard hints: the mouse when mouse steering is on. */
+export function steerGlyphs(): HTMLElement[] {
+	return mouseSteer
+		? [mouseGlyph("move")]
+		: [keyGlyph("ArrowLeft"), keyGlyph("ArrowRight")];
+}
+
 /** Glyph for a bound action on a device (keyboard, gamepad; touch gets a word). */
 export function actionGlyph(a: Action, d: Device): HTMLElement {
 	if (d === "gamepad") return padGlyph(bindings.pad[a]);
+	if (d === "keyboard" && mouseSteer && (a === "accel" || a === "drift"))
+		return mouseGlyph(a === "accel" ? "left" : "right");
 	if (d === "touch")
 		return h(
 			"kbd",

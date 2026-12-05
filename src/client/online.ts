@@ -9,6 +9,7 @@
  * cloud/api.ts) rooms live on the cloud Worker instead, and every join
  * carries a signed ticket naming the account.
  */
+import { roomRules } from "../net/protocol.ts";
 import type { NetSession } from "../net/session.ts";
 import { cloud } from "./cloud/api.ts";
 
@@ -210,15 +211,24 @@ async function connect(
 
 /** Players in the room: racing humans plus those waiting for the next race. */
 export function playerCount(s: NetSession): number {
+	if (s.lobby) return s.lobby.members.length;
 	return s.roster.filter((r) => !r.bot).length + s.spectators.length;
 }
 
 /**
  * The server's restart rule ("alone"): only when nobody else is racing.
- * Spectators don't count; a restart seats them.
+ * Spectators don't count; a restart seats them. In a lobby room "restart"
+ * ends the race for everyone (back to the lobby), which the host may also do.
  */
 export function canRestart(s: NetSession): boolean {
+	if (isHost(s)) return true;
 	return !s.roster.some(
 		(r, i) => !r.bot && (s.spectating || i !== s.localKart),
 	);
+}
+
+/** This client hosts its lobby room and may change its settings. */
+export function isHost(s: NetSession): boolean {
+	const l = s.lobby;
+	return !!l && l.hostId === s.playerId && roomRules(l.kind).hostControls;
 }

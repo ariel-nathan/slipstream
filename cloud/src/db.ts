@@ -212,6 +212,19 @@ export async function recordResult(
 		const inMatch = new Set(ranked);
 		for (let i = players.length - 1; i >= 0; i--)
 			if (!inMatch.has(players[i]?.id ?? "")) players.splice(i, 1);
+		// Matched but not on the grid (sat out to watch, or left the lobby
+		// early): scored as leaving.
+		for (const id of ranked)
+			if (!players.some((p) => p.id === id))
+				players.push({
+					kart: -1,
+					place: result.karts.length + 1,
+					finishTick: -1,
+					name: "",
+					human: true,
+					id,
+					left: true,
+				});
 	}
 	if (players.length === 0) return;
 	const stmts: D1PreparedStatement[] = [

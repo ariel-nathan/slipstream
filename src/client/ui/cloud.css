@@ -234,10 +234,6 @@
 	font-size: 12px;
 	color: var(--faint);
 }
-.cloud-actions .btn {
-	width: 100%;
-}
-
 @media (max-width: 420px) {
 	.cloud-stats {
 		grid-template-columns: repeat(3, 1fr);
