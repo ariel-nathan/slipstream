@@ -14,13 +14,20 @@ import {
 } from "../../net/looks.ts";
 import type { KartView } from "../../sim/index.ts";
 import {
+	BOB,
 	BODY_FX,
 	type BodyFx,
 	bodyLook,
 	buildBody,
 	buildWheel,
+	FRONT_W,
+	LEAN_MAX,
 	numberMask,
+	PITCH_AIR,
+	PITCH_BOOST,
 	REAR_R,
+	REAR_W,
+	STEER_MAX,
 	WHEELS,
 	wheelLook,
 } from "./kartgeo.ts";
@@ -260,13 +267,14 @@ export function createKarts(kartMat: THREE.Material): KartRig {
 			// Pose smoothing.
 			const steerVis = Math.max(-1, Math.min(1, k.steer));
 			s.lean +=
-				(steerVis * 0.09 * Math.min(1, k.speed / 12) - s.lean) * damp(8, dt);
+				(steerVis * LEAN_MAX * Math.min(1, k.speed / 12) - s.lean) *
+				damp(8, dt);
 			s.driftYaw += (-k.drift * 0.38 - s.driftYaw) * damp(6, dt);
-			const pitchT = k.boosting ? -0.06 : k.air ? 0.05 : 0;
+			const pitchT = k.boosting ? PITCH_BOOST : k.air ? PITCH_AIR : 0;
 			s.pitch += (pitchT - s.pitch) * damp(6, dt);
 			s.spin = (s.spin + (k.speed / REAR_R) * dt) % (Math.PI * 2000);
 			const bob =
-				Math.sin(time * 17 + i * 1.7) * 0.012 * Math.min(1, k.speed / 8);
+				Math.sin(time * 17 + i * 1.7) * BOB * Math.min(1, k.speed / 8);
 
 			// Basis: up from the sim, forward from yaw projected onto the up plane.
 			_y.set(k.upX, k.upY, k.upZ).normalize();
@@ -297,9 +305,9 @@ export function createKarts(kartMat: THREE.Material): KartRig {
 					boolean,
 				];
 				_w.copy(_base).multiply(_m.makeTranslation(wx, wy, wz));
-				if (front) _w.multiply(_r.makeRotationY(-steerVis * 0.42));
+				if (front) _w.multiply(_r.makeRotationY(-steerVis * STEER_MAX));
 				_w.multiply(_r.makeRotationX(s.spin * (REAR_R / rad)));
-				const width = front ? 0.24 : 0.3;
+				const width = front ? FRONT_W : REAR_W;
 				_w.multiply(_m.makeScale(width, rad, rad));
 				wheels.setMatrixAt(i * 4 + w, _w);
 			}

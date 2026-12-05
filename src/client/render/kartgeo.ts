@@ -22,6 +22,19 @@ export const WHEELS: [number, number, number, number, boolean][] = [
 	[0.56, FRONT_R, 0.66, FRONT_R, true],
 	[-0.56, FRONT_R, 0.66, FRONT_R, true],
 ];
+/** Tyre widths (the unit wheel is scaled to these along x). */
+export const FRONT_W = 0.24;
+export const REAR_W = 0.3;
+/**
+ * Render-only pose limits (radians / metres): front wheels steer, the body
+ * leans into turns, pitches on boost / in the air and bobs, all relative to
+ * the wheels. Body parts near a wheel must clear it across all of these.
+ */
+export const STEER_MAX = 0.42;
+export const LEAN_MAX = 0.09;
+export const PITCH_BOOST = -0.06;
+export const PITCH_AIR = 0.05;
+export const BOB = 0.012;
 
 type Ch = 0 | 1 | 2 | 3 | 4;
 const P: Ch = 1;
@@ -247,11 +260,11 @@ function decals(g: Gated, body: number, surfaces: Surface[]) {
 function classic(g: Gated) {
 	g.set({ body: 0 });
 	for (const s of [-1, 1]) {
-		g.add(box(0.26, 0.22, 0.86), mat(s * 0.5, 0.29, -0.02), "paint", P);
-		g.add(box(0.2, 0.08, 0.7), mat(s * 0.5, 0.43, -0.02), "white");
+		g.add(box(0.26, 0.22, 0.62), mat(s * 0.5, 0.29, 0.02), "paint", P);
+		g.add(box(0.2, 0.08, 0.5), mat(s * 0.5, 0.43, 0.02), "white");
 	}
 	const nose = frame(0, 0.29, 0.86, -0.18);
-	g.add(box(0.78, 0.24, 0.55), nose, "paint", P);
+	g.add(box(0.62, 0.24, 0.55), nose, "paint", P);
 	g.add(box(0.5, 0.26, 0.04), mat(0, 0.47, 0.73, -0.5, 0, 0), "white");
 	g.add(box(1.25, 0.11, 0.16), mat(0, 0.2, 1.1), "paintShade", A);
 	// Engine and exhausts.
@@ -272,15 +285,9 @@ function classic(g: Gated) {
 	for (const s of [-1, 1])
 		g.add(box(0.04, 0.16, 0.34), mat(s * 0.54, 0.84, -1.0), "paint", A);
 	for (const s of [-1, 1])
-		plate(
-			g,
-			0,
-			frame(s * 0.632, 0.29, -0.02, 0, (s * Math.PI) / 2),
-			0.32,
-			0.17,
-		);
+		plate(g, 0, frame(s * 0.632, 0.29, 0.02, 0, (s * Math.PI) / 2), 0.32, 0.17);
 	decals(g, 0, [
-		[sub(nose, 0, 0.12, 0), 0.78, 0.55],
+		[sub(nose, 0, 0.12, 0), 0.62, 0.55],
 		[sub(wing, 0, 0.025, 0), 1.05, 0.3],
 	]);
 }
@@ -289,16 +296,16 @@ function bubble(g: Gated) {
 	g.set({ body: 1 });
 	g.add(
 		new THREE.SphereGeometry(1, 14, 8),
-		mat(0, 0.34, 0.02, 0, 0, 0, 0.44, 0.29, 1.0),
+		mat(0, 0.34, 0.02, 0, 0, 0, 0.37, 0.29, 1.0),
 
 		"paint",
 		P,
 	);
-	// Round fenders over every wheel.
+	// Round fenders over every wheel, clear of the tread when the body leans.
 	for (const [x, y, z, r] of WHEELS)
 		g.add(
-			new THREE.SphereGeometry(1, 10, 4, 0, Math.PI * 2, 0, Math.PI / 2),
-			mat(x * 1.02, y + 0.03, z, 0, 0, 0, 0.19, r * 0.9, r * 1.35),
+			new THREE.SphereGeometry(1, 12, 4, 0, Math.PI * 2, 0, Math.PI / 2),
+			mat(x * 0.94, y + 0.11, z, 0, 0, 0, 0.3, r * 1.35, r * 1.5),
 			"paint",
 			P,
 		);
@@ -345,7 +352,7 @@ function bubble(g: Gated) {
 		plate(
 			g,
 			1,
-			frame(s * 0.448, 0.32, -0.04, 0, (s * Math.PI) / 2),
+			frame(s * 0.374, 0.32, -0.04, 0, (s * Math.PI) / 2),
 			0.28,
 			0.15,
 		);
@@ -366,11 +373,11 @@ function wedgeBox(w: number, h: number, d: number, drop: number) {
 
 function wedge(g: Gated) {
 	g.set({ body: 2 });
-	g.add(wedgeBox(0.84, 0.3, 1.45, 0.2), mat(0, 0.3, 0.4), "paint", P);
+	g.add(wedgeBox(0.62, 0.3, 1.45, 0.2), mat(0, 0.3, 0.4), "paint", P);
 	g.add(wedgeBox(0.5, 0.16, 0.5, 0.06), mat(0, 0.38, 0.25), "paint", V);
 	for (const s of [-1, 1]) {
-		g.add(box(0.12, 0.15, 0.78), mat(s * 0.47, 0.22, 0.03), "paint", P);
-		g.add(box(0.13, 0.04, 0.78), mat(s * 0.47, 0.13, 0.03), "paint", A);
+		g.add(box(0.12, 0.15, 0.62), mat(s * 0.47, 0.22, 0.02), "paint", P);
+		g.add(box(0.13, 0.04, 0.62), mat(s * 0.47, 0.13, 0.02), "paint", A);
 		g.add(box(0.12, 0.22, 0.72), mat(s * 0.33, 0.38, -0.32), "paint", P);
 	}
 	g.add(box(1.24, 0.04, 0.24), mat(0, 0.13, 1.12), "paint", A);
@@ -395,7 +402,7 @@ function wedge(g: Gated) {
 	for (const s of [-1, 1])
 		g.add(box(0.04, 0.3, 0.46), mat(s * 0.62, 1.02, -1.02), "paint", A);
 	for (const s of [-1, 1])
-		plate(g, 2, frame(s * 0.532, 0.22, 0.03, 0, (s * Math.PI) / 2), 0.28, 0.13);
+		plate(g, 2, frame(s * 0.532, 0.22, 0.02, 0, (s * Math.PI) / 2), 0.28, 0.13);
 	const top = frame(0, 0.291, 0.83, Math.atan2(0.2, 1.45));
 	decals(g, 2, [
 		[top, 0.62, 0.5],
@@ -433,8 +440,8 @@ function buggy(g: Gated) {
 	for (const s of [-1, 1]) {
 		tube(s * 0.32, 0.18, -0.52, s * 0.3, 1.32, -0.52);
 		tube(s * 0.3, 1.32, -0.52, s * 0.36, 0.42, 0.42);
-		tube(s * 0.46, 0.24, -0.3, s * 0.46, 0.24, 0.38, A, 0.04);
-		tube(s * 0.32, 0.6, -0.52, s * 0.46, 0.24, -0.3);
+		tube(s * 0.4, 0.24, -0.26, s * 0.4, 0.24, 0.38, A, 0.04);
+		tube(s * 0.32, 0.6, -0.52, s * 0.4, 0.24, -0.26);
 	}
 	tube(-0.3, 1.32, -0.52, 0.3, 1.32, -0.52);
 	tube(-0.36, 0.42, 0.42, 0.36, 0.42, 0.42);
@@ -594,7 +601,8 @@ function helmets(g: Gated) {
 export function buildBody(): THREE.BufferGeometry {
 	const g = new Gated(BODY_SLOTS);
 	// Shared: chassis tray, axles, seat, steering.
-	g.add(box(0.95, 0.1, 1.85), mat(0, 0.15, 0), "darkMetal");
+	// Narrow enough that steered front wheels clear it.
+	g.add(box(0.66, 0.1, 1.85), mat(0, 0.15, 0), "darkMetal");
 	g.add(
 		cyl(0.04, 0.04, 1.3, 5),
 		mat(0, REAR_R, -0.62, 0, 0, Math.PI / 2),
