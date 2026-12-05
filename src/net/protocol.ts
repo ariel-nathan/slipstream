@@ -33,7 +33,13 @@ export const INTERMISSION_TICKS = 6 * TICK_RATE;
 export const TARGET_SLACK = 2;
 /** Server accepts inputs at most this far ahead of its own tick. */
 export const MAX_INPUT_LEAD = 2 * TICK_RATE;
+/** Longest display name, in user-perceived characters (grapheme clusters). */
 export const MAX_NAME_LENGTH = 16;
+/**
+ * ...and in UTF-8 bytes (one cluster can hold any number of code points:
+ * emoji sequences, stacked combining marks). Well under the wire's 255.
+ */
+export const MAX_NAME_BYTES = 192;
 /** Most ticks one Replay message carries (60 s: ~130 KB with 12 karts). */
 export const REPLAY_CHUNK_TICKS = 60 * TICK_RATE;
 
@@ -287,21 +293,44 @@ export function botName(slot: number): string {
 	return BOT_NAMES[slot % BOT_NAMES.length] ?? "Bot";
 }
 
+const graphemes =
+	typeof Intl !== "undefined" && "Segmenter" in Intl
+		? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+		: null;
+
+/** User-perceived characters of `s` (code points where Intl.Segmenter is missing). */
+function clusters(s: string): string[] {
+	return graphemes
+		? Array.from(graphemes.segment(s), (g) => g.segment)
+		: Array.from(s);
+}
+
 /**
  * A display name: control and format characters (zero-width, bidi
- * overrides) stripped, whitespace collapsed, at most MAX_NAME_LENGTH code
- * points (never half an emoji), "Player" if nothing visible is left.
+ * overrides) stripped, except a zero-width joiner inside an emoji sequence
+ * (woman + ZWJ + laptop, rainbow flag); whitespace collapsed; at most
+ * MAX_NAME_LENGTH grapheme clusters and MAX_NAME_BYTES (never half an
+ * emoji); "Player" if nothing visible is left.
  */
 export function cleanName(name: string | undefined): string {
-	const n = Array.from(
-		(name ?? "")
-			.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Co}]/gu, "")
-			.replace(/\s+/gu, " ")
-			.trim(),
-	)
-		.slice(0, MAX_NAME_LENGTH)
-		.join("")
+	const flat = (name ?? "")
+		.replace(/[\p{Cc}\p{Cs}\p{Co}]|(?!\u200D)\p{Cf}/gu, "")
+		// ZWJ only between two emoji (the first may carry a skin tone / VS16).
+		.replace(
+			/(?<!\p{Extended_Pictographic}[\p{Emoji_Modifier}\p{M}]*)\u200D|\u200D(?!\p{Extended_Pictographic})/gu,
+			"",
+		)
+		.replace(/\s+/gu, " ")
 		.trim();
+	const enc = new TextEncoder();
+	let n = "";
+	let bytes = 0;
+	for (const c of clusters(flat).slice(0, MAX_NAME_LENGTH)) {
+		bytes += enc.encode(c).length;
+		if (bytes > MAX_NAME_BYTES) break;
+		n += c;
+	}
+	n = n.trim();
 	return /[^\p{Z}\p{C}\p{M}]/u.test(n) ? n : "Player";
 }
 

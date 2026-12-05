@@ -224,7 +224,11 @@ export class Room {
 	private reported = false;
 	private applied: Input[] = [];
 	private readonly players: Player[] = [];
-	/** Connections that haven't sent Join yet, with the room time they came. */
+	/**
+	 * Connections that haven't sent Join yet, with the room time the first
+	 * advance() saw them (NaN until then: a host may join before it ever
+	 * advances, when nowMs means nothing yet).
+	 */
 	private readonly waiting = new Map<Connection, number>();
 	private nextPlayerId = 1;
 	private last = -1;
@@ -328,7 +332,7 @@ export class Room {
 			return;
 		}
 		let player: Player | null = null;
-		this.waiting.set(conn, this.nowMs);
+		this.waiting.set(conn, Number.NaN);
 		conn.onMessage((data) => {
 			const m = decodeClient(data);
 			if (!m) return;
@@ -414,7 +418,8 @@ export class Room {
 		if (this.closed) return;
 		this.nowMs = nowMs;
 		for (const [conn, since] of this.waiting)
-			if (nowMs - since > JOIN_TIMEOUT_MS) {
+			if (Number.isNaN(since)) this.waiting.set(conn, nowMs);
+			else if (nowMs - since > JOIN_TIMEOUT_MS) {
 				this.waiting.delete(conn);
 				conn.close();
 			}
