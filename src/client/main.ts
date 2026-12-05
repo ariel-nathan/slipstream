@@ -63,7 +63,7 @@ import { GarageScreen } from "./ui/garage.ts";
 import { Hud, type StartResult } from "./ui/hud.ts";
 import { LobbyScreen } from "./ui/lobby.ts";
 import { driverName, driverNames } from "./ui/names.ts";
-import { navigate } from "./ui/nav.ts";
+import { FocusKeeper, navigate, primaryOf, usable } from "./ui/nav.ts";
 import {
 	humanNames,
 	LostScreen,
@@ -125,6 +125,12 @@ const graphics = new Graphics(
 );
 
 const controls = new Controls(ui, canvas);
+// Phones and tablets start with touch hints, not keyboard glyphs until the
+// first tap (a key press, pad or mouse click still switches as usual).
+if (matchMedia("(pointer: coarse)").matches) {
+	controls.device = "touch";
+	root.dataset.device = "touch";
+}
 controls.autoAccel = settings.autoAccel;
 controls.setTouchMode(settings.touchSteer);
 const touchLayout = () =>
@@ -136,7 +142,12 @@ const touchLayout = () =>
 touchLayout();
 controls.setBindings(settings.bindings);
 controls.setKeyboardSteer(settings.keyboardSteer);
-controls.mouse.setEnabled(settings.mouseSteer);
+/** Mouse steering (and its click-to-lock prompt) sits out touch play. */
+function applyMouseSteer() {
+	const on = settings.mouseSteer && controls.device !== "touch";
+	if (controls.mouse.enabled !== on) controls.mouse.setEnabled(on);
+}
+applyMouseSteer();
 controls.mouse.sens = settings.mouseSens;
 // Losing Pointer Lock while racing (Esc, alt-tab) pauses, like Esc.
 controls.mouse.onLockLost = () => openPause();
@@ -192,7 +203,7 @@ controlsPanel.onChange = (key) => {
 			controls.setKeyboardSteer(settings.keyboardSteer);
 			return;
 		case "mouseSteer":
-			controls.mouse.setEnabled(settings.mouseSteer);
+			applyMouseSteer();
 			setGlyphMouse(settings.mouseSteer);
 			return;
 		case "mouseSens":
@@ -208,6 +219,7 @@ const lostScreen = new LostScreen();
 const roomMenus = new RoomMenus(pause, results);
 const toasts = new RoomToasts();
 const rotateHint = new RotateHint();
+const focusKeeper = new FocusKeeper();
 const lobbyScreen = new LobbyScreen();
 ui.append(
 	title.el,
@@ -236,7 +248,8 @@ function refreshGlyphs() {
 onGlyphsChange(refreshGlyphs);
 refreshGlyphs();
 title.setReady(false);
-title.show();
+// Focus waits for Race to be enabled (when the game is up, below).
+title.show(false);
 
 function parseSeed(): number | null {
 	const raw = new URLSearchParams(location.search).get("t");
@@ -330,6 +343,12 @@ let resultsNames: string[] = [];
 let resultsLocal = -1;
 let resultsLooks: Looks[] = [];
 let resultsTrack: Track = session.track;
+/** The results above describe the race on screen (set once per race). */
+let resultsKept = false;
+/** The race on screen as last drawn: names, looks and track (for results). */
+let raceNames: string[] = [];
+let raceLooksShown: Looks[] = [];
+let raceTrack: Track = session.track;
 /** The last race's replay (kept in memory only while its results are up). */
 let replay: ReplayViewer | null = null;
 /** Race for which the attract loop already asked for a restart. */
@@ -343,6 +362,8 @@ let shownRace = -1;
 /** Sim tick drawn last frame (spots the lobby preview starting over). */
 let lastTick = 0;
 let joining = false;
+/** Bumped by each join and by backing out (a late join is then dropped). */
+let joinAttempt = 0;
 let roomUiAt = 0;
 let namesRoster: unknown = null;
 
@@ -460,6 +481,7 @@ function startRace(newSeed?: number) {
 function enterRace() {
 	dropReplay();
 	shownRace = raceOf();
+	resultsKept = false;
 	syncTrack();
 	tracker.reset();
 	tips.reset();
@@ -529,12 +551,18 @@ function openPause() {
 	if (net) roomMenus.update(net, settings.name);
 }
 
-function resume() {
+/** Close the pause menu (resume() drives on; results may take over instead). */
+function closePause() {
 	if (overlay !== "pause") return;
 	overlay = null;
 	setPaused(false);
 	root.classList.remove("paused");
 	pause.hide();
+}
+
+function resume() {
+	if (overlay !== "pause") return;
+	closePause();
 	controls.reset();
 	controls.setDriving(true);
 	audio.setEngineMix(1);
@@ -629,7 +657,11 @@ function openOnline() {
 }
 
 function closeOnline() {
-	if (overlay !== "online" || joining) return;
+	if (overlay !== "online") return;
+	// Backing out of a join in progress: it is dropped when it lands.
+	joinAttempt++;
+	joining = false;
+	cloudUi?.reset();
 	overlay = null;
 	onlineScreen.hide();
 	onlineScreen.clear();
@@ -655,16 +687,18 @@ async function goOnline(
 ): Promise<void> {
 	if (joining) return;
 	joining = true;
+	const attempt = ++joinAttempt;
 	onlineScreen.setBusy(busy);
 	try {
 		const joined = await join(onlineName());
-		if (overlay !== "online") {
+		if (attempt !== joinAttempt || overlay !== "online") {
 			joined.session.close(); // backed out meanwhile
 			return;
 		}
 		enterRoom(joined);
 	} catch (e) {
 		console.warn(`slipstream: ${roomErrorText(e)}`);
+		if (attempt !== joinAttempt) return; // backed out meanwhile
 		// A wrong code needs editing, not retrying.
 		const typo = e instanceof RoomError && e.kind === "missing";
 		onlineScreen.setError(
@@ -673,7 +707,7 @@ async function goOnline(
 		);
 		if (typo) onlineScreen.code.select();
 	} finally {
-		joining = false;
+		if (attempt === joinAttempt) joining = false;
 	}
 }
 
@@ -853,8 +887,12 @@ function watchRoom(now: number) {
 		if (
 			(mode === "race" || mode === "results") &&
 			(overlay === null || overlay === "pause")
-		)
+		) {
+			// Results skipped (the page was hidden, or a menu was open):
+			// still keep the race for the lobby's Watch replay.
+			if (mode === "race") recordResults();
 			enterLobby();
+		}
 		if (mode === "lobby") updateLobby();
 	} else if (
 		mode !== "title" &&
@@ -879,14 +917,24 @@ lostScreen.reconnect.addEventListener("click", () => {
 	void leaveRoom().then(() => joinLink(code));
 });
 
-function showResults() {
-	mode = "results";
-	resultsRace = raceOf();
+/**
+ * Keep who raced the race on screen, and where, for its results and replay
+ * (once per race, even if the results never get shown).
+ */
+function recordResults() {
+	if (resultsKept) return;
+	resultsKept = true;
+	resultsRace = shownRace;
 	resultsTick = -1;
-	resultsNames = names.slice();
+	resultsNames = raceNames.slice();
 	resultsLocal = session.spectating ? -1 : session.localKart;
-	resultsLooks = currentLooks(lastWorld?.karts.length ?? KARTS);
-	resultsTrack = track;
+	resultsLooks = raceLooksShown;
+	resultsTrack = raceTrack;
+}
+
+function showResults() {
+	recordResults();
+	mode = "results";
 	results.replay.hidden = !session.fetchReplay;
 	hud.show(false);
 	controls.setDriving(false);
@@ -951,6 +999,7 @@ function enterReplay() {
 	hud.show(false);
 	controls.setDriving(false);
 	audio.setEngineMix(0.8);
+	replayScreen.setPlaying(replay.playing);
 	replayScreen.show();
 }
 
@@ -962,14 +1011,14 @@ function exitReplay() {
 	// A lobby room that went back to its lobby meanwhile: go there.
 	if (room && net?.lobby?.phase === "lobby") {
 		enterLobby();
-		lobbyScreen.replay.focus({ preventScroll: true });
+		lobbyScreen.focusOn(lobbyScreen.replay);
 		return;
 	}
 	mode = "results";
 	audio.setEngineMix(0.5);
 	updateResults();
 	results.show(false);
-	results.replay.focus({ preventScroll: true });
+	results.focusOn(results.replay);
 }
 
 function dropReplay() {
@@ -978,7 +1027,10 @@ function dropReplay() {
 	replayScreen.hide();
 }
 
-replayScreen.onPlay = () => replay?.togglePlay();
+replayScreen.onPlay = () => {
+	replay?.togglePlay();
+	if (replay) replayScreen.setPlaying(replay.playing);
+};
 replayScreen.onSkip = (s) => replay?.skip(s);
 replayScreen.onSeek = (s) => replay?.seek(s);
 replayScreen.onSpeed = (s) => replay?.setSpeed(s);
@@ -1101,7 +1153,28 @@ const unlock = () => audio.unlock();
 for (const type of ["pointerdown", "pointerup", "touchend", "keydown"])
 	window.addEventListener(type, unlock, { capture: true });
 
-controls.onDeviceChange = refreshGlyphs;
+controls.onDeviceChange = () => {
+	applyMouseSteer();
+	refreshGlyphs();
+};
+
+/**
+ * Esc / B / Start outside a race: close the open menu, take back a Ready in
+ * the lobby, or leave the results / a lost room for the title (in a room
+ * that means leaving it, like the "Leave room" button). False: nothing to do.
+ */
+function menuBack(): boolean {
+	if (overlay === "settings") closeSettings();
+	else if (overlay === "garage") closeGarage();
+	else if (overlay === "pause") resume();
+	else if (overlay === "online") closeOnline();
+	else if (overlay === "lost") void leaveRoom();
+	else if (overlay) return false;
+	else if (mode === "lobby") return lobbyScreen.unready();
+	else if (mode === "results") goTitle();
+	else return false;
+	return true;
+}
 
 controls.onAction = (a: MenuAction, device) => {
 	if (device !== "keyboard") audio.unlock();
@@ -1118,34 +1191,34 @@ controls.onAction = (a: MenuAction, device) => {
 	if (a === "faceX" || a === "faceY" || a === "shoulderL" || a === "shoulderR")
 		return;
 	if (a === "pause") {
-		if (overlay === "settings") closeSettings();
-		else if (overlay === "garage") closeGarage();
-		else if (overlay === "pause") resume();
-		else if (overlay === "online") closeOnline();
-		else if (mode === "race") openPause();
+		if (mode === "race" && !overlay) openPause();
+		else menuBack();
 		return;
 	}
 	const screen = activeScreen();
 	if (!screen) return;
 	if (a === "back") {
-		if (overlay === "settings") closeSettings();
-		else if (overlay === "garage") closeGarage();
-		else if (overlay === "pause") resume();
-		else if (overlay === "online") closeOnline();
-		else if (mode === "lobby" && !overlay) lobbyScreen.unready();
-		audio.back();
+		if (menuBack()) audio.back();
 		return;
 	}
 	const focused = document.activeElement as HTMLElement | null;
-	const inside =
+	const onScreen =
 		focused !== null &&
 		focused !== document.body &&
 		screen.el.contains(focused);
+	const inside = onScreen && focused !== null && usable(focused);
 	if (a === "confirm") {
 		// Keyboard Enter/Space on a focused control is handled natively.
 		if (device === "keyboard" && inside) return;
-		if (inside && focused) focused.click();
-		else screen.el.querySelector<HTMLElement>("[data-primary]")?.click();
+		if (inside) {
+			focused?.click();
+			return;
+		}
+		// Nothing focused: press the primary control if it is showing;
+		// otherwise just bring focus back (never press a hidden button).
+		const p = onScreen ? null : primaryOf(screen.el);
+		if (p) p.click();
+		else navigate(screen.el, "down");
 		return;
 	}
 	if (navigate(screen.el, a)) audio.click();
@@ -1359,6 +1432,7 @@ function frame(now: number) {
 	const dt = Math.min(0.25, Math.max(0, frameMs / 1000));
 	lastNow = now;
 	rotateHint.setRacing(mode === "race");
+	focusKeeper.check(activeScreen()?.el ?? null);
 	// Auto graphics: measure while the game itself is drawing; tier changes
 	// (a brief rebuild) wait until no race is running underneath.
 	graphics.frame(
@@ -1446,6 +1520,11 @@ function frame(now: number) {
 	const inGarage = overlay === "garage";
 	let shown = rf ? rf.views : views;
 	const shownLooks = rf ? resultsLooks : currentLooks(n);
+	if (mode === "race") {
+		raceNames = names;
+		raceLooksShown = shownLooks;
+		raceTrack = track;
+	}
 	if (shownLooks !== paintedLooks) {
 		paintedLooks = shownLooks;
 		setKartPaints(shownLooks.map((l) => PAINTS[l.paint] ?? 0xffffff));
@@ -1527,7 +1606,11 @@ function frame(now: number) {
 		controls.setKartState(vf / VMAX, me.drift !== 0, me.grace > lastGrace);
 		lastGrace = me.grace;
 		steerBar.update(
-			settings.mouseSteer && !paused && !spectating && !localDone,
+			settings.mouseSteer &&
+				controls.device !== "touch" &&
+				!paused &&
+				!spectating &&
+				!localDone,
 			controls.mouse.locked,
 			controls.mouse.v,
 		);
@@ -1578,10 +1661,13 @@ function frame(now: number) {
 			status.push(`${Math.round(session.ping)} ms`);
 		hud.status(status.join(" · "));
 
-		// Never swap to results underneath the pause/settings overlay.
+		// Never swap to results underneath the settings overlay. Online, the
+		// pause menu holds nothing (the race runs on): it gives way to them,
+		// or the room's lobby would come first and skip them.
 		const resultsDue =
 			(finishAt > 0 && now - finishAt > RESULTS_DELAY_MS) ||
 			(curr.phase === "finished" && finishAt === 0 && tracker.started);
+		if (resultsDue && room && overlay === "pause") closePause();
 		if (resultsDue && !overlay) showResults();
 	}
 	if (mode === "replay" && replay) {
