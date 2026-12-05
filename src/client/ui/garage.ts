@@ -71,8 +71,11 @@ export class GarageScreen extends Screen {
 		super("garage", "garage");
 		const rows = h("div", "rows g-rows");
 		const section = (t: string) => rows.append(h("div", "section", t));
-		const row = (label: string, control: HTMLElement) =>
+		const row = (label: string, control: HTMLElement) => {
+			if (control.getAttribute("role") === "radiogroup")
+				control.setAttribute("aria-label", label);
 			rows.append(h("div", "row g-row", h("div", "row-label", label), control));
+		};
 		const paints = PAINTS.map((p) => hex(p));
 
 		section("Kart");
@@ -178,7 +181,7 @@ export class GarageScreen extends Screen {
 		cls: string,
 		items: HTMLButtonElement[],
 	): HTMLElement {
-		const g = h("div", { class: cls, role: "radiogroup", "aria-label": key });
+		const g = h("div", { class: cls, role: "radiogroup", "data-key": key });
 		items.forEach((b, i) => {
 			b.type = "button";
 			b.setAttribute("role", "radio");

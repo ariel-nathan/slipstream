@@ -41,6 +41,8 @@ Rebind keys and buttons in Settings → Controls (Esc and Start always pause; st
 
 **Mouse steering** (Settings → Controls, off by default): click the race to lock the pointer, then move sideways to turn a wheel that stays where you leave it; the bar at the bottom shows where it is. Left button accelerates, right button holds drift, middle button recentres (it also recentres after a reset). The keyboard keeps working alongside for brake, items, reset and pause. Esc releases the mouse and pauses. Sensitivity has its own slider.
 
+**Garage** (on the title) styles your kart and driver: body shape, primary and accent paint, wheels, decal, race number, driver build, helmet style and paint, visor, and boost trail tint, with a live turntable (drag, or the shoulder buttons, to spin it) and **Randomise** (X / Square). It is looks only: every body drives and collides the same. Your choice is saved in this browser (`slipstream.looks.v1`) and sent when you join a room, so everyone, spectators included, sees it, and so do replays. Bots get their own looks from the track seed and avoid paints a player is using.
+
 Drift through corners to charge cyan → amber → magenta boosts. Drive through the floating pods for an item: a **Gust** (a ball of air that bowls over the kart it hits), an **Eddy** (a whirl left on the road) or a **Tailwind** (a short, strong boost). Settings → Items turns them off for pure racing.
 
 **Watch replay** on the results screen replays the last race with broadcast cameras: trackside poles and low cameras, the odd chase or helicopter shot, following the leader, the closest battle, or you when you're near it. Keys: Space / K play–pause, ← → (J L) skip 10 s, 1 / 2 / 4 speed, F switches between Director and Follow me, Home / End, Esc back to results. On a pad: A presses the focused button (play/pause to start with), LB / RB (or d-pad left/right) skip, X speed, Y camera, B back. On touch, use the bar.
@@ -68,7 +70,7 @@ See [DESIGN.md](DESIGN.md) for the full design.
 
 ## Debug flags
 
-- `?debug`: exposes `window.slipstream` (session, world, tracker, startRace, goTitle)
+- `?debug`: exposes `window.slipstream` (session, world, tracker, startRace, goTitle; `openGarage`, `spin(angle)`, `looks`, `raceLooks()` for the garage)
 - `?autopilot`: the bot brain drives your kart
 - `?server=host:port`: online room server to use
 - `?rdebug`: exposes renderer internals

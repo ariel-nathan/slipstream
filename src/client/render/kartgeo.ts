@@ -289,7 +289,8 @@ function bubble(g: Gated) {
 	g.set({ body: 1 });
 	g.add(
 		new THREE.SphereGeometry(1, 14, 8),
-		mat(0, 0.32, 0.02, 0, 0, 0, 0.44, 0.24, 1.0),
+		mat(0, 0.34, 0.02, 0, 0, 0, 0.44, 0.29, 1.0),
+
 		"paint",
 		P,
 	);
@@ -348,7 +349,7 @@ function bubble(g: Gated) {
 			0.28,
 			0.15,
 		);
-	decals(g, 1, [[frame(0, 0.53, 0.52, 0.18), 0.5, 0.36]]);
+	decals(g, 1, [[frame(0, 0.595, 0.52, 0.17), 0.5, 0.36]]);
 }
 
 /** Box whose top slopes down towards the front by `drop`. */
@@ -548,7 +549,7 @@ function helmets(g: Gated) {
 	visor(0.232);
 	g.add(
 		wedgeBox(0.035, 0.12, 0.42, -0.06),
-		mat(0, 1.25, -0.3, 0.1, 0, 0),
+		mat(0, 1.2, -0.3, 0.1, 0, 0),
 		"paint",
 		A,
 	);
