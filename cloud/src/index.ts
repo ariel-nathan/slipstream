@@ -21,6 +21,7 @@
  *   POST  /api/passkey/register/options|verify   bearer
  *   POST  /api/passkey/login/options|verify
  *   *     /api/oauth/:provider/...     -> 501 (hook for later providers)
+ *   GET|POST /api/time, GET /api/time/ghost/:id -> Daily Time Attack (time-attack.ts)
  *
  * A known path with the wrong method answers 405.
  */
@@ -58,6 +59,7 @@ import {
 	verifyAuthentication,
 	verifyRegistration,
 } from "./passkey.ts";
+import { timeAttackRoute } from "./time-attack.ts";
 import { bearer, sessionToken, ticketToken } from "./tokens.ts";
 
 export { MatchmakerDO } from "./matchmaker.ts";
@@ -169,6 +171,8 @@ async function session(
 async function route(req: Request, env: Env, url: URL): Promise<Response> {
 	const path = url.pathname;
 	const method = req.method;
+	const timed = await timeAttackRoute(req, env, url);
+	if (timed) return timed;
 	const allowed = path.startsWith("/room/") ? ["GET"] : METHODS[path];
 	if (allowed && !allowed.includes(method))
 		return json(
