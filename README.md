@@ -23,6 +23,29 @@ To try it locally, run `bun dev` and open two browser tabs: create a room in one
 
 The page looks for the room server on port 8787 of its own host. Point it elsewhere with `?server=host:port` (or `ws://host:port/ws` to force WebSocket), or bake a default into a build with `SLIPSTREAM_SERVER=https://example.com bun run build`.
 
+## Cloud (local)
+
+Accounts, **Quick play**, **Ranked** and a public room browser run on Cloudflare (a Worker with Durable Objects and D1, in `cloud/`). For now everything runs on your machine under `wrangler dev`: nothing is deployed and no Cloudflare login is needed.
+
+```sh
+bun install
+bun run dev:cloud   # page on http://localhost:5173, cloud Worker on http://127.0.0.1:8796
+```
+
+The first run copies `cloud/.dev.vars.example` to `cloud/.dev.vars` (the dev secret that signs sessions; gitignored) and applies the D1 migrations locally. Local D1 and Durable Object data live in `cloud/.wrangler/` (gitignored; delete it to start over). `PORT` and `CLOUD_PORT` change the ports. The page is pointed at the Worker through `BUN_PUBLIC_SLIPSTREAM_CLOUD` (set by `dev:cloud`); any page also takes `?cloud=host:port`, and a build bakes one in with `SLIPSTREAM_CLOUD=https://… bun run build`. Without a cloud URL the game is unchanged: plain `bun dev` keeps private rooms on the Bun room server, without accounts.
+
+- **Accounts are guest-first.** The first visit quietly makes a guest account; its id and secret stay in `localStorage`. The profile chip (top right, and on the Online panel) opens your profile: name, rating and tier, stats and recent races. **Secure with a passkey** adds a passkey (works on localhost), and **Sign in with a passkey** signs another device or browser into the same account.
+- **Quick play** puts you in the lobby of an open public casual room (bots fill the grid), or makes one. **Browse rooms** lists them. Private rooms (create / join by code) work as before, hosted by the Worker.
+- **Ranked** searches for other drivers near your rating. A match starts once enough are searching (2 locally, `RANKED_MIN_PLAYERS` in `cloud/wrangler.jsonc`; 4 is the intended production value). Ranked rooms have no bots and locked settings; everyone readies up (the race starts anyway after 30 s), and the room closes after its one race. Results come from the server's simulation, and ratings use OpenSkill (Plackett-Luce). Leaving mid-race scores last. Five placement races come before a tier.
+- **Two players on one machine:** open two tabs, and add `?account=2` to the second so it uses its own account (both tabs otherwise share the browser's storage).
+
+| Command                          | What it does                                                      |
+| -------------------------------- | ----------------------------------------------------------------- |
+| `bun run dev:cloud`              | Local cloud Worker plus the page's dev server, wired together     |
+| `bun run cloud:migrate`          | Apply `cloud/migrations` to the local D1 database                 |
+| `bun scripts/wrangler.ts <args>` | Any wrangler command in `cloud/`, telemetry and update checks off |
+| `bun run cloud:typecheck`        | Type-check the Worker (Workers types, separate from the page)     |
+
 ## Controls
 
 |                                      | Keyboard      | Mouse (optional) | Gamepad            | Touch                   |
@@ -54,7 +77,7 @@ Drift through corners to charge cyan → amber → magenta boosts. Drive through
 | `bun scripts/server.ts`          | Online room server (WebSocket, and WebTransport when available) on :8787 |
 | `bun scripts/sim-race.ts [seed]` | Headless 12-bot race: results, lap times, µs per tick                    |
 | `bun test`                       | Sim determinism and robustness, plus the rollback netcode test           |
-| `bun run check`                  | Biome + TypeScript                                                       |
+| `bun run check`                  | Biome + TypeScript (page and cloud Worker)                               |
 
 ## How it works
 
@@ -71,5 +94,6 @@ See [DESIGN.md](DESIGN.md) for the full design.
 - `?debug`: exposes `window.slipstream` (session, world, tracker, startRace, goTitle)
 - `?autopilot`: the bot brain drives your kart
 - `?server=host:port`: online room server to use
+- `?cloud=host:port`: cloud Worker to use (accounts, quick play, ranked); `?account=2` picks a second local account
 - `?rdebug`: exposes renderer internals
 - `?theme=canyon`: shows any track in another environment (meadow, canyon, alpine, coast, or 0-3). Visual only: the track shape and the sim are unchanged

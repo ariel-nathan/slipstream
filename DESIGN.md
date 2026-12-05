@@ -11,16 +11,16 @@ An original kart racer for the browser. Open a link and you're driving in under 
 
 ## Stack (locked)
 
-| Area               | Choice                                                                                          |
-| ------------------ | ----------------------------------------------------------------------------------------------- |
-| Runtime / packages | Bun                                                                                             |
-| Language           | TypeScript                                                                                      |
-| Lint / format      | Biome                                                                                           |
-| Git hooks          | Lefthook                                                                                        |
-| Rendering          | three.js (r187+) WebGPU renderer, all shading and compute in TSL, no React                      |
-| Physics            | Custom arcade kart physics, fixed 60 Hz, deterministic, in a worker                             |
-| Transport          | WebTransport (datagrams plus one reliable stream), WebSocket fallback behind the same interface |
-| Hosting            | Undecided, deferred                                                                             |
+| Area               | Choice                                                                                                   |
+| ------------------ | -------------------------------------------------------------------------------------------------------- |
+| Runtime / packages | Bun                                                                                                      |
+| Language           | TypeScript                                                                                               |
+| Lint / format      | Biome                                                                                                    |
+| Git hooks          | Lefthook                                                                                                 |
+| Rendering          | three.js (r187+) WebGPU renderer, all shading and compute in TSL, no React                               |
+| Physics            | Custom arcade kart physics, fixed 60 Hz, deterministic, in a worker                                      |
+| Transport          | WebTransport (datagrams plus one reliable stream), WebSocket fallback behind the same interface          |
+| Hosting            | Cloudflare Workers + Durable Objects + D1 for rooms, accounts and ranked (local only for now; see Cloud) |
 
 ## The track is one curve
 
@@ -52,12 +52,31 @@ Online rooms (`Room` with `lobby: true`) wait between races instead of starting 
 - **Phases.** `lobby`: no race; bots race an unrecorded preview of the next track that everyone watches. `race`: as before. After the results (`INTERMISSION_TICKS`), or when no member is racing any more, or when the host ends it, the room goes back to `lobby` and ready states reset.
 - **Ready.** When every member who isn't watching is ready, a 3 s countdown starts; an un-ready, a newcomer or a settings change cancels it. A lone member starts at once; the host may start any time. All non-watching members are seated in join order.
 - **Host.** The creator, then the longest present. Only the host changes settings (seed, laps, items, bots), and only if the room's kind allows it.
-- **Kinds** (`roomRules`): `private` (invite codes; host controls, bots allowed), `casual` (matchmaker-made, settings locked, bots allowed), `ranked` (settings locked, no bots). Only `private` exists today.
+- **Kinds** (`roomRules`): `private` (invite codes; host controls, bots allowed), `casual` (matchmaker-made, settings locked, bots allowed), `ranked` (settings locked, no bots). With the cloud Worker, all three exist (see Cloud); the Bun room server has only `private`.
 - **Grid.** Racing members plus `settings.bots` bots, at most 12, so its size varies by race.
 - **Replays.** The room keeps the current race and the previous one; previews are never recorded, so the race before the lobby stays watchable from it.
 - **Wire** (protocol v5, additive): server `Lobby` (members with ready/watch/seat/ping, host, settings, countdown, last race), sent before `Welcome`, on every change and once a second in the lobby; client `Ready`, `Settings`, `Start`; `Ping` carries the client's RTT; `RaceInfo` carries laps. `Restart` in a lobby room means "end the race".
 - `room.ts` stays free of Bun and Node APIs, so a Durable Object can host it behind the same `Connection` boundary.
 - Local dev uses a self-signed certificate valid 14 days or less, pinned on the page with `serverCertificateHashes`.
+
+## Cloud (local for now)
+
+`cloud/` is a Cloudflare Worker. It runs only under `wrangler dev` (workerd plus Miniflare's local D1 and Durable Objects). The config holds no account id and no real resource ids, and nothing has been deployed.
+
+- **Worker** (`cloud/src/index.ts`): the JSON API (`/api/*`, CORS for localhost plus `ALLOWED_ORIGINS`) and WebSocket upgrades for rooms. `/transport` answers `webtransport: null`, so the page goes straight to its WebSocket fallback (Workers can't terminate WebTransport).
+- **RoomDO**, one per room code: a thin adapter around `src/server/room.ts`. It turns WebSockets into `Connection`s and drives `room.step()` with a 60 Hz timer loop. It doesn't hibernate, because a race needs the loop anyway. Room settings (kind, seed, expected players) persist in DO storage; the race lives in memory. Empty rooms close after 60 s (private), 30 s (casual) or 5 s (ranked); lobbies idle for 30 min close too. `room.ts` gained only optional hooks: `onResult` (the authoritative finish order), `restart: "never"`, and a per-player account identity.
+- **MatchmakerDO**, one global instance: a table of public casual rooms (each RoomDO reports players and phase, with a heartbeat; stale entries are pruned) for **Quick play** (fullest open lobby first; a new room otherwise) and `GET /api/rooms`. It also holds the ranked queue on hibernatable WebSockets plus an alarm. A group forms from the longest-waiting players inside a rating window (5 + 0.5 per second waited, in display points). A match starts at `RANKED_MAX_PLAYERS` (8), or at `RANKED_MIN_PLAYERS` once the oldest has waited `RANKED_FILL_SECONDS`. The local minimum is 2; production should use 4.
+- **D1** (`cloud/migrations`): accounts (name, opaque looks JSON, stats, OpenSkill mu and sigma), passkeys, `identities` (the OAuth hook, unused), matches and match_players (rating before and after), and a per-IP-hour guest counter.
+- **Accounts.** Guest-first: `POST /api/guest` returns an id and a random secret (stored hashed). It is rate limited per IP (`GUESTS_PER_HOUR`). Tokens are HMAC-SHA256 over `SESSION_SECRET` (from `.dev.vars` locally) and come in three kinds: a 30-day session, a 2-minute room ticket (account, name, room code), and a 5-minute WebAuthn challenge. A passkey (`@simplewebauthn/server`, discoverable credentials, rpID taken from the page's origin) secures a guest account and signs other devices into it. OAuth is a stub at `/api/oauth/*` (501) that would link rows in `identities`.
+- **Ranked flow.** Queue → matched (the matchmaker creates the RoomDO with the expected accounts and hands each player a ticket) → the room admits only those tickets and holds them until all have joined (or 20 s with at least 2), then seats them together → lobby with locked settings and no bots (the race starts after 30 s even if someone isn't ready) → one race → result → room closes. The result comes from the room's own simulation, never from clients. Stayers are ranked by finish order. Leavers, no-shows and anyone who sat out tie for last. Ratings use OpenSkill Weng-Lin Plackett-Luce (`cloud/src/rating.ts`, outside `src/sim`). The shown rating is max(0, 100 × (mu − 3σ)). Tiers (Bronze to Diamond) follow 5 placement races. Casual and private races count towards stats only.
+
+**Cost notes** (Workers Paid, as of writing; check current pricing before deploying):
+
+- Requests (API calls, WebSocket upgrades) and D1 rows are tiny next to the free and included allowances. Matches are a handful of rows each.
+- SQLite-backed Durable Objects are on the free plan too. The cost that grows is **DO duration**: wall-clock GB-seconds while the object is in memory. A RoomDO holding non-hibernated WebSockets with a 60 Hz loop is billed the whole time anyone is connected, racing or in the lobby. Inbound WebSocket messages count as requests (at a 20:1 discount), and a client sends 60 input frames a second while racing. The lobby's 60 Hz bot preview adds CPU but barely any duration, because duration accrues anyway while sockets are open. So the levers are closing rooms quickly (the empty TTLs above, the 30-minute idle lobby, ranked closing after its race) and, later, pausing the preview loop when nobody is watching or hibernating lobby sockets between races.
+- The ranked queue hibernates, so waiting players cost almost nothing between alarm ticks.
+
+**When deploying later:** `wrangler login`; `wrangler d1 create slipstream` and put its id in `wrangler.jsonc`; `wrangler d1 migrations apply slipstream --remote`; `wrangler secret put SESSION_SECRET`; set `ALLOWED_ORIGINS` to the page's origin (passkeys bind to it), `RANKED_MIN_PLAYERS=4`, and build the page with `SLIPSTREAM_CLOUD=https://…`; host the static page (Workers static assets or Pages). Replace the D1 guest counter with a Workers rate-limiting binding or a WAF rule. `cf-connecting-ip` is real only once deployed (locally every client is `local`). WebTransport is unavailable on Workers, so online play is WebSocket-only there.
 
 ## Feel and controls
 
@@ -109,9 +128,7 @@ Desktop first (keyboard and gamepad). Mobile works from day one on the Low prese
 ### Later (backlog, not scheduled)
 
 - Driver and kart customization.
-- Accounts.
-- Casual and ranked rooms (the room kinds exist; a matchmaker would create them).
-- Matchmaking.
+- Deploy the cloud Worker (accounts, casual and ranked rooms, matchmaking run locally; see Cloud).
 - Full mobile optimization and support (performance, touch controls and UI polish, iOS and Android).
 - More to come.
 

@@ -63,6 +63,13 @@ const EMPTY_TTL_MS: Record<RoomKind, number> = {
 const RANKED_GATHER_MS = 20_000;
 /** Ranked: the race starts after this long in the lobby, ready or not. */
 const RANKED_READY_MS = 30_000;
+/** Ranked: a race nobody finishes (everyone idle) is called off after this. */
+const RANKED_MAX_RACE_MS = 10 * 60_000;
+/**
+ * A lobby that hasn't raced for this long closes: an idle tab must not keep
+ * a Durable Object (and its duration bill) alive forever.
+ */
+const IDLE_LOBBY_MS = 30 * 60_000;
 /** Casual rooms tell the matchmaker they are alive this often. */
 const HEARTBEAT_MS = 10_000;
 
@@ -82,6 +89,10 @@ export class RoomDO extends DurableObject<Env> {
 	/** Ranked: when the lobby stops waiting for ready. */
 	private readyBy = 0;
 	private raced = false;
+	/** Last time a race was on (or the room was made). */
+	private lastRaceAt = 0;
+	/** When the current race started, 0 = in the lobby. */
+	private raceSince = 0;
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
@@ -193,6 +204,7 @@ export class RoomDO extends DurableObject<Env> {
 		this.room = room;
 		this.emptySince = Date.now();
 		this.readyBy = Date.now() + RANKED_READY_MS;
+		this.lastRaceAt = Date.now();
 		return room;
 	}
 
@@ -247,6 +259,19 @@ export class RoomDO extends DurableObject<Env> {
 			) {
 				this.raced = true;
 				this.room.restart();
+			}
+			const racing = this.phase !== "lobby";
+			if (racing) {
+				this.lastRaceAt = now;
+				if (!this.raceSince) this.raceSince = now;
+			} else this.raceSince = 0;
+			const stuck =
+				this.init?.kind === "ranked" &&
+				this.raceSince > 0 &&
+				now - this.raceSince > RANKED_MAX_RACE_MS;
+			if (stuck || now - this.lastRaceAt > IDLE_LOBBY_MS) {
+				this.shutdown();
+				return;
 			}
 		} else if (this.pending.length > 0) {
 			this.emptySince = now;
