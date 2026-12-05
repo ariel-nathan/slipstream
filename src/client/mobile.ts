@@ -16,6 +16,8 @@ export function deviceInfo(forceWebGL: boolean): DeviceInfo {
 		mobile: isMobile,
 		cores: nav.hardwareConcurrency || 0,
 		memory: nav.deviceMemory || 0,
+		// A first guess: Graphics.attach corrects it from the backend in use
+		// (navigator.gpu can exist with no adapter behind it).
 		webgpu: !forceWebGL && "gpu" in navigator,
 		software: false,
 	};

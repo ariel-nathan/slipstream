@@ -5,7 +5,6 @@
 import { Button, type Input } from "../../sim/index.ts";
 import type { KeyboardSteer, TouchSteer } from "../ui/settings.ts";
 import {
-	type Action,
 	type Bindings,
 	bindableKey,
 	bindablePad,
@@ -130,7 +129,11 @@ export class Controls {
 	private touchSteer = 0;
 	private resetUntil = 0;
 	private itemUntil = 0;
+	/** Pad buttons held this frame and the last (reused: no per-frame garbage). */
+	private held: boolean[] = [];
 	private prevPad: boolean[] = [];
+	/** Index of the gamepad polled last frame (-1: none). */
+	private polledPad = -1;
 	private navRepeat = { dir: "", next: 0 };
 	private padIndex = -1;
 	private padId = "";
@@ -207,6 +210,14 @@ export class Controls {
 		});
 		window.addEventListener("gamepaddisconnected", (e) => {
 			if (e.gamepad.index === this.padIndex) this.padIndex = -1;
+			// The pad driving the kart is gone (battery, cable): pause rather
+			// than let the kart coast on, and forget its held buttons.
+			if (e.gamepad.index !== this.polledPad) return;
+			this.polledPad = -1;
+			this.prevPad.fill(false);
+			this.padSteer = 0;
+			if (this.driving && this.device === "gamepad")
+				this.onAction("pause", "gamepad");
 		});
 	}
 
@@ -318,12 +329,27 @@ export class Controls {
 	 * half-pulled trigger never chatters (Drift bound to a trigger included).
 	 */
 	private padHeld(pad: Gamepad): boolean[] {
-		return pad.buttons.map((bt, i) =>
-			i === GP.LT || i === GP.RT
-				? bt.value > (this.prevPad[i] ? TRIGGER_OFF : TRIGGER_ON) ||
-					(bt.pressed && bt.value === 0)
-				: bt.pressed,
-		);
+		const held = this.held;
+		const n = pad.buttons.length;
+		held.length = n;
+		for (let i = 0; i < n; i++) {
+			const bt = pad.buttons[i] as GamepadButton;
+			held[i] =
+				i === GP.LT || i === GP.RT
+					? bt.value > (this.prevPad[i] ? TRIGGER_OFF : TRIGGER_ON) ||
+						(bt.pressed && bt.value === 0)
+					: bt.pressed;
+		}
+		return held;
+	}
+
+	private anyHeld(buttons: readonly number[]): boolean {
+		for (const i of buttons) if (this.held[i] === true) return true;
+		return false;
+	}
+
+	private edge(i: number): boolean {
+		return this.held[i] === true && this.prevPad[i] !== true;
 	}
 
 	/** Sample every device. Call once per frame; returns a reused object. */
@@ -353,13 +379,13 @@ export class Controls {
 		// Gamepad
 		const pad = this.pad();
 		let padAccel = false;
+		this.polledPad = pad ? pad.index : -1;
 		if (pad) {
 			if (pad.id !== this.padId) {
 				this.padId = pad.id;
 				setPadFamily(padFamily(pad.id));
 			}
 			const held = this.padHeld(pad);
-			const any = (a: Action) => bound.pad[a].some((i) => held[i] === true);
 			const x = pad.axes[0] ?? 0;
 			const y = pad.axes[1] ?? 0;
 			const dl = held[GP.Left] === true;
@@ -374,19 +400,23 @@ export class Controls {
 				if (Math.abs(target - this.padSteer) < 0.004) this.padSteer = target;
 			}
 			steer += this.padSteer;
-			padAccel = any("accel");
+			padAccel = this.anyHeld(bound.pad.accel);
 			if (padAccel) accelHeld = true;
-			if (any("brake")) brakeHeld = true;
-			if (any("drift")) buttons |= Button.Drift;
-			if (any("item")) buttons |= Button.Item;
-			if (any("reset")) buttons |= Button.Reset;
+			if (this.anyHeld(bound.pad.brake)) brakeHeld = true;
+			if (this.anyHeld(bound.pad.drift)) buttons |= Button.Drift;
+			if (this.anyHeld(bound.pad.item)) buttons |= Button.Item;
+			if (this.anyHeld(bound.pad.reset)) buttons |= Button.Reset;
 
-			const anyActive =
-				Math.abs(x) > 0.4 ||
-				Math.abs(y) > 0.5 ||
-				pad.buttons.some((bt) => bt.pressed || bt.value > 0.3);
+			let anyActive = Math.abs(x) > 0.4 || Math.abs(y) > 0.5;
+			for (const bt of pad.buttons)
+				if (bt.pressed || bt.value > 0.3) anyActive = true;
 			if (anyActive) this.setDevice("gamepad");
 			this.padEdges(held, now, x, y);
+			// This frame's buttons become the previous ones (copied, not swapped
+			// out: both arrays are reused every frame).
+			const prev = this.prevPad;
+			prev.length = held.length;
+			for (let i = 0; i < held.length; i++) prev[i] = held[i] === true;
 		}
 
 		// Touch
@@ -439,16 +469,14 @@ export class Controls {
 		return approach(v, target, KB_RAMP, dt);
 	}
 
+	/** Menu actions from buttons pressed this frame (`held` vs prevPad). */
 	private padEdges(held: boolean[], now: number, x: number, y: number) {
-		const prev = this.prevPad;
-		this.prevPad = held;
-		const edge = (i: number) => held[i] === true && prev[i] !== true;
 		const c = this.capturing;
 		if (c) {
 			// Rebinding: the next fresh button is the answer; Start cancels.
 			this.navRepeat.dir = "";
 			for (let i = 0; i < held.length; i++) {
-				if (!edge(i)) continue;
+				if (!this.edge(i)) continue;
 				if (i === PAUSE_PAD) this.endCapture(null);
 				else if (c.kind === "pad" && bindablePad(i)) this.endCapture(i);
 				else continue;
@@ -457,20 +485,22 @@ export class Controls {
 			return;
 		}
 		const bound = this.bound;
-		if (edge(GP.A)) this.onAction("confirm", "gamepad");
-		if (edge(GP.B)) this.onAction("back", "gamepad");
+		if (this.edge(GP.A)) this.onAction("confirm", "gamepad");
+		if (this.edge(GP.B)) this.onAction("back", "gamepad");
 		if (!this.driving) {
-			if (edge(GP.X)) this.onAction("faceX", "gamepad");
-			if (edge(GP.Y)) this.onAction("faceY", "gamepad");
-			if (edge(GP.LB)) this.onAction("shoulderL", "gamepad");
-			if (edge(GP.RB)) this.onAction("shoulderR", "gamepad");
+			if (this.edge(GP.X)) this.onAction("faceX", "gamepad");
+			if (this.edge(GP.Y)) this.onAction("faceY", "gamepad");
+			if (this.edge(GP.LB)) this.onAction("shoulderL", "gamepad");
+			if (this.edge(GP.RB)) this.onAction("shoulderR", "gamepad");
 		}
 		// Start always pauses; a bound Pause button too (in menus, A / B win).
-		const pauseEdge = bound.pad.pause.some(
-			(i) => edge(i) && (this.driving || (i !== GP.A && i !== GP.B)),
-		);
-		if (edge(PAUSE_PAD) || pauseEdge) this.onAction("pause", "gamepad");
-		if (bound.pad.reset.some(edge)) this.resetUntil = now + RESET_HOLD_MS;
+		let pauseEdge = this.edge(PAUSE_PAD);
+		for (const i of bound.pad.pause)
+			if (this.edge(i) && (this.driving || (i !== GP.A && i !== GP.B)))
+				pauseEdge = true;
+		if (pauseEdge) this.onAction("pause", "gamepad");
+		for (const i of bound.pad.reset)
+			if (this.edge(i)) this.resetUntil = now + RESET_HOLD_MS;
 
 		// Directional navigation with key-repeat from dpad or left stick.
 		let dir = "";

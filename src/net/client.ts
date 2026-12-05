@@ -43,7 +43,9 @@ import {
 	INPUT_REDUNDANCY,
 	INTERMISSION_TICKS,
 	type LobbyState,
+	MAX_INPUT_LEAD,
 	Msg,
+	PROTOCOL_VERSION,
 	type RaceInfo,
 	type RoomSettings,
 	type ServerMsg,
@@ -180,6 +182,8 @@ export class NetClient {
 	private remoteInputs: Input[] = [];
 	private readonly stepInputs: Input[] = [];
 	private input: Input = { ...NEUTRAL_INPUT };
+	/** Latest tick of the last Input packet (this race). */
+	private lastSentTick = 0;
 
 	private tickF = 0;
 	private lastNow = -1;
@@ -426,6 +430,16 @@ export class NetClient {
 		if (!m) return;
 		switch (m.type) {
 			case Msg.Welcome:
+				if (m.version !== PROTOCOL_VERSION) {
+					// Another build of the game: its races wouldn't decode or match.
+					this.rejectReady(
+						new Error(
+							`protocol version mismatch: server ${m.version}, client ${PROTOCOL_VERSION}`,
+						),
+					);
+					this.close();
+					return;
+				}
 				this.playerId = m.playerId;
 				this.ping = Math.max(0, this.now() - m.time);
 				this.onRace(m.race, m.serverTick);
@@ -508,6 +522,7 @@ export class NetClient {
 		}));
 		this.pending = null;
 		this.lastSnapTick = -1;
+		this.lastSentTick = 0;
 		this.slackEma = null;
 		this.rate = 1;
 		this.follow = 0;
@@ -610,7 +625,9 @@ export class NetClient {
 		if (!this.synced || s.tick > now || s.tick <= now - HISTORY + 1) {
 			// No usable history (mid-race join, or our clock is far off): take
 			// the server's state and re-place our clock.
-			this.world = decodeWorld(s.world);
+			const adopted = this.decodeSnapshot(s);
+			if (!adopted) return;
+			this.world = adopted;
 			this.worlds.fill(undefined);
 			this.storeHistory(this.world);
 			for (const o of this.offsets) o.x = o.y = o.z = o.yaw = 0;
@@ -632,6 +649,8 @@ export class NetClient {
 		}
 
 		// Rollback: replace T, re-simulate T -> now with stored local inputs.
+		const base = this.decodeSnapshot(s);
+		if (!base) return;
 		this.stats.rollbacks++;
 		const before = this.world.karts.map((k) => ({
 			x: k.x,
@@ -639,7 +658,6 @@ export class NetClient {
 			z: k.z,
 			yaw: k.yaw,
 		}));
-		const base = decodeWorld(s.world);
 		if (this.racer >= 0) {
 			const a = predicted?.karts[this.racer];
 			const b = base.karts[this.racer];
@@ -667,6 +685,16 @@ export class NetClient {
 					a.y - b.y,
 					a.z - b.z,
 				);
+		}
+	}
+
+	/** The snapshot's world, or null if it is malformed (dropped, not thrown). */
+	private decodeSnapshot(s: Snapshot): World | null {
+		try {
+			const w = decodeWorld(s.world);
+			return w.karts.length === this.kartCount ? w : null;
+		} catch {
+			return null;
 		}
 	}
 
@@ -722,7 +750,15 @@ export class NetClient {
 	private sendInputs(): void {
 		if (this.racer < 0 || !this.connected) return;
 		const latest = this.world.tick;
-		const n = Math.min(INPUT_REDUNDANCY, latest);
+		// Every tick stepped since the last packet (a hitch can step dozens at
+		// once), and at least the usual redundancy; the room takes no more
+		// than MAX_INPUT_LEAD ahead of itself (and the count is a u8).
+		const n = Math.min(
+			latest,
+			MAX_INPUT_LEAD,
+			Math.max(INPUT_REDUNDANCY, latest - this.lastSentTick),
+		);
+		this.lastSentTick = latest;
 		if (n <= 0) return;
 		const inputs: Input[] = [];
 		for (let t = latest - n + 1; t <= latest; t++)
