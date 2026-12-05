@@ -84,6 +84,51 @@ character, kart, logo or mascot from another game.
 | Colour blocking          | Primary paint on the main masses, accent on wings, bumpers, cage and rims, white flashes and number boards, dark metal for mechanical parts                                                                               |
 | Cheap enough for phones  | Shared vertices are deduplicated into indexed geometry, small parts stay boxes, and the existing one-draw-call gating architecture is kept                                                                                |
 
+## Later additions: art audit and garage depth
+
+Two more inputs, again used for principles only.
+
+**An art audit of a stylized web skate game.**
+
+- Chunky proportions (a big helmet, slim limbs, chunky gloves and shoes)
+  and a big, readable silhouette.
+- Karts are among the few fully saturated things on screen, against a
+  neutral world.
+- A glowing "screen face" gives a lot of personality for almost no geometry.
+
+**ModNation Racers' garage.**
+
+- Depth comes from combining a few independent axes: finish, two-tone
+  patterns, share codes and stickers.
+- The value is in mixing them, not in any single part.
+
+What we built from them (our own designs, all in the same single draw call):
+
+- **Screen helmet** (the fifth helmet, index 4).
+  - A rounded, flat-fronted shell with an accent bezel and round ear pods.
+  - Its face is drawn in emissive geometry in the visor tint at full
+    brightness, so it blooms.
+  - Four expressions are gated per instance. The neutral eyes blink. It
+    shows `^ ^` with a smile when celebrating or doing an air trick, `> <`
+    after an item hit, and narrowed, determined eyes when boosting or in a
+    level-2 drift.
+- **Paint finishes.**
+  - Matte, gloss, metallic and pearl, set separately for the primary and
+    accent paint.
+  - Each is an add-on in the kart material's output stage: a soft toon
+    highlight from a key light near the camera, metal darkening on faces
+    that point at you, and a cool milky pearl sheen at grazing angles.
+  - Tyres, metal and the suit get no highlight.
+- **Two-tone patterns** on the primary paint: split, fade and centre
+  stripe. They are laid out in kart space (rest pose), with a second paint
+  colour.
+- **Share codes.** The Garage's Share button copies a `?k=` link: base64url
+  of the looks bytes. Opening it puts the look on your kart and opens the
+  Garage.
+- **Camera.** The chase camera sits a little closer and lower, and the base
+  FOV drops from 68° to 62°. The speed widening and the +8° boost kick are
+  kept.
+
 ## Sources
 
 - Nintendo, Classic Mini SNES developer interview, Vol. 4: Super Mario Kart (2017):
