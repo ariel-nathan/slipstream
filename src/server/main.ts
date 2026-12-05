@@ -19,7 +19,7 @@ import { existsSync } from "node:fs";
 import { join, normalize, resolve } from "node:path";
 import type { ServerWebSocket } from "bun";
 import type { TransportHello } from "../net/framing.ts";
-import { decodeClient, Msg } from "../net/protocol.ts";
+import { decodeClient, Msg, PROTOCOL_VERSION } from "../net/protocol.ts";
 import type { Connection } from "../net/transport.ts";
 import { MAX_KARTS } from "../sim/index.ts";
 import { ensureDevCert } from "./certs.ts";
@@ -314,8 +314,15 @@ function admit(
 			to.room(data, reliable);
 			return;
 		}
-		if (decodeClient(data)?.type !== Msg.Join) return;
+		const m = decodeClient(data);
+		if (m?.type !== Msg.Join) return;
 		clearTimeout(timer);
+		// Another protocol version is refused before a room is found or made
+		// (and before it costs the address one of its new rooms).
+		if (m.version !== undefined && m.version !== PROTOCOL_VERSION) {
+			conn.close();
+			return;
+		}
 		const room = open();
 		if (!room) {
 			conn.close();
