@@ -449,6 +449,7 @@ export interface ResultRow {
 
 export class ResultsScreen extends Screen {
 	readonly again = button("Race again", "btn btn-primary", true);
+	readonly replay = button("Watch replay");
 	readonly newTrack = button("New track");
 	readonly title = button("Title");
 	private heading = h("div", "res-place");
@@ -476,6 +477,7 @@ export class ResultsScreen extends Screen {
 				h(
 					"div",
 					{ class: "panel-foot", "data-row": "" },
+					this.replay,
 					this.again,
 					this.newTrack,
 					this.title,

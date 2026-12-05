@@ -48,6 +48,13 @@ export class ChaseCamera {
 		this.camera = new THREE.PerspectiveCamera(70, aspect, 0.15, 3000);
 	}
 
+	/** Someone else drove the camera: the next update starts afresh (no glide). */
+	cut(): void {
+		this.mode = "none";
+		this.trauma = 0;
+		this.boostAmount = 0;
+	}
+
 	update(inp: CameraInput): void {
 		const dt = Math.min(inp.dt, 0.1);
 		this.time += dt;
