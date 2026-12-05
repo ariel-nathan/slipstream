@@ -24,7 +24,7 @@
 //   sky.ts        gradient dome, sun disc, flat clouds
 import * as THREE from "three/webgpu";
 import type { Looks } from "../../net/looks.ts";
-import { emptyKartView, type KartView, type Track } from "../../sim/index.ts";
+import type { KartView, Track } from "../../sim/index.ts";
 import type { Tier } from "../quality.ts";
 import { trackEnv } from "../theme.ts";
 import { ChaseCamera } from "./camera.ts";
@@ -93,6 +93,8 @@ export interface RenderFrame {
 	 * draw the classic kart in its id colour.
 	 */
 	looks?: readonly Looks[];
+	/** Optional: karts whose drivers celebrate (index as `karts`). */
+	cheer?: readonly boolean[];
 	/**
 	 * Optional: race rules visuals (sparks, neon lanes) and the night look
 	 * (lamps, kart lights, moonlit sky). Absent = daylight, no rule visuals.
@@ -655,17 +657,25 @@ export async function createRenderer(
 			const adt = dt * impacts.animScale;
 			animTime += adt;
 			karts.update(
-				withSpin(frame.karts),
+				frame.karts,
 				dt,
 				animTime,
 				particles,
 				impacts.animScale,
 				frame.looks,
+				frame.cheer,
 			);
 
 			const rules = frame.rules ?? null;
 			night.apply(rules?.night ?? 0);
-			rulesFx.update(rules, w.track, frame.karts, animTime, particles);
+			rulesFx.update(
+				rules,
+				w.track,
+				frame.karts,
+				animTime,
+				particles,
+				karts.frame,
+			);
 			const see = rulesFx.see(rules, w.track);
 			items.update(
 				frame.items && see ? { ...frame.items, see } : (frame.items ?? null),
@@ -830,33 +840,6 @@ function packCentre(karts: readonly KartView[], out: THREE.Vector3): boolean {
 }
 let packPrev = -1;
 const _pk = new THREE.Vector3();
-
-/**
- * Air-trick spins (KartView.spin) folded into the yaw the kart models are
- * drawn with; the camera keeps the plain views. Pooled: no allocation per
- * frame. (Belongs in karts.ts eventually: a Y rotation by `spin` on the
- * kart basis, like the item knock.)
- */
-function withSpin(views: readonly KartView[]): readonly KartView[] {
-	let any = false;
-	for (const v of views) if (v.spin !== 0) any = true;
-	if (!any) return views;
-	spunViews.length = views.length;
-	for (let i = 0; i < views.length; i++) {
-		const v = views[i] as KartView;
-		if (v.spin === 0) {
-			spunViews[i] = v;
-			continue;
-		}
-		spinPool[i] ??= emptyKartView();
-		const c = Object.assign(spinPool[i] as KartView, v);
-		c.yaw = v.yaw + v.spin;
-		spunViews[i] = c;
-	}
-	return spunViews;
-}
-const spinPool: KartView[] = [];
-const spunViews: KartView[] = [];
 
 /** Passes a generator through, adding up the time spent in each step. */
 function* timed<T>(

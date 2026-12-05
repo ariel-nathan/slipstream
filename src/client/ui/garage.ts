@@ -7,6 +7,7 @@
 import {
 	LOOKS_RANGES,
 	type Looks,
+	looksCode,
 	PAINTS,
 	TRAILS,
 	VISORS,
@@ -37,13 +38,25 @@ const PAINT_NAMES = [
 const VISOR_NAMES = ["Midnight", "Smoke", "Gold", "Ice", "Rose", "Emerald"];
 const TRAIL_NAMES = ["Paint", "Cyan", "Amber", "Magenta", "Lime", "White"];
 
-type StyleKey = "body" | "wheel" | "helmet" | "driver" | "decal";
+type StyleKey =
+	| "body"
+	| "wheel"
+	| "helmet"
+	| "driver"
+	| "decal"
+	| "finish"
+	| "accentFinish"
+	| "pattern";
+const FINISHES = ["Matte", "Gloss", "Metallic", "Pearl"];
 const STYLES: Record<StyleKey, string[]> = {
 	body: ["Classic", "Bubble", "Wedge", "Buggy"],
 	wheel: ["Classic", "Disc", "Spoke", "Chunky"],
-	helmet: ["Classic", "Crest", "Bubble", "Ears"],
+	helmet: ["Classic", "Crest", "Bubble", "Ears", "Screen"],
 	driver: ["Standard", "Chunky", "Scarf"],
 	decal: ["None", "Stripes", "Slashes", "Chevrons"],
+	finish: FINISHES,
+	accentFinish: FINISHES,
+	pattern: ["Solid", "Split", "Fade", "Stripe"],
 };
 
 const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}`;
@@ -58,6 +71,15 @@ export class GarageScreen extends Screen {
 		"button",
 		{ class: "btn", type: "button" },
 		h("span", "btn-label", "Randomise"),
+	);
+	readonly copy = h(
+		"button",
+		{
+			class: "btn",
+			type: "button",
+			title: "Copy a link that gives anyone this kart",
+		},
+		h("span", "btn-label", "Share"),
 	);
 	readonly hint = h("div", "menu-hint");
 	readonly panel: HTMLElement;
@@ -81,7 +103,11 @@ export class GarageScreen extends Screen {
 		section("Kart");
 		row("Body", this.chips("body"));
 		row("Paint", this.swatches("paint", paints, PAINT_NAMES));
+		row("Finish", this.chips("finish"));
+		row("Pattern", this.chips("pattern"));
+		row("Pattern paint", this.swatches("paint2", paints, PAINT_NAMES));
 		row("Accent", this.swatches("accent", paints, PAINT_NAMES));
+		row("Accent finish", this.chips("accentFinish"));
 		row("Wheels", this.chips("wheel"));
 		row("Decal", this.chips("decal"));
 		row("Number", this.number());
@@ -116,10 +142,27 @@ export class GarageScreen extends Screen {
 				h("span", "g-note", "Looks only · no effect on driving"),
 			),
 			rows,
-			h("div", "panel-foot", this.hint, this.random, this.done),
+			h("div", "panel-foot", this.hint, this.copy, this.random, this.done),
 		);
 		this.el.append(h("div", "g-scrim"), this.panel);
 
+		this.copy.addEventListener("click", () => {
+			const url = new URL(location.href);
+			url.search = "";
+			url.hash = "";
+			url.searchParams.set("k", looksCode(this.looks));
+			const label = this.copy.firstElementChild as HTMLElement;
+			const say = (t: string) => {
+				label.textContent = t;
+				setTimeout(() => {
+					label.textContent = "Share";
+				}, 1600);
+			};
+			navigator.clipboard?.writeText(url.href).then(
+				() => say("Copied!"),
+				() => say("Can't copy"),
+			) ?? say("Can't copy");
+		});
 		this.random.addEventListener("click", () => {
 			Object.assign(this.looks, randomLooks());
 			this.changed();

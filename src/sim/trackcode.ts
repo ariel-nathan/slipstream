@@ -254,6 +254,39 @@ export function isCustomSeed(seed: number): boolean {
 	return seed >>> 30 === 1;
 }
 
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+	return true;
+}
+
+const FNV64_OFFSET = 0xcbf29ce484222325n;
+const FNV64_PRIME = 0x100000001b3n;
+const MASK64 = 0xffffffffffffffffn;
+
+/**
+ * A short, stable name for a track code (leaderboards, caches): `c:` and
+ * the 64-bit FNV-1a of its bytes as 11 base64url characters. Codes are
+ * canonical (decodeSpec), so equal tracks always get equal keys. Null for
+ * a code that doesn't decode.
+ */
+export function codeKey(code: Uint8Array): string | null {
+	if (!decodeSpec(code)) return null;
+	let h = FNV64_OFFSET;
+	for (const byte of code) h = ((h ^ BigInt(byte)) * FNV64_PRIME) & MASK64;
+	const out = new Uint8Array(8);
+	for (let i = 7; i >= 0; i--) {
+		out[i] = Number(h & 0xffn);
+		h >>= 8n;
+	}
+	return `c:${toBase64Url(out)}`;
+}
+
+/** The track part of a leaderboard key: `c:<hash>` for a code, else `s:<seed>`. */
+export function trackKey(seed: number, code?: Uint8Array | null): string {
+	return (code && codeKey(code)) || `s:${seed >>> 0}`;
+}
+
 // ---------------------------------------------------------------- spec
 
 const clampInt = (v: number, lo: number, hi: number) =>
@@ -343,7 +376,8 @@ export function decodeSpec(code: Uint8Array): TrackSpec | null {
 		const env = ENVS[r.get(2)];
 		const layout = LAYOUTS[r.get(2)];
 		if (!env || !layout) return null;
-		const night = (r.get(4) & 1) === 1;
+		const flags = r.get(4);
+		const night = (flags & 1) === 1;
 		const hillSeed = r.get(32);
 		const hills = r.get(4);
 		if (hills > SPEC_HILLS_MAX) return null;
@@ -373,7 +407,7 @@ export function decodeSpec(code: Uint8Array): TrackSpec | null {
 		}
 		// Only zero padding may follow (a canonical code has nothing else).
 		if (r.left >= 8 || r.get(r.left) !== 0) return null;
-		return {
+		const spec: TrackSpec = {
 			env,
 			layout,
 			night,
@@ -384,6 +418,10 @@ export function decodeSpec(code: Uint8Array): TrackSpec | null {
 			points,
 			features,
 		};
+		// Canonical codes only (reserved bits clear, every field in range):
+		// one track has one code, so its seed and key are unique to it.
+		if (flags > 1 || !sameBytes(encodeSpec(spec), code)) return null;
+		return spec;
 	} catch {
 		return null;
 	}

@@ -31,10 +31,11 @@ import { decodeLooks, encodeLooks, LOOKS_BYTES, type Looks } from "./looks.ts";
  * v8: race rules (speed class, time of day, mechanic toggles) in RoomSettings,
  *     RaceInfo and Restart; world encoding v7.
  * v9: both of the above together (world encoding v8).
- * v10: track codes: settings, race info, Restart and replay chunks carry an
+ * v10: Looks gain finish, accentFinish, pattern and paint2 (LOOKS_BYTES 11 -> 15).
+ * v11: track codes: settings, race info, Restart and replay chunks carry an
  *     optional code (a hand-made track; the seed is then derived from it).
  */
-export const PROTOCOL_VERSION = 10;
+export const PROTOCOL_VERSION = 11;
 
 /** Server sends a snapshot every this many ticks (60 Hz / 2 = 30 Hz). */
 export const SNAPSHOT_INTERVAL = 2;
@@ -130,7 +131,7 @@ export interface RoomSettings {
 	 */
 	rules?: RaceRules;
 	/**
-	 * v10: a track code (trackcode.ts) to race instead of the seed's track;
+	 * v11: a track code (trackcode.ts) to race instead of the seed's track;
 	 * the room checks it and sets `seed` to customSeed(code). Private rooms only.
 	 */
 	code?: Uint8Array | null;
@@ -266,7 +267,7 @@ export type ClientMsg =
 			items?: boolean | null;
 			/** Race rules from this race on (null = keep; v8). */
 			rules?: RaceRules | null;
-			/** v10: race this track code instead (the seed is derived from it). */
+			/** v11: race this track code instead (the seed is derived from it). */
 			code?: Uint8Array | null;
 	  }
 	| { type: typeof Msg.Pause; paused: boolean }
@@ -559,7 +560,7 @@ function readRules(r: Reader): RaceRules {
 	return rulesFromBytes(speedClass, time, r.u8());
 }
 
-/** v10: u8 length (0 = none), then the code's bytes. */
+/** v11: u8 length (0 = none), then the code's bytes. */
 function writeCode(w: Writer, code: Uint8Array | null | undefined): void {
 	const c = code && code.length <= SPEC_MAX_BYTES ? code : null;
 	w.u8(c?.length ?? 0);

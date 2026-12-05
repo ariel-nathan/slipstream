@@ -11,6 +11,8 @@ import type { Connection } from "../src/net/transport.ts";
 import { Room } from "../src/server/room.ts";
 import {
 	checkTrack,
+	codeKey,
+	crc8,
 	customSeed,
 	decodeSpec,
 	emptyTrackSample,
@@ -29,6 +31,7 @@ import {
 	toBase64Url,
 	trackFeatures,
 	trackFromSpec,
+	trackKey,
 } from "../src/sim/index.ts";
 
 /** A figure eight: its middle legs cross. */
@@ -88,6 +91,22 @@ test("the CRC rejects any single flipped bit", () => {
 		expect(decodeSpec(bad)).toBeNull();
 	}
 	expect(decodeSpec(code.subarray(0, code.length - 1))).toBeNull();
+});
+
+test("a track has one code, and the code a short stable key", () => {
+	const code = encodeSpec(specFromSeed(42));
+	const key = codeKey(code);
+	expect(key).toMatch(/^c:[A-Za-z0-9_-]{11}$/);
+	expect(trackKey(customSeed(code), code)).toBe(key as string);
+	expect(trackKey(42, null)).toBe("s:42");
+	expect(codeKey(encodeSpec(specFromSeed(7)))).not.toBe(key);
+	// The same spec with a reserved flag bit set (valid CRC) is not a second
+	// spelling of the track: it is refused.
+	const odd = code.slice();
+	odd[0] = (odd[0] as number) | 1;
+	odd[odd.length - 1] = crc8(odd.subarray(0, odd.length - 1));
+	expect(decodeSpec(odd)).toBeNull();
+	expect(codeKey(odd)).toBeNull();
 });
 
 /** FNV-1a over the track's sample arrays. */
