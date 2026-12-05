@@ -41,6 +41,11 @@ const result = await Bun.build({
 		// Online room server URL baked into the page (default: port 8787 on
 		// the page's own host; ?server= overrides either at runtime).
 		__SLIPSTREAM_SERVER__: JSON.stringify(process.env.SLIPSTREAM_SERVER ?? ""),
+		// Cloud Worker URL (accounts, quick play, ranked): off when empty.
+		// ?cloud= overrides it at runtime (src/client/cloud/api.ts).
+		"process.env.BUN_PUBLIC_SLIPSTREAM_CLOUD": JSON.stringify(
+			process.env.SLIPSTREAM_CLOUD ?? "",
+		),
 	},
 });
 if (!result.success) {

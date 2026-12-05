@@ -16,6 +16,8 @@
  *   plus keyframes) until REPLAY_TAIL_TICKS after it finishes. The room keeps
  *   the current race's and the previous one's and sends them in chunks on
  *   request (Msg.ReplayRequest), so a client can watch while the room moves on.
+ * - Hosts may attach an opaque identity to a connection (accounts) and get
+ *   the authoritative result of every race through `onResult`.
  */
 
 import {
@@ -63,9 +65,10 @@ export interface RoomOptions {
 	 * Who may restart the race via a client Restart message:
 	 * "anyone" (solo worker) or "alone" (only when nobody else is racing:
 	 * players spectating until the next race don't count, and the restart
-	 * seats them at once). Default "alone".
+	 * seats them at once), or "never" (ranked: settings are locked).
+	 * Default "alone".
 	 */
-	restart?: "anyone" | "alone";
+	restart?: "anyone" | "alone" | "never";
 	/**
 	 * Honour client Pause messages by freezing the race clock (solo: the pause
 	 * menu must stop the authoritative race, not just the local prediction).
@@ -76,12 +79,47 @@ export interface RoomOptions {
 	items?: boolean;
 	/** Called after every authoritative step (tests, replays). */
 	onStep?: (world: World) => void;
+	/** Called once per race, on the tick it finishes (phase 'finished'). */
+	onResult?: (result: RaceResult) => void;
+}
+
+/** Who a connection is, as vouched for by the host (e.g. a signed ticket). */
+export interface PlayerIdentity {
+	/** Opaque id (an account id), reported back in RaceResult. */
+	id: string;
+	/** Overrides the name the client sends in Join. */
+	name?: string;
+}
+
+/** One kart of a finished race, straight from the authoritative sim. */
+export interface RaceResultEntry {
+	kart: number;
+	/** Final 1-based place. */
+	place: number;
+	/** Finish tick, -1 = timed out (did not finish). */
+	finishTick: number;
+	name: string;
+	/** A human started the race in this seat. */
+	human: boolean;
+	/** Identity of the human who started in this seat (null: bot or anonymous). */
+	id: string | null;
+	/** That human disconnected before the finish (a bot drove the rest). */
+	left: boolean;
+}
+
+export interface RaceResult {
+	raceId: number;
+	seed: number;
+	/** World.tick at the finish. */
+	tick: number;
+	karts: RaceResultEntry[];
 }
 
 interface Player {
 	id: number;
 	conn: Connection;
 	name: string;
+	identity: string | null;
 	/** Seat in the current race, -1 = spectating. */
 	kart: number;
 	/** Buffered inputs by tick. */
@@ -101,6 +139,8 @@ export class Room {
 	private raceId = 0;
 	private readonly kartCount: number;
 	private readonly seats: (Player | null)[];
+	/** Who took each seat this race (kept when they leave), for RaceResult. */
+	private readonly starters: (Player | null)[];
 	private readonly names: string[];
 	private readonly applied: Input[];
 	private readonly players: Player[] = [];
@@ -123,6 +163,7 @@ export class Room {
 		});
 		this.replay = Replay.start(this.world, this.seed);
 		this.seats = new Array(this.kartCount).fill(null);
+		this.starters = new Array(this.kartCount).fill(null);
 		this.names = Array.from({ length: this.kartCount }, (_, i) => botName(i));
 		this.applied = Array.from({ length: this.kartCount }, () => ({
 			...NEUTRAL_INPUT,
@@ -143,8 +184,11 @@ export class Room {
 		return this.world;
 	}
 
-	/** Hand a new connection to the room; it becomes a player on Join. */
-	join(conn: Connection): void {
+	/**
+	 * Hand a new connection to the room; it becomes a player on Join.
+	 * `identity` (optional) is reported in RaceResult and may fix the name.
+	 */
+	join(conn: Connection, identity?: PlayerIdentity): void {
 		if (this.closed || this.players.length >= MAX_PLAYERS) {
 			conn.close();
 			return;
@@ -157,7 +201,13 @@ export class Room {
 				if (player) return;
 				// Full: the client sees the connection close before Welcome.
 				if (this.players.length >= MAX_PLAYERS) conn.close();
-				else player = this.addPlayer(conn, m.name, m.time);
+				else
+					player = this.addPlayer(
+						conn,
+						identity?.name ?? m.name,
+						m.time,
+						identity?.id ?? null,
+					);
 				return;
 			}
 			if (!player) return;
@@ -180,6 +230,7 @@ export class Room {
 					const othersRacing = this.players.some(
 						(o) => o !== me && o.kart >= 0,
 					);
+					if (this.opts.restart === "never") break;
 					if (this.opts.restart === "anyone" || !othersRacing)
 						this.newRace(m.seed ?? undefined, m.items ?? undefined);
 					break;
@@ -228,11 +279,17 @@ export class Room {
 
 	// ------------------------------------------------------------ internals
 
-	private addPlayer(conn: Connection, name: string, time: number): Player {
+	private addPlayer(
+		conn: Connection,
+		name: string,
+		time: number,
+		identity: string | null,
+	): Player {
 		const p: Player = {
 			id: this.nextPlayerId++,
 			conn,
 			name,
+			identity,
 			kart: -1,
 			inputs: new Map(),
 			last: { ...NEUTRAL_INPUT },
@@ -272,6 +329,7 @@ export class Room {
 	private seat(p: Player, kart: number): void {
 		p.kart = kart;
 		this.seats[kart] = p;
+		this.starters[kart] = p;
 		this.names[kart] = p.name;
 	}
 
@@ -321,9 +379,32 @@ export class Room {
 			for (const tick of p.inputs.keys())
 				if (tick <= w.tick) p.inputs.delete(tick);
 		this.opts.onStep?.(w);
+		if (w.phase === "finished" && w.phaseTick === w.tick) this.reportResult();
 		if (w.tick % SNAPSHOT_INTERVAL === 0) this.broadcastSnapshot();
 		if (w.phase === "finished" && w.tick - w.phaseTick >= INTERMISSION_TICKS)
 			this.newRace();
+	}
+
+	private reportResult(): void {
+		if (!this.opts.onResult) return;
+		const w = this.world;
+		this.opts.onResult({
+			raceId: this.raceId,
+			seed: this.seed,
+			tick: w.tick,
+			karts: w.karts.map((k, i) => {
+				const p = this.starters[i] ?? null;
+				return {
+					kart: i,
+					place: k.place,
+					finishTick: k.finishTick,
+					name: this.names[i] ?? "",
+					human: p !== null,
+					id: p?.identity ?? null,
+					left: p !== null && this.seats[i] !== p,
+				};
+			}),
+		});
 	}
 
 	private sendReplay(conn: Connection, raceId: number, from: number): void {
@@ -416,6 +497,7 @@ export class Room {
 		});
 		this.replay = Replay.start(this.world, this.seed);
 		this.seats.fill(null);
+		this.starters.fill(null);
 		for (let k = 0; k < this.kartCount; k++) {
 			this.names[k] = botName(k);
 			this.applied[k] = { ...NEUTRAL_INPUT };

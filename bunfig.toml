@@ -1,0 +1,5 @@
+# Dev server (Bun.serve HTML imports): inline BUN_PUBLIC_* env vars into the
+# page bundle. `bun run dev:cloud` sets BUN_PUBLIC_SLIPSTREAM_CLOUD so the
+# page talks to the local cloud Worker (src/client/cloud/api.ts).
+[serve.static]
+env = "BUN_PUBLIC_*"

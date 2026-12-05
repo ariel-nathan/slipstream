@@ -18,6 +18,8 @@ import {
 	type World,
 } from "../sim/index.ts";
 import { GameAudio } from "./audio/index.ts";
+import { cloud } from "./cloud/api.ts";
+import type { CloudUi } from "./cloud/ui.ts";
 import { dailyLabel, dailySeed } from "./daily.ts";
 import { GhostRacer } from "./ghost/index.ts";
 import {
@@ -489,6 +491,7 @@ function closeSettings() {
 function openOnline() {
 	if (mode !== "title" || overlay) return;
 	overlay = "online";
+	cloudUi?.reset();
 	title.hide();
 	onlineScreen.setName(settings.name);
 	onlineScreen.show();
@@ -553,6 +556,23 @@ onlineScreen.onCreate = () =>
 	void goOnline("Creating a room…", (name) => createRoom(opts(name)));
 onlineScreen.onJoin = (code) =>
 	void goOnline(`Joining ${code}…`, (name) => joinRoom(code, opts(name), true));
+/** Cloud mode (accounts, quick play, ranked): see cloud/api.ts. */
+let cloudUi: CloudUi | null = null;
+const cloudApi = cloud();
+if (cloudApi) {
+	const { CloudUi } = await import("./cloud/ui.ts");
+	cloudUi = new CloudUi(cloudApi, onlineScreen, title, {
+		join: goOnline,
+		opts,
+		openOnline,
+		driverName: onlineName,
+		adoptName(name) {
+			if (name === settings.name) return;
+			settings.name = name;
+			saveSettings(settings);
+		},
+	});
+}
 /** Invite links re-open a room that has emptied out, so they always work. */
 function joinLink(code: string) {
 	openOnline();
@@ -624,7 +644,14 @@ function showLost() {
 /** Per frame while in a room: dropped connection, the room's next race, UI. */
 function watchRoom(now: number) {
 	if (!room || !net) return;
-	if (!net.connected) return showLost();
+	if (!net.connected) {
+		// A ranked room closes itself after its race: show the new rating.
+		if (cloudUi?.rankedOver(room, net)) {
+			void leaveRoom().then(() => cloudUi?.afterRanked());
+			return;
+		}
+		return showLost();
+	}
 	// The room moves on by itself; a replay being watched holds the view.
 	if (
 		mode !== "title" &&

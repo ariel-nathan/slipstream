@@ -1,0 +1,5 @@
+# Copy to cloud/.dev.vars (gitignored); wrangler dev reads it as secrets.
+# SESSION_SECRET signs session tokens, room tickets and passkey challenges.
+# Any long random string works locally. On deploy, set a real one with
+# `wrangler secret put SESSION_SECRET` instead.
+SESSION_SECRET=dev-only-change-me-0123456789abcdef0123456789abcdef

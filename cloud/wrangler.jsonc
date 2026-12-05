@@ -1,0 +1,47 @@
+// slipstream cloud: accounts, casual and ranked rooms on Cloudflare.
+// LOCAL ONLY for now: `bun run dev:cloud` runs this under `wrangler dev`
+// (workerd + Miniflare). There is no account_id and the D1 id below is a
+// placeholder; see README "Cloud (local)" and DESIGN.md before deploying.
+{
+	"$schema": "../node_modules/wrangler/config-schema.json",
+	"name": "slipstream-cloud",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-11-01",
+	"dev": {
+		"ip": "127.0.0.1",
+		"port": 8796,
+		"inspector_port": 9396,
+		"local_protocol": "http"
+	},
+	"durable_objects": {
+		"bindings": [
+			{ "name": "ROOMS", "class_name": "RoomDO" },
+			{ "name": "MATCHMAKER", "class_name": "MatchmakerDO" }
+		]
+	},
+	"migrations": [
+		{ "tag": "v1", "new_sqlite_classes": ["RoomDO", "MatchmakerDO"] }
+	],
+	"d1_databases": [
+		{
+			"binding": "DB",
+			"database_name": "slipstream",
+			// Placeholder: the real id from `wrangler d1 create` goes here on deploy.
+			"database_id": "00000000-0000-0000-0000-000000000000",
+			"migrations_dir": "migrations"
+		}
+	],
+	"vars": {
+		// Ranked: humans needed to start a race (production: 4), most per race,
+		// and how long to wait for more once the minimum is reached.
+		"RANKED_MIN_PLAYERS": "2",
+		"RANKED_MAX_PLAYERS": "8",
+		"RANKED_FILL_SECONDS": "3",
+		// Guest accounts one IP may create per hour.
+		"GUESTS_PER_HOUR": "30",
+		// Page origins allowed to call the API (comma separated). Any
+		// http://localhost:* or 127.0.0.1:* origin is always allowed.
+		"ALLOWED_ORIGINS": ""
+	},
+	"observability": { "enabled": true }
+}

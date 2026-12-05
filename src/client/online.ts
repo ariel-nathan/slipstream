@@ -5,9 +5,12 @@
  * Hosting is undecided, so the server address is configurable:
  * `?server=host:port` on the page, else the build-time SLIPSTREAM_SERVER
  * (scripts/build.ts), else port 8787 on the page's own host, which is where
- * `bun scripts/server.ts` (and `bun dev`) put it.
+ * `bun scripts/server.ts` (and `bun dev`) put it. In cloud mode (see
+ * cloud/api.ts) rooms live on the cloud Worker instead, and every join
+ * carries a signed ticket naming the account.
  */
 import type { NetSession } from "../net/session.ts";
+import { cloud } from "./cloud/api.ts";
 
 declare const __SLIPSTREAM_SERVER__: string | undefined;
 
@@ -20,6 +23,8 @@ const JOIN_TIMEOUT_MS = 10_000;
 
 /** Base URL of the room server (http(s)://, or ws(s):// to force WebSocket). */
 export function serverUrl(): string {
+	const c = cloud();
+	if (c) return c.base;
 	const q = new URLSearchParams(location.search).get("server")?.trim();
 	if (q) return /^[a-z]+:\/\//i.test(q) ? q : `http://${q}`;
 	if (typeof __SLIPSTREAM_SERVER__ === "string" && __SLIPSTREAM_SERVER__)
@@ -152,9 +157,35 @@ export async function joinRoom(
 	return connect(code, opts);
 }
 
-async function connect(code: string, opts: JoinOptions): Promise<Joined> {
+/**
+ * Join a room the cloud handed out (quick play, ranked, the room browser)
+ * with its ticket.
+ */
+export function joinWithTicket(
+	code: string,
+	ticket: string,
+	opts: JoinOptions,
+): Promise<Joined> {
+	return connect(code, opts, ticket);
+}
+
+async function connect(
+	code: string,
+	opts: JoinOptions,
+	ticket?: string,
+): Promise<Joined> {
 	const { createOnlineSession } = await import("../net/session.ts");
-	const pending = createOnlineSession(serverUrl(), code, opts);
+	// Cloud: a ticket names the account (WebSocket only; no WebTransport there).
+	const c = cloud();
+	if (c && !ticket) {
+		try {
+			ticket = (await c.ticket(code)).ticket;
+		} catch {
+			throw new RoomError("unreachable", code);
+		}
+	}
+	const url = c && ticket ? c.roomSocketUrl(ticket) : serverUrl();
+	const pending = createOnlineSession(url, code, opts);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let timedOut = false;
 	try {
