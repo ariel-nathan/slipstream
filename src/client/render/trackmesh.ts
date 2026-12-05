@@ -58,7 +58,7 @@ export function createRoadMaterial(): RoadMaterial {
 		const grit = hash(floor(vec2(lat, s).mul(9)).dot(vec2(1, 113)));
 		const asphalt = uAsphalt
 			.mul(n1.mul(0.06).add(n2.mul(0.035)).add(1))
-			.mul(step(0.965, grit).mul(0.12).add(1))
+			.mul(step(0.965, grit).mul(0.05).add(1))
 			.toVar();
 		// Faint darker racing groove in the middle of each half.
 		asphalt.mulAssign(

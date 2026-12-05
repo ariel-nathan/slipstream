@@ -544,6 +544,7 @@ export async function createRenderer(
 				uniforms,
 				particles: () => particles,
 				post: () => post,
+				THREE,
 				world: () => world,
 				times: () => buildTimes,
 				impacts,
