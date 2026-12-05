@@ -8,12 +8,15 @@
 //   cones. Falloff is radial from uv (0.5, 0): length(2u - 1, v) = 1 at the rim.
 import {
 	attribute,
+	clamp,
 	Fn,
 	length,
+	mix,
 	mrt,
 	smoothstep,
 	uv,
 	vec2,
+	vec3,
 	vec4,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
@@ -28,8 +31,12 @@ export function createGlowMaterials(): GlowMaterials {
 	const solid = new THREE.MeshBasicNodeMaterial({ fog: true });
 	solid.name = "rules-glow";
 	const c = attribute("lcol", "vec4");
-	// Emissive parts read brighter than 1 so tone mapping keeps them hot.
-	solid.colorNode = vec4(c.rgb.mul(c.w.mul(0.5).add(1)), 1);
+	// Emissive parts read brighter than 1 so tone mapping keeps them hot;
+	// w below 1 fades toward an unlit dark grey (lamps off at dusk / day).
+	solid.colorNode = vec4(
+		mix(vec3(0.1, 0.1, 0.12), c.rgb.mul(c.w.mul(0.5).add(1)), clamp(c.w, 0, 1)),
+		1,
+	);
 	solid.mrtNode = mrt({ emissive: vec4(c.rgb.mul(c.w), 1) });
 
 	const pool = new THREE.MeshBasicNodeMaterial({

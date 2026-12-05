@@ -8,12 +8,20 @@
  * menu navigation, and Esc / Start, which always pause.
  */
 
-export type Action = "accel" | "brake" | "drift" | "item" | "reset" | "pause";
+export type Action =
+	| "accel"
+	| "brake"
+	| "drift"
+	| "item"
+	| "surge"
+	| "reset"
+	| "pause";
 export const ACTIONS: readonly Action[] = [
 	"accel",
 	"brake",
 	"drift",
 	"item",
+	"surge",
 	"reset",
 	"pause",
 ];
@@ -22,6 +30,7 @@ export const ACTION_LABEL: Record<Action, string> = {
 	brake: "Brake / reverse",
 	drift: "Drift",
 	item: "Use item",
+	surge: "Surge (race rule)",
 	reset: "Reset",
 	pause: "Pause",
 };
@@ -58,6 +67,7 @@ const DEFAULT: Bindings = {
 		brake: "ArrowDown",
 		drift: "Space",
 		item: "KeyE",
+		surge: "KeyQ",
 		reset: "KeyR",
 		pause: "KeyP",
 	},
@@ -66,6 +76,9 @@ const DEFAULT: Bindings = {
 		brake: GP.LT,
 		drift: GP.RB,
 		item: GP.X,
+		// D-pad up: the only face/shoulder buttons left would take LB, A or B
+		// away from their default extras.
+		surge: GP.Up,
 		reset: GP.Y,
 		pause: GP.Back,
 	},
@@ -76,6 +89,7 @@ const KEY_EXTRAS: Record<Action, readonly string[]> = {
 	brake: ["KeyS"],
 	drift: ["ShiftLeft", "ShiftRight"],
 	item: [],
+	surge: [],
 	reset: [],
 	pause: [],
 };
@@ -84,6 +98,7 @@ const PAD_EXTRAS: Record<Action, readonly number[]> = {
 	brake: [GP.B],
 	drift: [GP.LB],
 	item: [],
+	surge: [],
 	reset: [],
 	pause: [],
 };
@@ -187,8 +202,24 @@ export function resolve(b: Bindings): Resolved {
 	const keyTaken = new Set(Object.values(b.key));
 	const padTaken = new Set(Object.values(b.pad));
 	const out: Resolved = {
-		key: { accel: [], brake: [], drift: [], item: [], reset: [], pause: [] },
-		pad: { accel: [], brake: [], drift: [], item: [], reset: [], pause: [] },
+		key: {
+			accel: [],
+			brake: [],
+			drift: [],
+			item: [],
+			surge: [],
+			reset: [],
+			pause: [],
+		},
+		pad: {
+			accel: [],
+			brake: [],
+			drift: [],
+			item: [],
+			surge: [],
+			reset: [],
+			pause: [],
+		},
 	};
 	for (const a of ACTIONS) {
 		out.key[a].push(b.key[a]);

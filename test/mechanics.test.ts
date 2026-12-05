@@ -12,12 +12,14 @@ import {
 	encodeWorld,
 	generateTrack,
 	type Input,
+	Item,
 	type KartState,
 	NEUTRAL_INPUT,
 	type RaceRules,
 	Replay,
 	ReplayPlayer,
 	SPEED_CLASSES,
+	SURGE_CELL,
 	sampleTrack,
 	stepWorld,
 	TICK_RATE,
@@ -35,6 +37,8 @@ const ALL_ON: RaceRules = {
 	bumpTrade: true,
 	neon: true,
 	headlights: true,
+	power: true,
+	surge: true,
 };
 
 test("default rules race exactly as before the mechanics existed", () => {
@@ -125,6 +129,67 @@ describe("sparks", () => {
 		const held = r.w.karts.reduce((n, k) => n + k.sparks, 0);
 		expect(held).toBeGreaterThan(4);
 	});
+});
+
+/** A racing world with kart 0 alone on a straight-ish stretch at s = 200. */
+function soloRacing(rules: Partial<RaceRules>): {
+	w: World;
+	track: Track;
+	k: KartState;
+} {
+	const track = generateTrack(3);
+	const w = createWorld(track, 2, { items: true, rules });
+	w.phase = "racing";
+	w.phaseTick = w.tick;
+	const k = w.karts[0] as KartState;
+	const S = emptyTrackSample();
+	sampleTrack(track, 200, S);
+	k.x = S.x;
+	k.y = S.y;
+	k.z = S.z;
+	k.s = 200;
+	k.yaw = Math.atan2(S.tx, S.tz);
+	return { w, track, k };
+}
+const press = (buttons: number): Input[] => [
+	{ steer: 0, buttons },
+	NEUTRAL_INPUT,
+];
+
+test("item power: a level 3 gust throws a squall, level 1 a single gust", () => {
+	const live = (level: number) => {
+		const { w, track, k } = soloRacing({ power: true });
+		k.item = Item.Gust;
+		k.itemLevel = level;
+		stepWorld(w, track, press(Button.Item));
+		return w.things.filter((t) => t.kind === Item.Gust).length;
+	};
+	expect(live(1)).toBe(1);
+	expect(live(2)).toBe(2);
+	expect(live(3)).toBe(4);
+});
+
+test("surge: a tap buys a boost, a held shield soaks an eddy", () => {
+	const tap = soloRacing({ surge: true });
+	tap.k.surge = SURGE_CELL;
+	stepWorld(tap.w, tap.track, press(Button.Surge));
+	stepWorld(tap.w, tap.track, press(0));
+	expect(tap.k.boost).toBeGreaterThan(0);
+	expect(tap.k.surge).toBe(0);
+
+	const hitWith = (shield: boolean) => {
+		const { w, track, k } = soloRacing({ surge: true });
+		k.surge = 3 * SURGE_CELL;
+		const input = press(shield ? Button.Surge : 0);
+		// Hold past a tap so the shield is up, then an eddy lands on the kart.
+		for (let i = 0; i < 15; i++) stepWorld(w, track, input);
+		const t = w.things[0] as (typeof w.things)[number];
+		Object.assign(t, { kind: Item.Eddy, owner: 1, s: k.s, lat: k.lateral });
+		for (let i = 0; i < 3; i++) stepWorld(w, track, input);
+		return k.hit > 0;
+	};
+	expect(hitWith(false)).toBe(true);
+	expect(hitWith(true)).toBe(false);
 });
 
 test("speed classes scale top speed as specified", () => {

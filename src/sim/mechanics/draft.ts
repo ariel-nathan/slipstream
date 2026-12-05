@@ -12,7 +12,7 @@ import { TICK_RATE } from "../constants.ts";
 import { cos, sin } from "../math.ts";
 import { deltaS } from "../track.ts";
 import type { KartState, Track, World } from "../types.ts";
-import { grantBoost } from "./boost.ts";
+import { reward, SURGE_CELL } from "./surge.ts";
 
 export const DRAFT_RANGE = 22;
 const DRAFT_NEAR = 3;
@@ -53,7 +53,7 @@ export function stepDraft(world: World): void {
 	for (const k of world.karts) {
 		if (wakeOf(world, k) >= 0) {
 			if (++k.draft >= DRAFT_CHARGE_TICKS) {
-				grantBoost(world.rules, k, DRAFT_BOOST_TICKS);
+				reward(world.rules, k, DRAFT_BOOST_TICKS, SURGE_CELL);
 				k.draft = 0;
 			}
 		} else if (k.draft > 0) k.draft = Math.max(0, k.draft - 2);

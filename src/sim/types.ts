@@ -16,6 +16,8 @@ export const Button = {
 	Item: 8,
 	/** Respawn on the track centreline at the current spot, facing forward (instant reset). Edge-triggered. */
 	Reset: 16,
+	/** Surge meter (rules.surge): tap to boost, hold to shield. */
+	Surge: 32,
 } as const;
 
 /**
@@ -250,6 +252,14 @@ export interface KartState {
 	joltBy: number;
 	/** This kart's speed into that kart just before the contact, m/s. */
 	joltIn: number;
+	/** Item power level of the held item (rules.power; 0 otherwise). */
+	itemLevel: number;
+	/** Ticks left of a Tailwind L3 shoulder (rules.power). */
+	ram: number;
+	/** Surge meter units (rules.surge). */
+	surge: number;
+	/** Ticks the Surge button has been held (rules.surge). */
+	surgeHold: number;
 }
 
 /**

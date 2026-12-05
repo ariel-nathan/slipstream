@@ -11,8 +11,8 @@ import {
 	HIT_STEER,
 	initItems,
 	knocked,
-	MAX_THINGS,
 	stepItems,
+	thingSlots,
 	useItem,
 } from "./items.ts";
 import { atan2, clamp, cos, mod, sin, wrapAngle } from "./math.ts";
@@ -24,6 +24,7 @@ import {
 	MECHANIC_KART_FIELDS,
 	stepMechanics,
 	topSpeedFactor,
+	useSurge,
 } from "./mechanics/index.ts";
 import {
 	cleanRules,
@@ -275,6 +276,13 @@ export function stepWorld(
 		prevS[i] = k.s;
 		const input = inputs[k.id] ?? NEUTRAL_INPUT;
 		if (world.items) useItem(world, track, k, input);
+		if (world.rules.surge)
+			useSurge(
+				world,
+				k,
+				input,
+				world.phase === "racing" && k.finishTick < 0 && !knocked(k),
+			);
 		drive(k, input, track, world.rules, topSpeedFactor(world, k));
 	}
 	interact(karts);
@@ -1039,7 +1047,8 @@ export function decodeWorld(bytes: Uint8Array): World {
 			pods.push(dv.getUint16(o, true));
 			o += 2;
 		}
-		for (let i = 0; i < MAX_THINGS; i++) things.push(emptyThing());
+		const slots = thingSlots(rules.power);
+		for (let i = 0; i < slots; i++) things.push(emptyThing());
 		const live = dv.getUint8(o++);
 		need(o + live * THING_BYTES);
 		for (let i = 0; i < live; i++) {

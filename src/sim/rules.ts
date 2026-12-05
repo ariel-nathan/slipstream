@@ -51,6 +51,10 @@ export interface RaceRules {
 	neon: boolean;
 	/** Night: items and hazards only show inside your headlights. */
 	headlights: boolean;
+	/** Item power: more pods while holding an item level it up (max 3). */
+	power: boolean;
+	/** Surge: a 3-cell meter filled by style; tap to boost, hold to shield. */
+	surge: boolean;
 }
 
 export const DEFAULT_RULES: Readonly<RaceRules> = Object.freeze({
@@ -62,6 +66,8 @@ export const DEFAULT_RULES: Readonly<RaceRules> = Object.freeze({
 	bumpTrade: false,
 	neon: false,
 	headlights: false,
+	power: false,
+	surge: false,
 });
 
 /** Toggle bits, in RaceRules order (the wire / snapshot format). */
@@ -72,6 +78,8 @@ const FLAG_KEYS = [
 	"bumpTrade",
 	"neon",
 	"headlights",
+	"power",
+	"surge",
 ] as const;
 export type RuleToggle = (typeof FLAG_KEYS)[number];
 export const RULE_TOGGLES: readonly RuleToggle[] = FLAG_KEYS;

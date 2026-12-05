@@ -92,6 +92,98 @@
 .rh-meter.glow .rh-fill {
 	background: linear-gradient(90deg, #ff5fcf, #8f7bff, #4de8ff);
 }
+/* Surge: three cells; a button on touch (the rest of the HUD ignores touches). */
+.rh-surge {
+	display: none;
+	align-items: center;
+	gap: 7px;
+	padding: 5px 10px;
+	border-radius: 99px;
+	background: rgba(10, 14, 28, 0.42);
+	border: 1px solid var(--line);
+	transform-origin: left center;
+}
+.rh-surge.on {
+	display: inline-flex;
+}
+.rh-surge.tap {
+	pointer-events: auto;
+	touch-action: none;
+	padding: 9px 14px;
+}
+.rh-cells {
+	display: flex;
+	gap: 3px;
+}
+.rh-cell {
+	position: relative;
+	display: block;
+	width: 26px;
+	height: 9px;
+	border-radius: 3px;
+	overflow: hidden;
+	background: rgba(255, 255, 255, 0.12);
+}
+.rh-sfill {
+	--f: 0;
+	position: absolute;
+	inset: 0;
+	transform: scaleX(var(--f));
+	transform-origin: left;
+	background: linear-gradient(90deg, #ffb347, #fff27a);
+}
+.rh-surge.ready .rh-lbl {
+	color: #fff27a;
+}
+.rh-surge.shield {
+	border-color: #7ff7ff;
+	box-shadow:
+		0 0 10px rgba(77, 232, 255, 0.7),
+		inset 0 0 8px rgba(77, 232, 255, 0.35);
+}
+.rh-surge.shield .rh-sfill {
+	background: linear-gradient(90deg, #4de8ff, #b5fbff);
+}
+.rh-key {
+	font: 700 10px / 1 inherit;
+	padding: 2px 5px;
+	border-radius: 4px;
+	color: var(--dim);
+	border: 1px solid var(--line);
+}
+.rh-key:empty {
+	display: none;
+}
+/* Item power level pips under the item slot (ui/itemslot.ts). */
+.islot-lv {
+	position: absolute;
+	left: 50%;
+	bottom: -12px;
+	display: none;
+	gap: 4px;
+	transform: translateX(-50%);
+}
+.islot-lv[data-lv="1"],
+.islot-lv[data-lv="2"],
+.islot-lv[data-lv="3"] {
+	display: flex;
+}
+.islot-lv i {
+	width: 9px;
+	height: 9px;
+	border-radius: 2px;
+	transform: rotate(45deg);
+	background: rgba(255, 255, 255, 0.2);
+}
+.islot-lv[data-lv="3"] i {
+	background: #ff8a4a;
+	box-shadow: 0 0 8px rgba(255, 138, 74, 0.9);
+}
+.islot-lv[data-lv="1"] i:nth-child(-n + 1),
+.islot-lv[data-lv="2"] i:nth-child(-n + 2) {
+	background: #ffd36a;
+	box-shadow: 0 0 6px rgba(255, 211, 106, 0.8);
+}
 .rh-pop {
 	min-height: 1.2em;
 	font-size: 18px;
@@ -126,6 +218,10 @@
 	}
 	.rh-meter .rh-bar {
 		width: 64px;
+	}
+	.rh-cell {
+		width: 22px;
+		height: 8px;
 	}
 	.rh-pop {
 		font-size: 15px;

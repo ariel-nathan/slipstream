@@ -4,7 +4,9 @@
 // - neon lanes: glowing ribbons on the road (night, rules.neon) with
 //   bright chevrons running forward;
 // - night: track lamps (tracklights.ts) and kart lights (kartlights.ts);
-// - headlights rule: which items the focused kart can see (`see`).
+// - headlights rule: which items the focused kart can see (`see`);
+// - surge shield: two spinning cyan rings around the kart; item power
+//   shoulder (Tailwind L3): the same rings in orange.
 // Everything is emissive geometry on the two glow materials (glowmat.ts).
 import * as THREE from "three/webgpu";
 import {
@@ -13,11 +15,13 @@ import {
 	isNight,
 	type KartState,
 	type KartView,
+	MAX_KARTS,
 	NEON_HALF,
 	NEON_LENGTH,
 	neonLanes,
 	SPARK_HEIGHT,
 	sampleTrack,
+	shielded,
 	sparkSpots,
 	type Track,
 	type World,
@@ -66,6 +70,8 @@ const SPARK_GLOW: [number, number, number] = [1.2, 3.0, 3.4];
 const LANE_SEGS = 24;
 const LANE_A = new THREE.Color(1.0, 0.3, 0.85);
 const LANE_B = new THREE.Color(0.3, 0.9, 1.0);
+const SHIELD_COL = new THREE.Color(0.35, 0.95, 1.0);
+const RAM_COL = new THREE.Color(1.0, 0.55, 0.15);
 
 function sparkGeometry(): THREE.BufferGeometry {
 	const g = new THREE.OctahedronGeometry(0.32, 0);
@@ -83,9 +89,17 @@ export function createRuleFx(): RuleFx {
 		MAX_SPARK_SPOTS,
 		"sparks",
 	);
+	// Two rings per kart (shield / shoulder).
+	const rings = glowInstances(
+		new THREE.TorusGeometry(1.45, 0.05, 6, 40),
+		mats.solid,
+		MAX_KARTS * 2,
+		"kart-rings",
+	);
 	const group = new THREE.Group();
 	group.name = "rules-fx";
-	group.add(lights.group, kartLights.group, sparks.mesh);
+	group.add(lights.group, kartLights.group, sparks.mesh, rings.mesh);
+	let ringsShown = false;
 
 	let lanes: THREE.Mesh | null = null;
 	let laneCol: THREE.BufferAttribute | null = null;
@@ -94,6 +108,7 @@ export function createRuleFx(): RuleFx {
 	const q = new THREE.Quaternion();
 	const e = new THREE.Euler();
 	const v = new THREE.Vector3();
+	const v3 = new THREE.Vector3();
 	const one = new THREE.Vector3(1, 1, 1);
 	const hide = new THREE.Matrix4().makeScale(0, 0, 0);
 	const sparkWas: number[] = [];
@@ -227,6 +242,43 @@ export function createRuleFx(): RuleFx {
 		sparksShown = false;
 	};
 
+	const updateRings = (
+		w: World | undefined,
+		karts: readonly KartView[],
+		time: number,
+	) => {
+		const on = !!w && (w.rules.surge || w.rules.power);
+		if (!on && !ringsShown) return;
+		const ra = rings.lcol.array as Float32Array;
+		for (let i = 0; i < MAX_KARTS; i++) {
+			const k = w?.karts[i];
+			const v = karts[i];
+			const shield = !!k && !!w?.rules.surge && shielded(k);
+			const ram = !!k && k.ram > 0;
+			if (!on || !k || !v || (!shield && !ram)) {
+				rings.mesh.setMatrixAt(i * 2, hide);
+				rings.mesh.setMatrixAt(i * 2 + 1, hide);
+				continue;
+			}
+			const c = shield ? SHIELD_COL : RAM_COL;
+			v3.set(v.x, v.y + 0.7, v.z);
+			for (let j = 0; j < 2; j++) {
+				e.set(
+					Math.PI / 2 + (j ? 0.9 : -0.9) * Math.sin(time * 3 + i),
+					time * (j ? 2.6 : -2.1),
+					0,
+					"YXZ",
+				);
+				q.setFromEuler(e);
+				rings.mesh.setMatrixAt(i * 2 + j, m.compose(v3, q, one));
+				ra.set([c.r, c.g, c.b, 2.2], (i * 2 + j) * 4);
+			}
+		}
+		rings.mesh.instanceMatrix.needsUpdate = true;
+		rings.lcol.needsUpdate = true;
+		ringsShown = on;
+	};
+
 	const see: RuleFx["see"] = (frame, track) => {
 		const k = frame?.focus;
 		if (!frame || !k || !frame.world.rules.headlights) return null;
@@ -243,6 +295,7 @@ export function createRuleFx(): RuleFx {
 			hideSparks();
 		},
 		update(frame, track, karts, time, fx) {
+			updateRings(frame?.world, karts, time);
 			const level = frame?.night ?? 0;
 			lights.update(level);
 			const w = frame?.world;
@@ -271,6 +324,9 @@ export function createRuleFx(): RuleFx {
 			paintLanes(0);
 			sparks.mesh.setMatrixAt(0, m.makeTranslation(x, y + 1, z));
 			sparks.mesh.instanceMatrix.needsUpdate = true;
+			rings.mesh.setMatrixAt(0, m.makeTranslation(x, y + 1, z));
+			rings.mesh.instanceMatrix.needsUpdate = true;
+			ringsShown = true;
 			sparksShown = true;
 		},
 		dispose() {
@@ -278,6 +334,8 @@ export function createRuleFx(): RuleFx {
 			kartLights.dispose();
 			sparks.mesh.geometry.dispose();
 			sparks.mesh.dispose();
+			rings.mesh.geometry.dispose();
+			rings.mesh.dispose();
 			lanes?.geometry.dispose();
 			mats.dispose();
 		},

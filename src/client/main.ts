@@ -169,6 +169,7 @@ audio.calm = settings.calm;
 const hud = new Hud(ui);
 hud.calm = settings.calm;
 hud.rules.calm = settings.calm;
+hud.rules.onSurge = (held) => controls.setSurge(held);
 const tips = new Tips(settings.tips);
 hud.el.append(tips.el);
 const ghost = new GhostRacer();
@@ -1631,6 +1632,9 @@ function frame(now: number) {
 			glow: me.glow,
 			bumpCool: me.bumpCool,
 			boost: me.boost,
+			surge: me.surge,
+			surgeHold: me.surgeHold,
+			device: controls.device,
 		});
 		// Input feel: smooth keys' speed limit, mouse recentre on respawn.
 		const vf = me.vx * Math.sin(me.yaw) + me.vz * Math.cos(me.yaw);
@@ -1653,6 +1657,7 @@ function frame(now: number) {
 			enabled: curr.items && !spectating,
 			item: me.item,
 			roll: me.itemRoll,
+			level: curr.rules.power ? me.itemLevel : 0,
 			device: controls.device,
 		});
 		hud.minimap.draw(views, local);

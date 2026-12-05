@@ -19,7 +19,7 @@ import type { RaceRules } from "../rules.ts";
 import { TimeOfDay } from "../rules.ts";
 import { deltaS } from "../track.ts";
 import type { KartState, Track, World } from "../types.ts";
-import { grantBoost } from "./boost.ts";
+import { reward, SURGE_CELL } from "./surge.ts";
 
 /** Share of tracks that are night tracks under TimeOfDay.Track. */
 const NIGHT_TRACK_SHARE = 0.3;
@@ -129,7 +129,7 @@ export function stepNeon(world: World, track: Track): void {
 	for (const k of world.karts) {
 		if (k.air === 0 && laneAt(track, k) >= 0) {
 			if (++k.glow >= NEON_CHARGE) {
-				grantBoost(world.rules, k, NEON_BOOST_TICKS);
+				reward(world.rules, k, NEON_BOOST_TICKS, SURGE_CELL);
 				k.glow = 0;
 			}
 		} else if (k.glow > 0) k.glow = Math.max(0, k.glow - 0.5);

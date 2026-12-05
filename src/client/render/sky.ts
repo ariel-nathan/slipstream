@@ -21,6 +21,7 @@ import {
 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { Look } from "./looks.ts";
+import { NIGHT_LOOK, type NightSky } from "./nightlook.ts";
 
 export interface Sky {
 	mesh: THREE.Mesh;
@@ -35,7 +36,7 @@ export interface Sky {
 	 * disc becomes a cool moon, clouds and sun glow darken. The zenith and
 	 * horizon colours are set by the caller (setColors).
 	 */
-	setNight(level: number): void;
+	setNight(level: number, night?: NightSky): void;
 	follow(camera: THREE.Camera): void;
 	dispose(): void;
 }
@@ -59,9 +60,9 @@ export function createSky(sunDir: THREE.Vector3): Sky {
 		cloud: new THREE.Color(0.78, 0.84, 0.97),
 		shade: new THREE.Color(1.0, 0.99, 0.97),
 	};
-	const NIGHT_CLOUD = new THREE.Color(0.018, 0.022, 0.045);
-	const NIGHT_SHADE = new THREE.Color(0.045, 0.055, 0.1);
-	const NIGHT_WARM = new THREE.Color(0.55, 0.65, 1.0);
+	/** Night targets (nightlook.ts NIGHT_LOOK.sky unless given). */
+	let nightSky: NightSky = NIGHT_LOOK.sky;
+	const nc = new THREE.Color();
 
 	const dirNode = normalize(positionLocal);
 	const sunDisc = Fn(() => {
@@ -152,13 +153,15 @@ export function createSky(sunDir: THREE.Vector3): Sky {
 			uCover.value = s.cloudCover;
 			this.setNight(uNight.value);
 		},
-		setNight(level) {
+		setNight(level, night) {
+			if (night) nightSky = night;
+			const n = nightSky;
 			const t = Math.max(0, Math.min(1, level));
 			uNight.value = t;
-			uWarm.value.copy(day.warm).lerp(NIGHT_WARM, t);
-			uGlow.value = day.glow * (1 - 0.6 * t);
-			uCloud.value.copy(day.cloud).lerp(NIGHT_CLOUD, t);
-			uCloudShade.value.copy(day.shade).lerp(NIGHT_SHADE, t);
+			uWarm.value.copy(day.warm).lerp(nc.fromArray(n.glow), t);
+			uGlow.value = day.glow * (1 - (1 - n.glowScale) * t);
+			uCloud.value.copy(day.cloud).lerp(nc.fromArray(n.cloud), t);
+			uCloudShade.value.copy(day.shade).lerp(nc.fromArray(n.cloudShade), t);
 		},
 		follow(camera) {
 			mesh.position.copy(camera.position);

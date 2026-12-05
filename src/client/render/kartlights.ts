@@ -78,7 +78,9 @@ export function createKartLights(mats: GlowMaterials): KartLights {
 			.addScaledVector(z, o[2]);
 
 	const update: KartLights["update"] = (karts, level, drafted) => {
+		// Lamps glow from dusk on; tail streaks only once it is properly dark.
 		const on = level > 0.02;
+		const streakAmt = Math.max(0, Math.min(1, (level - 0.4) / 0.4));
 		group.visible = on;
 		if (!on) return;
 		const la = lamps.lcol.array as Float32Array;
@@ -115,14 +117,14 @@ export function createKartLights(mats: GlowMaterials): KartLights {
 				);
 				// Streak: longer with speed, much longer when drafted.
 				const len = Math.min(2.2, k.speed * 0.045) * (drafted[i] ? 1.8 : 1);
-				if (len < 0.2) streaks.mesh.setMatrixAt(i * 2 + j, hide);
+				if (len * streakAmt < 0.2) streaks.mesh.setMatrixAt(i * 2 + j, hide);
 				else {
-					m.copy(basis).scale(p.set(1, 1, len));
+					m.copy(basis).scale(p.set(1, 1, len * streakAmt));
 					m.setPosition(at(k, TAIL[j] as [number, number, number], p));
 					streaks.mesh.setMatrixAt(i * 2 + j, m);
 				}
 				sa.set(
-					[TAIL_COL.r, TAIL_COL.g * 1.5, TAIL_COL.b, 0.6 * level * hot],
+					[TAIL_COL.r, TAIL_COL.g * 1.5, TAIL_COL.b, 1.0 * level * hot],
 					(i * 2 + j) * 4,
 				);
 			}

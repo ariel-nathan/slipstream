@@ -14,13 +14,13 @@
  */
 import { cos, sin } from "../math.ts";
 import type { KartState, World } from "../types.ts";
-import { grantBoost } from "./boost.ts";
 import {
 	loseSparks,
 	MAX_SPARKS,
 	SPARK_JOLT,
 	SPARK_JOLT_HARD,
 } from "./sparks.ts";
+import { reward, SURGE_CELL } from "./surge.ts";
 
 /** Closing speed (m/s) for a trade, and how much harder the winner must hit. */
 export const TRADE_MIN = 3;
@@ -45,7 +45,7 @@ export function stepBumps(world: World): void {
 			const win = d > 0 ? a : b;
 			const lose = d > 0 ? b : a;
 			if (fromBehind(win, lose)) continue;
-			grantBoost(rules, win, TRADE_BOOST_TICKS);
+			reward(rules, win, TRADE_BOOST_TICKS, SURGE_CELL / 2);
 			if (rules.sparks && lose.sparks > 0) {
 				lose.sparks--;
 				win.sparks = Math.min(MAX_SPARKS, win.sparks + 1);

@@ -8,6 +8,7 @@ import { botItemButtons, botItemLat } from "./items.ts";
 import { atan2, clamp, cos, hash01, mod, sin, valueNoise } from "./math.ts";
 import {
 	botRulesLat,
+	botSurgeButtons,
 	classDriftRamp,
 	classPlanSpeed,
 	classTuning,
@@ -458,6 +459,7 @@ export function botInput(
 	}
 
 	buttons |= botItemButtons(world, track, k, sk);
+	buttons |= botSurgeButtons(world, track, k, sk, Math.abs(bend) < 1 / 90);
 
 	// Unstick: nose far off target at walking pace -> reverse out.
 	if (fwd < 2 && Math.abs(alpha) > 1.3) {

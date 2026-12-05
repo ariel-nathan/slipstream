@@ -9,6 +9,7 @@ import type { KartState, Track, World } from "../types.ts";
 import { stepBumps } from "./bumps.ts";
 import { botDraftLat, draftPull, stepDraft } from "./draft.ts";
 import { botNeonLat, stepNeon } from "./night.ts";
+import { stepPower } from "./power.ts";
 import {
 	botSparkLat,
 	loseSparks,
@@ -18,13 +19,16 @@ import {
 	stepSparks,
 } from "./sparks.ts";
 import { classTuning } from "./speedclass.ts";
+import { stepSurge } from "./surge.ts";
 
 export { CHAIN_CAP, CHAIN_CHARGE, chainCharge, grantBoost } from "./boost.ts";
 export * from "./bumps.ts";
 export * from "./draft.ts";
 export * from "./night.ts";
+export * from "./power.ts";
 export * from "./sparks.ts";
 export * from "./speedclass.ts";
+export * from "./surge.ts";
 
 /**
  * Per-kart state the mechanics add (part of KartState; encoded only when a
@@ -45,6 +49,14 @@ export const MECHANIC_KART_FIELDS = {
 	joltBy: -1,
 	/** Own speed into that kart before the contact (m/s). */
 	joltIn: 0,
+	/** Item power level of the held item (1..3; 0 none or rule off). */
+	itemLevel: 0,
+	/** Ticks left of a Tailwind L3 shoulder. */
+	ram: 0,
+	/** Surge meter units (SURGE_CELL per cell). */
+	surge: 0,
+	/** Ticks the Surge button has been held (0 released). */
+	surgeHold: 0,
 };
 
 /** Engine top-speed factor for k under the rules (exactly 1 with none). */
@@ -70,6 +82,8 @@ export function stepMechanics(world: World, track: Track): void {
 	if (r.sparks) stepSparks(world, track);
 	if (r.draft) stepDraft(world);
 	if (r.neon) stepNeon(world, track);
+	if (r.power) stepPower(world, track);
+	if (r.surge) stepSurge(world);
 }
 
 /**

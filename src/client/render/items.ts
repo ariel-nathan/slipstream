@@ -10,11 +10,13 @@ import * as THREE from "three/webgpu";
 import {
 	deltaS,
 	EDDY_LIFE,
+	eddyLife,
+	eddySize,
 	emptyTrackSample,
 	GUST_LIFE,
 	Item,
 	type ItemThing,
-	MAX_THINGS,
+	MAX_ALL_THINGS,
 	POD_HEIGHT,
 	podSpots,
 	sampleTrack,
@@ -184,17 +186,27 @@ interface SlotFx {
 
 export function createItems(paintMat: THREE.Material): ItemRig {
 	const pods = instanced(podGeometry(), paintMat, MAX_PODS, "item-pods");
-	const gusts = instanced(gustGeometry(), paintMat, MAX_THINGS, "item-gusts");
-	const eddies = instanced(eddyGeometry(), paintMat, MAX_THINGS, "item-eddies");
+	const gusts = instanced(
+		gustGeometry(),
+		paintMat,
+		MAX_ALL_THINGS,
+		"item-gusts",
+	);
+	const eddies = instanced(
+		eddyGeometry(),
+		paintMat,
+		MAX_ALL_THINGS,
+		"item-eddies",
+	);
 	gusts.paint.array.set(
-		Array.from({ length: MAX_THINGS }, () => [
+		Array.from({ length: MAX_ALL_THINGS }, () => [
 			GUST_COL.r,
 			GUST_COL.g,
 			GUST_COL.b,
 		]).flat(),
 	);
 	eddies.paint.array.set(
-		Array.from({ length: MAX_THINGS }, () => [
+		Array.from({ length: MAX_ALL_THINGS }, () => [
 			EDDY_COL.r,
 			EDDY_COL.g,
 			EDDY_COL.b,
@@ -207,7 +219,7 @@ export function createItems(paintMat: THREE.Material): ItemRig {
 	group.add(pods.mesh, gusts.mesh, eddies.mesh);
 
 	const podWas: number[] = new Array(MAX_PODS).fill(0);
-	const slots: SlotFx[] = Array.from({ length: MAX_THINGS }, () => ({
+	const slots: SlotFx[] = Array.from({ length: MAX_ALL_THINGS }, () => ({
 		kind: 0,
 		x: 0,
 		y: 0,
@@ -342,7 +354,7 @@ export function createItems(paintMat: THREE.Material): ItemRig {
 
 		// Gusts and eddies.
 		const L = track.length;
-		for (let i = 0; i < MAX_THINGS; i++) {
+		for (let i = 0; i < MAX_ALL_THINGS; i++) {
 			const t = curr.things[i] as ItemThing | undefined;
 			const fxs = slots[i] as SlotFx;
 			const kind = t?.kind ?? 0;
@@ -420,8 +432,10 @@ export function createItems(paintMat: THREE.Material): ItemRig {
 			} else {
 				gusts.mesh.setMatrixAt(i, _hide);
 				const sIn = Math.min(1, age / 10);
-				const sOut = Math.min(1, (EDDY_LIFE - age) / 30);
-				const sc = Math.max(0, Math.min(sIn, sOut));
+				// Item power: big eddies (bounces 2) are larger and last longer.
+				const life = EDDY_LIFE * eddyLife(t.bounces);
+				const sOut = Math.min(1, (life - age) / 30);
+				const sc = Math.max(0, Math.min(sIn, sOut)) * eddySize(t.bounces);
 				place(track, s, lat, 0.05, _m);
 				const e = _m.elements;
 				fxs.x = e[12] as number;
