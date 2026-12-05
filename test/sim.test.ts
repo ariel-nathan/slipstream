@@ -234,3 +234,11 @@ function checkTrack(t: Track): void {
 		}
 	}
 }
+
+test("laps settings clamp to 1..MAX_LAPS and a truncated snapshot is rejected", () => {
+	const track = generateTrack(5);
+	expect(createWorld(track, 2, { laps: 0 }).laps).toBe(1);
+	expect(createWorld(track, 2, { laps: 99 }).laps).toBe(9);
+	const bytes = encodeWorld(createWorld(track, 4));
+	expect(() => decodeWorld(bytes.subarray(0, bytes.length - 3))).toThrow();
+});
