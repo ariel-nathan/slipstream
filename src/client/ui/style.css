@@ -173,6 +173,11 @@ kbd {
 	opacity: 0.45;
 	cursor: default;
 }
+/* Centre the cap height rather than the font's line box, so labels sit
+   optically centred and line up with icons like the primary arrow. */
+.btn-label {
+	text-box: trim-both cap alphabetic;
+}
 .btn-primary {
 	height: 64px;
 	padding: 0 46px;

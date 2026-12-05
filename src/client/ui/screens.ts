@@ -44,7 +44,7 @@ function button(
 	return h(
 		"button",
 		{ class: cls, type: "button", "data-primary": primary },
-		label,
+		h("span", "btn-label", label),
 	);
 }
 
