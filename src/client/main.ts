@@ -1489,6 +1489,10 @@ function frame(now: number) {
 	)
 		staleUntil = 0;
 	const fresh = staleUntil === 0;
+	// Solo: the worker's restart reports the new race id only after
+	// enterRace() ran, so the race on screen is known once frames are fresh
+	// (its results and Watch replay ask for it). Online, watchRoom decides.
+	if (fresh && !room && mode === "race") shownRace = raceOf();
 	// Spectators get no lap/finish callouts for the kart they watch.
 	if (fresh) tracker.observe(curr, local, mode === "race" && !spectating);
 	let startResult: StartResult | null = null;
