@@ -41,12 +41,11 @@ class Recording {
 		this.splits = new Array<number>(Math.max(0, gates - 1)).fill(-1);
 	}
 
+	/** Pose `offset` ticks after the line (the first may land a few ticks in). */
 	add(offset: number, k: KartState): void {
 		const last = this.t[this.t.length - 1];
-		if (last !== undefined) {
-			if (offset <= last) return;
-			if (offset - last > MAX_GAP) this.valid = false;
-		}
+		if (last !== undefined && offset <= last) return;
+		if (offset - (last ?? 0) > MAX_GAP) this.valid = false;
 		this.t.push(offset);
 		this.p.push(k.x, k.y, k.z, k.yaw, k.upX, k.upY, k.upZ, k.steer, k.drift);
 	}
@@ -55,7 +54,12 @@ class Recording {
 	finish(ticks: number, length: number): GhostLap | null {
 		const t = this.t;
 		const p = this.p;
-		if (!this.valid || t[0] !== 0 || this.splits.some((s) => s < 0))
+		if (
+			!this.valid ||
+			t.length === 0 ||
+			(t[t.length - 1] as number) < ticks ||
+			this.splits.some((s) => s < 0)
+		)
 			return null;
 		const n = Math.floor(ticks / GHOST_STEP) + 1;
 		const poses = new Float32Array(n * POSE_FLOATS);
@@ -111,7 +115,7 @@ export class GhostRacer {
 	private lap = 0;
 	private nextGate = 0;
 	private rec: Recording | null = null;
-	/** Tick the lap being recorded began. */
+	/** Tick the lap being recorded began (the sim's exact crossing tick). */
 	private recStart = -1;
 	/** Tick the ghost on screen left the line (-1: none). */
 	private playStart = -1;
@@ -196,10 +200,10 @@ export class GhostRacer {
 		}
 		if (k.lap !== this.lap) {
 			const crossed = k.lap > this.lap && w.phase !== "countdown";
+			// Frames sample the sim, so the crossing tick comes from the sim.
 			if (crossed && this.rec) {
-				const ticks = w.tick - this.recStart;
-				this.rec.add(ticks, k);
-				const lap = this.rec.finish(ticks, track.length);
+				this.rec.add(w.tick - this.recStart, k);
+				const lap = this.rec.finish(k.lapTick - this.recStart, track.length);
 				if (lap) this.lapDone(lap);
 			}
 			this.rec = null;
@@ -207,8 +211,8 @@ export class GhostRacer {
 			// A flying lap starts here (not the one begun at GO, not after the flag).
 			else if (k.lap >= 1 && k.lap < w.laps && k.finishTick < 0) {
 				this.rec = new Recording(track.gates.length);
-				this.recStart = w.tick;
-				this.playStart = w.tick;
+				this.recStart = k.lapTick;
+				this.playStart = k.lapTick;
 				this.playing = this.best;
 			}
 			this.lap = k.lap;
@@ -216,7 +220,7 @@ export class GhostRacer {
 		} else if (k.nextGate !== this.nextGate) {
 			const g = this.nextGate;
 			if (this.rec && g >= 1 && k.nextGate === (g + 1) % track.gates.length) {
-				const at = w.tick - this.recStart;
+				const at = k.gateTick - this.recStart;
 				this.rec.splits[g - 1] = at;
 				const ref = this.playing?.splits[g - 1];
 				if (ref !== undefined) this.split((at - ref) / TICK_RATE);

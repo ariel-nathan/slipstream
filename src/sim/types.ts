@@ -185,6 +185,10 @@ export interface KartState {
 	place: number;
 	/** Tick the kart crossed the finish line, or -1 (stays -1 for karts timed out by the 30 s rule). */
 	finishTick: number;
+	/** Tick the kart last crossed the line forward (lap went up), or -1. Exact lap times. */
+	lapTick: number;
+	/** Tick the kart last passed a gate forward (the line included), or -1. Exact splits. */
+	gateTick: number;
 	/** Ticks since this kart last touched the ground (0 = grounded). */
 	air: number;
 	/** Impact speed (m/s) of a collision this tick, 0 if none. For audio/camera. */
