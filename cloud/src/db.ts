@@ -8,6 +8,7 @@ import { cleanLooks as cleanSharedLooks } from "../../src/net/looks.ts";
 import { cleanName } from "../../src/net/protocol.ts";
 import type { RaceResult, RaceResultEntry } from "../../src/server/room.ts";
 import type { Env } from "./env.ts";
+import { isContested } from "./grouping.ts";
 import {
 	defaultRating,
 	displayRating,
@@ -269,8 +270,9 @@ const STALE_MARK = "malformed JSON";
  * compare-and-set (retried if another result got there first).
  *
  * Casual and private races count towards stats: every race counts as a
- * race, but wins and podiums only when at least two humans started it (a
- * solo race against nobody, or against bots alone, farms nothing).
+ * race, but wins and podiums only for a finish in a contested race
+ * (isContested: a race against bots, an idle tab or an anonymous socket
+ * farms nothing).
  */
 export async function recordResult(
 	env: Env,
@@ -310,8 +312,6 @@ async function writeResult(
 		seen.add(p.id);
 		players.push(p);
 	}
-	const humanCount = seen.size + humans.filter((k) => k.id === null).length;
-
 	if (kind === "ranked") {
 		const inMatch = new Set(ranked);
 		for (let i = players.length - 1; i >= 0; i--)
@@ -326,6 +326,7 @@ async function writeResult(
 					human: true,
 					id,
 					left: true,
+					laps: 0,
 				});
 	}
 	if (players.length === 0) return;
@@ -406,11 +407,12 @@ async function writeResult(
 			);
 		});
 	} else {
-		const contested = humanCount >= 2;
+		const contested = isContested(result);
 		for (const p of players) {
-			const won = contested && p.place === 1 && !p.left ? 1 : 0;
-			const pod =
-				contested && !p.left && podium(p.place, result.karts.length) ? 1 : 0;
+			// A win or podium also needs a finish (not a race called early).
+			const done = contested && !p.left && p.finishTick >= 0;
+			const won = done && p.place === 1 ? 1 : 0;
+			const pod = done && podium(p.place, result.karts.length) ? 1 : 0;
 			stmts.push(
 				insertPlayer.bind(
 					matchId,

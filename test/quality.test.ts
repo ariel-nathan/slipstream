@@ -70,6 +70,38 @@ test("governor: a 50 / 48 Hz display is not slow, judder at that rate is", () =>
 	expect(g.scale).toBeLessThan(1);
 });
 
+test("governor: rAF timestamp jitter on a 50 / 48 Hz display is not slow", () => {
+	// Seeded PRNG (LCG) for a deterministic ~N(0, 0.5 ms) timestamp error.
+	let seed = 12345;
+	const rnd = () => {
+		seed = (seed * 1103515245 + 12345) >>> 0;
+		return seed / 2 ** 32;
+	};
+	const noise = () => {
+		let u = 0;
+		for (let i = 0; i < 12; i++) u += rnd();
+		return (u - 6) * 0.5;
+	};
+	for (const hz of [50, 48]) {
+		const g = new FrameGovernor();
+		let prev = 0;
+		for (let i = 0; i < hz * 120; i++) {
+			// Each delta is the refresh plus this stamp's error minus the last's.
+			const err = noise();
+			expect(g.frame(1000 / hz + err - prev)).toBeNull();
+			prev = err;
+		}
+	}
+});
+
+test("governor: a steady 48 fps on a 144 Hz display is slow", () => {
+	const g = new FrameGovernor();
+	// Held frames (a world rebuild) come once per refresh: 144 Hz.
+	for (let i = 0; i < 288; i++) g.idle(1000 / 144);
+	// Every frame then takes three refreshes.
+	expect(run(g, 48, 1.1)).toEqual(["scale"]);
+});
+
 test("governor: ignores a throttled background tab", () => {
 	const g = new FrameGovernor();
 	expect(run(g, 2, 20)).toEqual([]);

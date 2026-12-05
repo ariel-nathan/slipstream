@@ -18,6 +18,7 @@ import {
 	boardKey,
 	inTop10,
 	parseRulesKey,
+	rulesKey,
 	simVersion,
 	type TimeBoard,
 	type TimeEntry,
@@ -223,7 +224,7 @@ async function board(req: Request, env: Env, url: URL): Promise<Response> {
 		return error(400, "seed required");
 	const version = url.searchParams.get("version") || simVersion();
 	if (!/^[0-9a-z.]{1,24}$/.test(version)) return error(400, "bad version");
-	const rules = url.searchParams.get("rules") || "std";
+	const rules = url.searchParams.get("rules") || rulesKey();
 	if (!parseRulesKey(rules)) return error(400, "unknown race rules");
 	const me = await signedIn(env, req);
 	return json(await readBoard(env, seed, version, rules, me));
@@ -244,7 +245,7 @@ async function ghost(env: Env, id: string): Promise<Response> {
 			name: string;
 		}>();
 	if (!row) return error(404, "no such ghost (it may have been beaten)");
-	const [, version = "", rules = "std"] = row.board.split("/");
+	const [, version = "", rules = ""] = row.board.split("/");
 	const out: TimeGhost = {
 		id: row.id,
 		name: row.name,

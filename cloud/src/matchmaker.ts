@@ -64,6 +64,19 @@ interface QueueEntry {
 	q: Queued;
 }
 
+/** End a search: the account is still in a ranked match. */
+function refuseInMatch(ws: WebSocket, room: string | null): void {
+	const msg: QueueMessage = {
+		type: "error",
+		message: "You're still in a ranked race. Finish it first.",
+		...(room ? { room } : {}),
+	};
+	try {
+		ws.send(JSON.stringify(msg));
+		ws.close(4001, "in a match");
+	} catch {}
+}
+
 export class MatchmakerDO extends DurableObject<Env> {
 	private readonly sql: SqlStorage;
 	/** Quick play: recent requests and the last room handed out, per account. */
@@ -267,20 +280,19 @@ export class MatchmakerDO extends DurableObject<Env> {
 		if (t?.r !== "ranked") return error(401, "bad ticket");
 		const pair = new WebSocketPair();
 		const [client, server] = [pair[0], pair[1]];
-		const active = this.activeMatch(t.a);
-		if (active) {
+		const inMatch = (room: string) => {
 			// Told over the socket, so the page can show why (and offer to rejoin).
 			server.accept();
-			const msg: QueueMessage = {
-				type: "error",
-				message: "You're still in a ranked race. Finish it first.",
-				room: active,
-			};
-			server.send(JSON.stringify(msg));
-			server.close(4001, "in a match");
+			refuseInMatch(server, room);
 			return new Response(null, { status: 101, webSocket: client });
-		}
+		};
+		const active = this.activeMatch(t.a);
+		if (active) return inMatch(active);
 		const rating = (await accountRating(this.env, t.a)) ?? defaultRating();
+		// Again after the await: another tab's search may have been matched
+		// meanwhile (from here to acceptWebSocket nothing awaits).
+		const matched = this.activeMatch(t.a);
+		if (matched) return inMatch(matched);
 		// One search per account: a second tab replaces the first.
 		for (const ws of this.ctx.getWebSockets(t.a)) ws.close(4000, "replaced");
 		this.ctx.acceptWebSocket(server, [t.a]);
@@ -345,7 +357,14 @@ export class MatchmakerDO extends DurableObject<Env> {
 			distinctIp: envFlag(this.env.RANKED_STRICT),
 		};
 		for (;;) {
-			const queue = this.queue();
+			// A search whose account got into a match meanwhile (from another
+			// tab, while an earlier match was being made) is over.
+			const queue = this.queue().filter((e) => {
+				const room = this.activeMatch(e.q.id);
+				if (!room) return true;
+				refuseInMatch(e.ws, room);
+				return false;
+			});
 			const picked = pickGroup(
 				queue.map((e) => e.q),
 				Date.now(),

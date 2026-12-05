@@ -6,7 +6,7 @@
  * Client-side only: it never touches the live race.
  */
 import type { Run, TimeAttackRules } from "../../net/time-attack.ts";
-import { runWorld, STANDARD_RULES } from "../../net/time-attack.ts";
+import { runWorld, TIME_ATTACK_RULES } from "../../net/time-attack.ts";
 import {
 	cloneWorld,
 	emptyKartView,
@@ -60,7 +60,7 @@ export class RunGhost {
 		readonly run: Run,
 		readonly track: Track,
 		readonly name: string,
-		readonly rules: TimeAttackRules = STANDARD_RULES,
+		readonly rules: TimeAttackRules = TIME_ATTACK_RULES,
 	) {
 		this.world = runWorld(track, rules);
 		this.prev = cloneWorld(this.world);

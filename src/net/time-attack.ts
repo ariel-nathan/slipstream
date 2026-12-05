@@ -10,7 +10,7 @@
  * trusted. The same inputs make the ghost: stepping a second world with
  * them shows the run exactly as it was driven.
  *
- * Board key: "<track>/<version>/<rules>", e.g. "s:72056/1.3f9a0c1e/std".
+ * Board key: "<track>/<version>/<rules>", e.g. "s:72056/1.3f9a0c1e/l3.c1.t0.f0".
  *   track    "s:<seed>" (a seeded track). Custom track codes can be added as
  *            another prefix ("c:<code>"): trackKey/parseTrackKey and the
  *            Worker's track lookup are the only places that need it.
@@ -18,19 +18,24 @@
  *            change to physics, the track generator or the state layout
  *            starts fresh boards, because old inputs no longer replay to
  *            the same time there.
- *   rules    "std" for the standard rules, else a canonical list of the
- *            rules that differ ("laps=5"). Race-rule toggles (speed classes,
- *            day/night...) extend TimeAttackRules and rulesKey; a rule the
- *            Worker can't simulate yet is refused.
+ *   rules    every rule spelled out (rulesKey(): laps, speed class, time of
+ *            day, mechanic toggle bits). Time Attack pins its rules
+ *            (TIME_ATTACK_RULES: Gale, Day, all toggles off) whatever the
+ *            player's race settings are; the Worker refuses any other key.
  */
 import {
+	Button,
 	botInput,
 	COUNTDOWN_TICKS,
+	cleanRules,
 	createWorld,
+	DEFAULT_RULES,
 	encodeWorld,
 	generateTrack,
 	type Input,
 	LAPS,
+	type RaceRules,
+	ruleFlags,
 	stepWorld,
 	TICK_RATE,
 	type Track,
@@ -50,25 +55,35 @@ export const MAX_RUN_BASE64 = 96 * 1024;
 
 export interface TimeAttackRules {
 	laps: number;
+	/** Race rules (speed class, time of day, mechanic toggles). */
+	race: RaceRules;
 }
 
-export const STANDARD_RULES: Readonly<TimeAttackRules> = { laps: LAPS };
+/**
+ * The pinned Time Attack rules: three laps, Gale, Day, every mechanic toggle
+ * off. The player's race-rule settings never apply to a time attack, so every
+ * run on a board was driven under exactly these.
+ */
+export const TIME_ATTACK_RULES: Readonly<TimeAttackRules> = Object.freeze({
+	laps: LAPS,
+	race: DEFAULT_RULES,
+});
 
-/** "std" for the standard rules, else the differing ones, sorted ("laps=5"). */
-export function rulesKey(rules: Partial<TimeAttackRules> = {}): string {
-	const r = { ...STANDARD_RULES, ...rules };
-	const diff: string[] = [];
-	for (const k of Object.keys(
-		STANDARD_RULES,
-	).sort() as (keyof TimeAttackRules)[])
-		if (r[k] !== STANDARD_RULES[k]) diff.push(`${k}=${r[k]}`);
-	return diff.length ? diff.join(",") : "std";
+/**
+ * Canonical key for a rule set, every rule spelled out: "l3.c1.t0.f0" (laps,
+ * speed class, time of day, toggle bits). Part of the board key, so runs
+ * under different rules never share a board.
+ */
+export function rulesKey(rules: TimeAttackRules = TIME_ATTACK_RULES): string {
+	const r = cleanRules(rules.race);
+	return `l${rules.laps}.c${r.speedClass}.t${r.time}.f${ruleFlags(r)}`;
 }
 
-/** Rules for a rules key, or null if this build doesn't know them. */
+/** Rules for a rules key, or null if boards don't take them (only the pinned set). */
 export function parseRulesKey(key: string): TimeAttackRules | null {
-	if (key === "std") return { ...STANDARD_RULES };
-	return null;
+	return key === rulesKey(TIME_ATTACK_RULES)
+		? { laps: TIME_ATTACK_RULES.laps, race: { ...TIME_ATTACK_RULES.race } }
+		: null;
 }
 
 export function trackKey(seed: number): string {
@@ -131,6 +146,15 @@ export function simVersion(): string {
 		h = Math.imul(h ^ b, 0x01000193);
 	};
 	for (const b of encodeWorld(w)) fold(b);
+	// A bot lapping the Time Attack world for 40 s: track features (pads,
+	// surfaces, gates) and the bot's own driving land in the hash too.
+	const solo = runWorld(track, TIME_ATTACK_RULES);
+	const one: Input[] = [{ steer: 0, buttons: 0 }];
+	for (let t = 1; t <= 40 * TICK_RATE; t++) {
+		one[0] = botInput(solo, track, 0, 1);
+		stepWorld(solo, track, one);
+	}
+	for (const b of encodeWorld(solo)) fold(b);
 	const len = new Float64Array([track.length]);
 	for (const b of new Uint8Array(len.buffer)) fold(b);
 	version = `${RUN_FORMAT}.${(h >>> 0).toString(16).padStart(8, "0")}`;
@@ -144,6 +168,9 @@ export interface Run {
 	steer: Int8Array;
 	buttons: Uint8Array;
 }
+
+/** Every button bit the game can send (a held Surge with surge off is a no-op). */
+const ANY_BUTTON = Object.values(Button).reduce((a, b) => a | b, 0);
 
 const MAGIC = 0x54; // "T"
 const RAW_HEADER = 6;
@@ -276,7 +303,11 @@ export function fromBase64(text: string): Uint8Array | null {
 
 /** The world a run starts from: the track, one kart, no items. */
 export function runWorld(track: Track, rules: TimeAttackRules): World {
-	return createWorld(track, 1, { items: false, laps: rules.laps });
+	return createWorld(track, 1, {
+		items: false,
+		laps: rules.laps,
+		rules: cleanRules(rules.race),
+	});
 }
 
 export type RunCheck =
@@ -297,7 +328,7 @@ export type RunCheck =
 export function checkRun(
 	track: Track,
 	run: Run,
-	rules: TimeAttackRules = STANDARD_RULES,
+	rules: TimeAttackRules = TIME_ATTACK_RULES,
 ): RunCheck {
 	const n = run.steer.length;
 	if (n !== run.buttons.length || n > MAX_RUN_TICKS)
@@ -310,7 +341,8 @@ export function checkRun(
 	for (let i = 0; i < n; i++) {
 		const s = run.steer[i] as number;
 		const b = run.buttons[i] as number;
-		if (s < -127 || b > 31) return { ok: false, reason: "invalid" };
+		if (s < -127 || (b & ~ANY_BUTTON) !== 0)
+			return { ok: false, reason: "invalid" };
 		input.steer = s;
 		input.buttons = b;
 		stepWorld(w, track, inputs);
@@ -328,7 +360,7 @@ export function checkRun(
 export function checkSeededRun(
 	seed: number,
 	run: Run,
-	rules: TimeAttackRules = STANDARD_RULES,
+	rules: TimeAttackRules = TIME_ATTACK_RULES,
 ): RunCheck {
 	return checkRun(generateTrack(seed), run, rules);
 }
@@ -347,7 +379,7 @@ export function trimRun(run: Run, ticks: number): Run {
 export function botRun(
 	track: Track,
 	skill: number,
-	rules: TimeAttackRules = STANDARD_RULES,
+	rules: TimeAttackRules = TIME_ATTACK_RULES,
 ): { run: Run; finishTick: number } | null {
 	const w = runWorld(track, rules);
 	const kart = w.karts[0];
@@ -392,7 +424,7 @@ const BRONZE = 1.12;
  */
 export function medalTimes(
 	track: Track,
-	rules: TimeAttackRules = STANDARD_RULES,
+	rules: TimeAttackRules = TIME_ATTACK_RULES,
 ): MedalTimes {
 	let best = Infinity;
 	for (const skill of STAFF_SKILLS) {
@@ -423,7 +455,7 @@ export interface TimeSubmit {
 	seed: number;
 	/** simVersion() of the client; must match the Worker's. */
 	version: string;
-	/** rulesKey(); "std" if omitted. */
+	/** rulesKey(); the pinned Time Attack rules if omitted. */
 	rules?: string;
 	/** packRun() output, base64. */
 	inputs: string;

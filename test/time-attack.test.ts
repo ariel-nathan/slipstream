@@ -12,7 +12,9 @@ import {
 	medalTimes,
 	packRun,
 	type Run,
+	rulesKey,
 	simVersion,
+	TIME_ATTACK_RULES,
 	type TimeSubmit,
 	toBase64,
 	trimRun,
@@ -37,6 +39,7 @@ function recordRun(seed: number): { run: Run; finishTick: number } {
 		seed,
 		karts: 1,
 		items: false,
+		rules: TIME_ATTACK_RULES.race,
 		onStep(w) {
 			if (finishTick < 0 && (w.karts[0]?.finishTick ?? -1) >= 0)
 				finishTick = w.karts[0]?.finishTick ?? -1;
@@ -159,4 +162,31 @@ test("staff medal times are a function of the track alone", () => {
 	expect(a.gold).toBeGreaterThan(30 * 60);
 	expect(a.gold).toBeLessThan(a.silver);
 	expect(a.silver).toBeLessThan(a.bronze);
+});
+
+test("runs under other race rules never share the pinned board", async () => {
+	const { run, finishTick } = recorded;
+	const storm = {
+		laps: TIME_ATTACK_RULES.laps,
+		race: { ...TIME_ATTACK_RULES.race, speedClass: 2 },
+	};
+	const sparks = {
+		laps: TIME_ATTACK_RULES.laps,
+		race: { ...TIME_ATTACK_RULES.race, sparks: true },
+	};
+	expect(rulesKey()).toBe("l3.c1.t0.f0");
+	expect(rulesKey(storm)).not.toBe(rulesKey());
+	expect(rulesKey(sparks)).not.toBe(rulesKey());
+	// The same inputs under other rules drive a different race...
+	const other = checkRun(generateTrack(SEED), run, storm);
+	expect(other.ok && other.finishTick === finishTick).toBe(false);
+	// ...and the Worker only takes the pinned rules' key.
+	const body = {
+		...(await submission(run, finishTick)),
+		rules: rulesKey(storm),
+	};
+	expect(await verifySubmission(body, NOW)).toMatchObject({
+		ok: false,
+		status: 400,
+	});
 });

@@ -38,7 +38,6 @@ import {
 	TimeAttackResults,
 	TimeAttackScreen,
 	Toasts,
-	topPercent,
 } from "./screens.ts";
 import { type LocalBest, loadBest, saveBest } from "./store.ts";
 

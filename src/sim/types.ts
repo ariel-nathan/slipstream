@@ -6,6 +6,8 @@
  * add fields. The sim may ADD fields (never rename/remove the documented ones).
  */
 
+import type { RaceRules } from "./rules.ts";
+
 /** Button bits in Input.buttons. */
 export const Button = {
 	Accel: 1,
@@ -14,6 +16,8 @@ export const Button = {
 	Item: 8,
 	/** Respawn on the track centreline at the current spot, facing forward (instant reset). Edge-triggered. */
 	Reset: 16,
+	/** Surge meter (rules.surge): tap to boost, hold to shield. */
+	Surge: 32,
 } as const;
 
 /**
@@ -89,8 +93,49 @@ export interface Track {
 	curvature: Float64Array;
 	/** Arc-length of lap gates, in order; gates[0] is the start/finish line. */
 	gates: number[];
+	/**
+	 * Jumps built into the road's elevation (ramps and crests), in lap order.
+	 * The rest of the track features (pads, mud, oil, sweepers) are derived
+	 * from the curve by trackFeatures() in features.ts.
+	 */
+	jumps: TrackJump[];
+	/**
+	 * Optional explicit feature pins (a track code's); absent = placed from
+	 * the seed by placeFeatures().
+	 */
+	features?: readonly FeaturePin[];
 	/** Visual/style parameters chosen from the seed (palette index, scenery density...). */
 	theme: TrackTheme;
+}
+
+/**
+ * A jump in the road. A ramp rises `rise` metres over `run` metres to a lip at
+ * `s`, then the road drops away (a launch). A crest is a smooth hump topping
+ * out at `s`. Both are full road width; Drift + steer in a long enough flight is an air trick.
+ */
+/**
+ * A track feature in its plain, serialisable form (track codes carry these;
+ * features.ts expands them). kind: Feature.* (1 pad, 2 mud, 3 oil, 4 sweeper
+ * gate). s: arc length (m) where it starts. lat: lateral offset (m, +
+ * right); for mud only its sign counts (the inside wall it runs along).
+ * param: mud length (m); a sweeper gate's phase (ticks, 0..SWEEP_PERIOD);
+ * 0 otherwise.
+ */
+export interface FeaturePin {
+	kind: number;
+	s: number;
+	lat: number;
+	param: number;
+}
+
+export interface TrackJump {
+	/** Arc length of the lip / top. */
+	s: number;
+	/** Run-up length before the lip (m). */
+	run: number;
+	/** Height of the lip above the surrounding road (m). */
+	rise: number;
+	ramp: boolean;
 }
 
 /** Where the track is set: drives the renderer's sky, palette and scenery, and the hills. */
@@ -233,6 +278,39 @@ export interface KartState {
 	 * in which items pass through it. See items.ts.
 	 */
 	hit: number;
+	/**
+	 * Oil slide: ticks left (the sign is the way the tail swings), 0 = none.
+	 * Low grip, light steering and a fishtail that swings out and back. See features.ts.
+	 */
+	slip: number;
+	/**
+	 * Air trick: signed spin ticks (+ = spinning right, 0 = none). Each
+	 * TRICK_SPIN_TICKS is one full spin; see features.ts.
+	 */
+	trick: number;
+	/* ---- Race-rule mechanics (src/sim/mechanics; 0 / unused with default rules). ---- */
+	/** Sparks held (rules.sparks). */
+	sparks: number;
+	/** Slipstream meter, ticks in a wake (rules.draft). */
+	draft: number;
+	/** Neon lane glow meter, ticks (rules.neon). */
+	glow: number;
+	/** Ticks until a bump counts again for sparks / bump trades. */
+	bumpCool: number;
+	/** Velocity change (m/s) this kart took from kart contact this tick. */
+	jolt: number;
+	/** Kart index that caused `jolt`, -1 = none. */
+	joltBy: number;
+	/** This kart's speed into that kart just before the contact, m/s. */
+	joltIn: number;
+	/** Item power level of the held item (rules.power; 0 otherwise). */
+	itemLevel: number;
+	/** Ticks left of a Tailwind L3 shoulder (rules.power). */
+	ram: number;
+	/** Surge meter units (rules.surge). */
+	surge: number;
+	/** Ticks the Surge button has been held (rules.surge). */
+	surgeHold: number;
 }
 
 /**
@@ -262,6 +340,10 @@ export interface World {
 	pods: number[];
 	/** Live gusts and eddies, MAX_THINGS slots (empty when items are off). */
 	things: ItemThing[];
+	/** Optional mechanics for this race (src/sim/rules.ts). */
+	rules: RaceRules;
+	/** Per spark spot (see sparkSpots): ticks until it is back. Empty when sparks are off. */
+	sparks: number[];
 }
 
 /** Renderer-facing, interpolated kart pose. See src/sim/view.ts. */
@@ -285,4 +367,12 @@ export interface KartView {
 	ghost: boolean;
 	/** Item knock left, 1 at the hit -> 0 (the renderer spins the kart once). */
 	knock: number;
+	/**
+	 * Air-trick spin (radians, + = clockwise seen from above like yaw): a
+	 * render-only yaw offset for the kart model. Add it to `yaw` for the body;
+	 * cameras keep using `yaw` alone.
+	 */
+	spin: number;
+	/** Sliding on oil (for spray effects). */
+	slipping: boolean;
 }

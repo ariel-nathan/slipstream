@@ -11,6 +11,7 @@ import {
 	packRun,
 	parseRulesKey,
 	type Run,
+	rulesKey,
 	simVersion,
 	type TimeSubmit,
 	trimRun,
@@ -69,7 +70,7 @@ export async function verifySubmission(
 			409,
 			"This game version's physics differ from the server's: reload the page.",
 		);
-	const rules = b.rules ?? "std";
+	const rules = b.rules ?? rulesKey();
 	const parsed = typeof rules === "string" ? parseRulesKey(rules) : null;
 	if (!parsed) return refuse(400, "unknown race rules");
 	if (b.inputs.length > MAX_RUN_BASE64) return refuse(413, "run too long");

@@ -12,7 +12,7 @@
  */
 import { portConnection } from "../net/connections.ts";
 import { medalTimes, simVersion } from "../net/time-attack.ts";
-import { generateTrack } from "../sim/index.ts";
+import { generateTrack, type RaceRules } from "../sim/index.ts";
 import { Room } from "./room.ts";
 
 export interface WorkerInit {
@@ -21,6 +21,8 @@ export interface WorkerInit {
 	karts: number;
 	/** Items on (default true). */
 	items?: boolean;
+	/** Race rules (default: none). */
+	rules?: RaceRules;
 	port: MessagePort;
 }
 
@@ -57,6 +59,7 @@ globalThis.addEventListener("message", (e: Event) => {
 		seed: msg.seed,
 		karts: msg.karts,
 		items: msg.items,
+		rules: msg.rules,
 		restart: "anyone",
 		pausable: true,
 	});
