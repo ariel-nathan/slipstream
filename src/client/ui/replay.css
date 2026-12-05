@@ -256,9 +256,11 @@
 		background 0.18s ease,
 		border-color 0.18s ease;
 }
-.rp-btn:hover {
-	background: rgba(255, 255, 255, 0.12);
-	border-color: var(--line-2);
+@media (hover: hover) {
+	.rp-btn:hover {
+		background: rgba(255, 255, 255, 0.12);
+		border-color: var(--line-2);
+	}
 }
 .rp-btn:active {
 	transform: scale(0.94);
@@ -281,9 +283,11 @@
 	background: #fff;
 	color: var(--ink);
 }
-.rp-play:hover {
-	background: #fff;
-	filter: brightness(0.92);
+@media (hover: hover) {
+	.rp-play:hover {
+		background: #fff;
+		filter: brightness(0.92);
+	}
 }
 .rp-seg button {
 	height: 30px;

@@ -11,6 +11,7 @@ import type { Subprocess } from "bun";
 import index from "../index.html";
 import { buildWorker } from "../src/server/bundle.ts";
 import { devFaust } from "./faust.ts";
+import { pwaFiles } from "./pwa.ts";
 
 // Started once: --hot re-runs this module on every edit.
 const g = globalThis as { roomServer?: Subprocess };
@@ -52,6 +53,13 @@ const server = Bun.serve({
 		"/": index,
 		"/audio/worklet.js": () => audio("worklet"),
 		"/audio/game.wasm": () => audio("wasm"),
+		// Web app manifest and icons (generated; see scripts/pwa.ts).
+		...Object.fromEntries(
+			Object.entries(pwaFiles()).map(([path, f]) => [
+				`/${path}`,
+				() => new Response(f.body, { headers: noStore(f.type) }),
+			]),
+		),
 		"/worker.js": async () => {
 			try {
 				return new Response(await buildWorker(false), {

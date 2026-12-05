@@ -79,7 +79,7 @@ export class ItemSlot {
 		}
 		if (s.device !== this.device) {
 			this.device = s.device;
-			this.el.classList.toggle("touch", s.device === "touch");
+			this.el.classList.toggle("tap", s.device === "touch");
 			this.key.set(s.device === "gamepad" ? "X" : "E");
 		}
 		const rolling = s.item !== 0 && s.roll > 0;

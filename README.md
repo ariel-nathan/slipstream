@@ -45,6 +45,18 @@ Drift through corners to charge cyan → amber → magenta boosts. Drive through
 
 **Watch replay** on the results screen replays the last race with broadcast cameras: trackside poles and low cameras, the odd chase or helicopter shot, following the leader, the closest battle, or you when you're near it. Keys: Space / K play–pause, ← → (J L) skip 10 s, 1 / 2 / 4 speed, F switches between Director and Follow me, Home / End, Esc back to results. On a pad: A presses the focused button (play/pause to start with), LB / RB (or d-pad left/right) skip, X speed, Y camera, B back. On touch, use the bar.
 
+## Mobile
+
+Phones and tablets (iOS Safari, Android Chrome) play in landscape. Pressing Race on Android goes fullscreen and locks to landscape. iOS has no such API, so add the game to the Home Screen (Share → Add to Home Screen) for a full-screen app. In portrait during a race, a "turn your phone sideways" prompt appears and the race pauses until you do.
+
+- **Graphics** (Settings → Display): **Auto** (default), Low, Medium or High.
+  - Auto starts phones on Medium or Low, depending on WebGPU, cores and memory. It lowers the resolution (down to 60%) to hold 50+ fps, and steps down a tier between races if that's not enough. The line under the setting shows what it's doing.
+  - High is the desktop look.
+  - If the title screen crawls, Auto drops to Low; a manual setting offers a "Use Low" button instead.
+- **Touch** (Settings → Touch): steering mode, button size (S/M/L), opacity, and a left-handed layout that mirrors Drift and Brake.
+- Switching away from the tab pauses the race and the audio. Phones buzz on drift tiers, boosts and bumps when Vibration is on (Android only; iOS Safari has no vibration API).
+- **Renderer:** three.js picks WebGPU when the browser offers it and otherwise falls back to WebGL 2 (older iOS, Firefox Android) with the same shaders and look. Phones on WebGL start Auto on Low. A software renderer forces Low. `?webgl` forces the fallback for testing.
+
 ## Scripts
 
 | Command                          | What it does                                                             |
@@ -72,4 +84,5 @@ See [DESIGN.md](DESIGN.md) for the full design.
 - `?autopilot`: the bot brain drives your kart
 - `?server=host:port`: online room server to use
 - `?rdebug`: exposes renderer internals
+- `?webgl`: forces the WebGL 2 backend
 - `?theme=canyon`: shows any track in another environment (meadow, canyon, alpine, coast, or 0-3). Visual only: the track shape and the sim are unchanged

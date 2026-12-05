@@ -129,7 +129,7 @@ export class ControlsPanel {
 					"div",
 					"row-l",
 					h("div", "row-label", "Vibration"),
-					h("div", "row-note", "Gamepad rumble"),
+					h("div", "row-note", "Gamepad rumble, or the phone on touch"),
 				),
 				h("div", "row-c", this.vibration()),
 			),

@@ -111,8 +111,13 @@ export class FaustAudio implements Backend, Synth {
 			processorOptions: { module },
 		});
 		node.connect(ctx.destination);
-		return new FaustAudio(ctx, node);
+		const audio = new FaustAudio(ctx, node);
+		node.addEventListener("processorerror", () => audio.onError());
+		return audio;
 	}
+
+	/** The processor failed on the audio thread (the node is silent now). */
+	onError: () => void = () => {};
 
 	private constructor(
 		private ctx: BaseAudioContext,
