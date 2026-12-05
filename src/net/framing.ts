@@ -44,4 +44,6 @@ export interface TransportHello {
 	room: string;
 	seed: number;
 	karts?: number;
+	/** Items on for a new room (default true). */
+	items?: boolean;
 }

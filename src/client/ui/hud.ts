@@ -3,6 +3,7 @@
  * setters so the DOM is only touched when a visible value changes.
  */
 import { Flag, formatTime, h, ordinal, Prop, Text } from "./dom.ts";
+import { ItemSlot } from "./itemslot.ts";
 import { Minimap } from "./minimap.ts";
 
 export interface HudState {
@@ -33,6 +34,7 @@ const START_TEXT: Record<StartResult, string> = {
 export class Hud {
 	readonly el: HTMLDivElement;
 	readonly minimap = new Minimap();
+	readonly item = new ItemSlot();
 	calm = false;
 
 	private placeN: Text;
@@ -122,7 +124,7 @@ export class Hud {
 				bestRow,
 			),
 			h("div", "hud-bl", this.minimap.el),
-			h("div", "hud-br", this.speedo),
+			h("div", "hud-br", this.item.el, this.speedo),
 			wrong,
 			this.countdownEl,
 			this.bannerEl,

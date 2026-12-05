@@ -4,6 +4,7 @@
  * (world, track, kart, skill). Noise is a hash of (tick, kart, seed).
  */
 import { COUNTDOWN_TICKS } from "./constants.ts";
+import { botItemButtons, botItemLat } from "./items.ts";
 import { atan2, clamp, cos, hash01, mod, sin, valueNoise } from "./math.ts";
 import { deltaS, emptyTrackSample, sampleTrack } from "./track.ts";
 import {
@@ -322,6 +323,7 @@ export function botInput(
 	const half = tmp.width / 2 - 1.4;
 	let lat = (bt.offset[iT] as number) * (0.7 + 0.3 * sk);
 	lat += (valueNoise(world.tick / 80, id, seed) - 0.5) * 2 * (1 - sk) * 2.2;
+	lat = botItemLat(world, track, k, sk, lat, half);
 	const curZone = bt.zone[at(k.s)] as number;
 	// The inside of the bend coming up, if it bends enough to pass on.
 	const bend = track.curvature[at(k.s + 15 + spd)] as number;
@@ -440,6 +442,8 @@ export function botInput(
 		if (k.drift !== 0 || (k.buttons & Button.Drift) === 0)
 			buttons |= Button.Drift;
 	}
+
+	buttons |= botItemButtons(world, track, k, sk);
 
 	// Unstick: nose far off target at walking pace -> reverse out.
 	if (fwd < 2 && Math.abs(alpha) > 1.3) {

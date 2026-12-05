@@ -155,6 +155,7 @@ export class TitleScreen extends Screen {
 							item("go", g("accel")),
 							item("brake", g("brake")),
 							item("drift", g("drift")),
+							item("item", g("item")),
 							item("reset", g("reset")),
 						]
 					: [
@@ -162,6 +163,7 @@ export class TitleScreen extends Screen {
 							item("steer", keyGlyph("ArrowLeft"), keyGlyph("ArrowRight")),
 							item("go / brake", g("accel"), g("brake")),
 							item("drift", g("drift")),
+							item("item", g("item")),
 							item("reset", g("reset")),
 							item("pause", menuGlyph("pause", d)),
 						];
@@ -237,6 +239,11 @@ export class SettingsScreen extends Screen {
 				"Keyboard and gamepad. Touch always accelerates.",
 			),
 			this.row(
+				"Items",
+				this.toggle("items"),
+				"Pick-ups on the track. Off for pure racing. From the next race.",
+			),
+			this.row(
 				"Ghost",
 				this.toggle("ghost"),
 				"Race your best lap on this track",
@@ -306,7 +313,7 @@ export class SettingsScreen extends Screen {
 	}
 
 	private toggle(
-		key: "calm" | "showFps" | "autoAccel" | "muted" | "ghost",
+		key: "calm" | "showFps" | "autoAccel" | "muted" | "items" | "ghost",
 	): HTMLElement {
 		const b = h("button", {
 			class: "switch",

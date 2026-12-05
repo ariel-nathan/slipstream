@@ -1,5 +1,6 @@
 /** Pieces shared by both audio backends (Faust worklet and node graph). */
 import type { KartView } from "../../sim/index.ts";
+import type { ItemSound } from "./items.ts";
 
 /**
  * Mix knobs (linear gain multipliers, 1 = as designed). Tweak by ear.
@@ -55,6 +56,8 @@ export interface Backend {
 	click(): void;
 	confirm(): void;
 	back(): void;
+	/** Item one-shot; `gain` 0..1 (distance for other karts). */
+	item(kind: ItemSound, gain?: number): void;
 }
 
 export const BOT_VOICES = 3;

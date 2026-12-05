@@ -225,7 +225,13 @@ export function actionGlyph(a: Action, d: Device): HTMLElement {
 		return h(
 			"kbd",
 			"key wide",
-			a === "drift" ? "Drift" : a === "brake" ? "Brake" : a,
+			a === "drift"
+				? "Drift"
+				: a === "brake"
+					? "Brake"
+					: a === "item"
+						? "Item"
+						: a,
 		);
 	return keyGlyph(bindings.key[a]);
 }

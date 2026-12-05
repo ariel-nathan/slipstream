@@ -1,18 +1,19 @@
 /**
  * Rebindable controls. Each action has one keyboard key (a KeyboardEvent.code)
  * and one gamepad button (a standard-mapping index). While an action keeps
- * its default, a few extra keys/buttons also work (W / S, Shift, A / B, X /
+ * its default, a few extra keys/buttons also work (W / S, Shift, A / B,
  * LB...), so the defaults match the README; rebinding an action drops them.
  *
  * Fixed, never rebindable: steering (arrows + A D, stick + d-pad left/right),
  * menu navigation, and Esc / Start, which always pause.
  */
 
-export type Action = "accel" | "brake" | "drift" | "reset" | "pause";
+export type Action = "accel" | "brake" | "drift" | "item" | "reset" | "pause";
 export const ACTIONS: readonly Action[] = [
 	"accel",
 	"brake",
 	"drift",
+	"item",
 	"reset",
 	"pause",
 ];
@@ -20,6 +21,7 @@ export const ACTION_LABEL: Record<Action, string> = {
 	accel: "Accelerate",
 	brake: "Brake / reverse",
 	drift: "Drift",
+	item: "Use item",
 	reset: "Reset",
 	pause: "Pause",
 };
@@ -55,6 +57,7 @@ const DEFAULT: Bindings = {
 		accel: "ArrowUp",
 		brake: "ArrowDown",
 		drift: "Space",
+		item: "KeyE",
 		reset: "KeyR",
 		pause: "KeyP",
 	},
@@ -62,6 +65,7 @@ const DEFAULT: Bindings = {
 		accel: GP.RT,
 		brake: GP.LT,
 		drift: GP.RB,
+		item: GP.X,
 		reset: GP.Y,
 		pause: GP.Back,
 	},
@@ -71,13 +75,15 @@ const KEY_EXTRAS: Record<Action, readonly string[]> = {
 	accel: ["KeyW"],
 	brake: ["KeyS"],
 	drift: ["ShiftLeft", "ShiftRight"],
+	item: [],
 	reset: [],
 	pause: [],
 };
 const PAD_EXTRAS: Record<Action, readonly number[]> = {
 	accel: [GP.A],
 	brake: [GP.B],
-	drift: [GP.X, GP.LB],
+	drift: [GP.LB],
+	item: [],
 	reset: [],
 	pause: [],
 };
@@ -181,8 +187,8 @@ export function resolve(b: Bindings): Resolved {
 	const keyTaken = new Set(Object.values(b.key));
 	const padTaken = new Set(Object.values(b.pad));
 	const out: Resolved = {
-		key: { accel: [], brake: [], drift: [], reset: [], pause: [] },
-		pad: { accel: [], brake: [], drift: [], reset: [], pause: [] },
+		key: { accel: [], brake: [], drift: [], item: [], reset: [], pause: [] },
+		pad: { accel: [], brake: [], drift: [], item: [], reset: [], pause: [] },
 	};
 	for (const a of ACTIONS) {
 		out.key[a].push(b.key[a]);

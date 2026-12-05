@@ -8,13 +8,14 @@ import { actionGlyph } from "../input/glyphs.ts";
 import type { Device } from "../input/index.ts";
 import { h } from "./dom.ts";
 
-export type TipId = "start" | "go" | "drift" | "boost" | "reset";
+export type TipId = "start" | "go" | "drift" | "boost" | "reset" | "item";
 export const TIP_IDS: readonly TipId[] = [
 	"start",
 	"go",
 	"drift",
 	"boost",
 	"reset",
+	"item",
 ];
 
 export interface TipFrame {
@@ -45,6 +46,10 @@ export interface TipFrame {
 	wrongWay: number;
 	/** Collision speed this frame (m/s). */
 	bump: number;
+	/** Seconds the player has held a ready item (0 when none). */
+	itemHeld: number;
+	/** The player used an item this frame. */
+	itemUsed: boolean;
 	device: Device;
 	/** Auto-accelerate is on (keyboard / gamepad). */
 	autoAccel: boolean;
@@ -78,6 +83,16 @@ function content(id: TipId, d: Device): (Node | string)[] {
 			return d === "touch"
 				? ["Stuck? You'll be put back on the track in a moment"]
 				: ["Press ", actionGlyph("reset", d), " to reset"];
+		case "item":
+			return d === "touch"
+				? ["Tap the item to use it — hold Brake as you tap to aim behind"]
+				: [
+						"Press ",
+						actionGlyph("item", d),
+						" to use your item — hold ",
+						actionGlyph("brake", d),
+						" too to aim behind",
+					];
 	}
 }
 
@@ -156,6 +171,7 @@ export class Tips {
 			if (f.drift !== 0 && this.active !== "drift") this.learn("drift");
 			if (released && this.active !== "boost") this.learn("boost");
 			if (f.reset && this.active !== "reset") this.learn("reset");
+			if (f.itemUsed && this.active !== "item") this.learn("item");
 		}
 
 		const a = this.active;
@@ -177,7 +193,8 @@ export class Tips {
 				(a === "go" && f.accel) ||
 				(a === "drift" && f.drift !== 0) ||
 				(a === "boost" && released) ||
-				(a === "reset" && f.reset);
+				(a === "reset" && f.reset) ||
+				(a === "item" && f.itemUsed);
 			// No longer relevant, but not done by the player: just fade.
 			const moot =
 				a === "reset" &&
@@ -226,7 +243,9 @@ export class Tips {
 						? "drift"
 						: want("boost") && ((f.drift !== 0 && f.driftLevel >= 1) || fizzled)
 							? "boost"
-							: null;
+							: want("item") && f.itemHeld > 1.5
+								? "item"
+								: null;
 		if (pick) this.show(pick, f.device, true);
 	}
 

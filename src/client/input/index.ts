@@ -47,6 +47,8 @@ const PAD_SMOOTH = 0.03;
 const TRIGGER_ON = 0.15;
 const TRIGGER_OFF = 0.08;
 const RESET_HOLD_MS = 120;
+/** A tap on the touch item slot holds Item this long (one sim edge). */
+const ITEM_HOLD_MS = 120;
 /** A rebind waiting for input gives up after this long. */
 const CAPTURE_MS = 8000;
 
@@ -115,6 +117,7 @@ export class Controls {
 	private padSteer = 0;
 	private touchSteer = 0;
 	private resetUntil = 0;
+	private itemUntil = 0;
 	private prevPad: boolean[] = [];
 	private navRepeat = { dir: "", next: 0 };
 	private padIndex = -1;
@@ -246,6 +249,12 @@ export class Controls {
 		this.padSteer = 0;
 		this.touchSteer = 0;
 		this.resetUntil = 0;
+		this.itemUntil = 0;
+	}
+
+	/** Use the held item (touch: a tap on the HUD item slot). */
+	pressItem() {
+		this.itemUntil = performance.now() + ITEM_HOLD_MS;
 	}
 
 	private setDevice(d: Device) {
@@ -302,6 +311,8 @@ export class Controls {
 		if (this.down(bound.key.accel)) accelHeld = true;
 		if (this.down(bound.key.brake)) brakeHeld = true;
 		if (this.down(bound.key.drift)) buttons |= Button.Drift;
+		if (this.down(bound.key.item) || now < this.itemUntil)
+			buttons |= Button.Item;
 		if (this.down(bound.key.reset) || now < this.resetUntil)
 			buttons |= Button.Reset;
 
@@ -333,6 +344,7 @@ export class Controls {
 			if (padAccel) accelHeld = true;
 			if (any("brake")) brakeHeld = true;
 			if (any("drift")) buttons |= Button.Drift;
+			if (any("item")) buttons |= Button.Item;
 			if (any("reset")) buttons |= Button.Reset;
 
 			const anyActive =

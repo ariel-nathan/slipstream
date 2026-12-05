@@ -32,6 +32,8 @@ export interface SessionOptions {
 	karts?: number;
 	/** Display name for the local player. */
 	name?: string;
+	/** Items on (default true). Online: applies when the room is new. */
+	items?: boolean;
 	/** Solo only: run the Room in this thread instead of a Web Worker (debugging). */
 	inline?: boolean;
 }
@@ -63,8 +65,9 @@ export interface Session {
 	 * Ask the server for a new race (same or new seed). Asynchronous: the new
 	 * race (raceId + 1, maybe a new `track`) shows up a few ms later. Online
 	 * rooms only honour it when nobody else is racing (spectators don't count).
+	 * `items` turns items on or off from that race on (omit to keep).
 	 */
-	restart(seed?: number): void;
+	restart(seed?: number, items?: boolean): void;
 	close(): void;
 
 	// ---- optional additions (net agent); always present on NetSession ----
@@ -133,7 +136,7 @@ function wrap(client: NetClient, dispose: () => void): NetSession {
 		},
 		setInput: (input) => client.setInput(input),
 		update: (now) => client.update(now),
-		restart: (seed) => client.restart(seed),
+		restart: (seed, items) => client.restart(seed, items),
 		setPaused: (paused) => client.setPaused(paused),
 		close() {
 			client.close();
@@ -163,14 +166,16 @@ async function startWorker(
 	seed: number,
 	karts: number,
 	name: string | undefined,
+	items: boolean,
 ): Promise<NetSession> {
 	const worker = new Worker(workerUrl(), { type: "module", name: "room" });
 	const channel = new MessageChannel();
 	const conn = portConnection(channel.port1);
 	const client = new NetClient(conn, { name });
-	worker.postMessage({ type: "init", seed, karts, port: channel.port2 }, [
-		channel.port2,
-	]);
+	worker.postMessage(
+		{ type: "init", seed, karts, items, port: channel.port2 },
+		[channel.port2],
+	);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let onError: ((e: ErrorEvent) => void) | undefined;
 	try {
@@ -204,11 +209,13 @@ async function startInline(
 	seed: number,
 	karts: number,
 	name: string | undefined,
+	items: boolean,
 ): Promise<NetSession> {
 	const { Room } = await import("../server/room.ts");
 	const room = new Room({
 		seed,
 		karts,
+		items,
 		restart: "anyone",
 		pausable: true,
 	});
@@ -229,14 +236,15 @@ export async function createLocalSession(
 	opts: SessionOptions,
 ): Promise<NetSession> {
 	const karts = Math.max(1, Math.min(opts.karts ?? MAX_KARTS, MAX_KARTS));
+	const items = opts.items ?? true;
 	if (!opts.inline && typeof Worker !== "undefined") {
 		try {
-			return await startWorker(opts.seed, karts, opts.name);
+			return await startWorker(opts.seed, karts, opts.name, items);
 		} catch (e) {
 			console.warn("slipstream: solo worker unavailable, running inline", e);
 		}
 	}
-	return startInline(opts.seed, karts, opts.name);
+	return startInline(opts.seed, karts, opts.name, items);
 }
 
 /**
@@ -258,6 +266,7 @@ export async function createOnlineSession(
 		room: roomCode,
 		seed: opts.seed >>> 0,
 		karts: opts.karts,
+		items: opts.items ?? true,
 	};
 	if (base.protocol === "http:" || base.protocol === "https:") {
 		if (webTransportSupported()) {
@@ -292,6 +301,7 @@ export async function createOnlineSession(
 	base.searchParams.set("room", roomCode);
 	base.searchParams.set("seed", String(hello.seed));
 	if (opts.karts) base.searchParams.set("karts", String(opts.karts));
+	if (!hello.items) base.searchParams.set("items", "0");
 	return connectSession(webSocketConnection(base.href), opts.name);
 }
 

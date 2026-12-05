@@ -13,6 +13,8 @@ export interface WorkerInit {
 	type: "init";
 	seed: number;
 	karts: number;
+	/** Items on (default true). */
+	items?: boolean;
 	port: MessagePort;
 }
 
@@ -30,6 +32,7 @@ globalThis.addEventListener("message", (e: Event) => {
 	room = new Room({
 		seed: msg.seed,
 		karts: msg.karts,
+		items: msg.items,
 		restart: "anyone",
 		pausable: true,
 	});

@@ -26,6 +26,7 @@ import {
 } from "./input/glyphs.ts";
 import { Controls, type MenuAction } from "./input/index.ts";
 import { Rumble } from "./input/rumble.ts";
+import { ItemFx } from "./itemfx.ts";
 import {
 	canRestart,
 	createRoom,
@@ -113,6 +114,11 @@ tips.onLearn = (seen) => {
 	settings.tips = seen;
 	saveSettings(settings);
 };
+hud.item.onPress = () => controls.pressItem();
+const itemFx = new ItemFx({
+	sound: (kind, gain) => audio.item(kind, gain),
+	hit: () => impact("bump"),
+});
 /** Impact frames and hitstop honour calm mode and the OS reduced-motion setting. */
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const juicy = () => !settings.calm && !reducedMotion.matches;
@@ -197,6 +203,7 @@ try {
 		seed,
 		karts: KARTS,
 		name: settings.name,
+		items: settings.items,
 	});
 	renderer = await createRenderer(canvas, session.track, {
 		quality: settings.quality,
@@ -341,12 +348,12 @@ function startRace(newSeed?: number) {
 	if (room) {
 		// Online the room decides; the new race arrives by itself (watchRoom).
 		if (!net || !canRestart(net)) return;
-		session.restart(newSeed ?? seed);
+		session.restart(newSeed ?? seed, settings.items);
 		resume();
 		return;
 	}
 	if (newSeed !== undefined) setSeed(newSeed);
-	session.restart(seed);
+	session.restart(seed, settings.items);
 	markRestart();
 	enterRace();
 }
@@ -358,6 +365,7 @@ function enterRace() {
 	tracker.reset();
 	tips.reset();
 	ghost.reset();
+	itemFx.reset();
 	feelTick = -1;
 	startJudged = false;
 	controls.reset();
@@ -385,11 +393,12 @@ function goTitle(newSeed?: number) {
 		return;
 	}
 	if (newSeed !== undefined) setSeed(newSeed);
-	session.restart(seed);
+	session.restart(seed, settings.items);
 	syncTrack();
 	tracker.reset();
 	tips.reset();
 	ghost.reset();
+	itemFx.reset();
 	markRestart();
 	hud.clearTransient();
 	setPaused(false);
@@ -510,7 +519,12 @@ async function goOnline(
 	}
 }
 
-const opts = (name: string) => ({ seed, karts: KARTS, name });
+const opts = (name: string) => ({
+	seed,
+	karts: KARTS,
+	name,
+	items: settings.items,
+});
 onlineScreen.onCreate = () =>
 	void goOnline("Creating a room…", (name) => createRoom(opts(name)));
 onlineScreen.onJoin = (code) =>
@@ -887,6 +901,7 @@ if (new URLSearchParams(location.search).has("debug"))
 			/** Show a first-race tip now (does not mark it seen). */
 			tip: (id: TipId = "drift") => tips.force(id, controls.device),
 			tipIds: TIP_IDS,
+			hud,
 			tips,
 			controls,
 			rumble,
@@ -947,6 +962,7 @@ function frame(now: number) {
 		startResult = judgeStart(curr, local);
 		if (startResult) launch(startResult, local);
 		detectImpacts(prev, curr, local);
+		itemFx.observe(curr, track, local, dt);
 	}
 
 	// Camera
@@ -964,7 +980,13 @@ function frame(now: number) {
 		fresh && mode === "race" && !spectating
 			? ghost.frame(curr, track, local, alpha, settings.ghost)
 			: null;
-	renderer.render({ karts: views, focus, dt, ghost: ghostView });
+	renderer.render({
+		karts: views,
+		focus,
+		dt,
+		ghost: ghostView,
+		items: { prev, curr, alpha },
+	});
 
 	// Attract mode loops forever.
 	if (mode === "title") {
@@ -975,7 +997,7 @@ function frame(now: number) {
 		if ((curr.phase === "finished" || t > ATTRACT_MAX_S) && again) {
 			attractRestartRace = raceOf();
 			attractRestartAt = now;
-			session.restart(seed);
+			session.restart(seed, settings.items);
 			tracker.reset();
 		}
 	}
@@ -1003,6 +1025,12 @@ function frame(now: number) {
 			boosting: mv.boosting,
 			wrongWay: wrongWayTime > 0.7,
 		});
+		hud.item.update({
+			enabled: curr.items && !spectating,
+			item: me.item,
+			roll: me.itemRoll,
+			device: controls.device,
+		});
 		hud.minimap.draw(views, local);
 		if (!paused)
 			tips.update({
@@ -1022,6 +1050,8 @@ function frame(now: number) {
 				stuck: me.stuck / TICK_RATE,
 				wrongWay: wrongWayTime,
 				bump: mv.bump,
+				itemHeld: itemFx.heldFor,
+				itemUsed: itemFx.used,
 				device: controls.device,
 				autoAccel: settings.autoAccel,
 				dt,

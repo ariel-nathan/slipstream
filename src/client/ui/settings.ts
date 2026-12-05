@@ -20,6 +20,8 @@ export interface Settings {
 	name: string;
 	showFps: boolean;
 	touchSteer: TouchSteer;
+	/** Item pods and items in races (off = pure racing). */
+	items: boolean;
 	/** First-race tips already shown (each is shown once ever). */
 	tips: string[];
 	/** Gamepad rumble (independent of calm mode: it isn't visual). */
@@ -46,6 +48,7 @@ function defaults(): Settings {
 		name: "You",
 		showFps: false,
 		touchSteer: "follow",
+		items: true,
 		tips: [],
 		vibration: true,
 		bindings: defaultBindings(),
@@ -69,6 +72,7 @@ export function loadSettings(): Settings {
 		if (typeof p.showFps === "boolean") s.showFps = p.showFps;
 		if (p.touchSteer === "follow" || p.touchSteer === "halves")
 			s.touchSteer = p.touchSteer;
+		if (typeof p.items === "boolean") s.items = p.items;
 		if (typeof p.ghost === "boolean") s.ghost = p.ghost;
 		if (Array.isArray(p.tips))
 			s.tips = p.tips.filter((t): t is string => typeof t === "string");

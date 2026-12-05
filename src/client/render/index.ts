@@ -15,6 +15,7 @@
 //   terrain.ts    terrain that stays under the road, lake, ground shader
 //   scenery.ts    instanced trees/rocks/bushes + landmarks
 //   karts.ts      instanced karts + per-kart effects
+//   items.ts      instanced item pods, gusts and eddies + their particles
 //   ghost.ts      translucent best-lap ghost kart (visual only)
 //   particles.ts  CPU-simulated instanced glow / puff particles
 //   camera.ts     chase + orbit camera
@@ -25,6 +26,7 @@ import { ChaseCamera } from "./camera.ts";
 import { asyncPipelines } from "./compile.ts";
 import { createGhost, type GhostView } from "./ghost.ts";
 import { type ImpactKind, Impacts } from "./impact.ts";
+import { createItems, type ItemsFrame } from "./items.ts";
 import { createKarts, type KartEffect } from "./karts.ts";
 import { createMaterials } from "./materials.ts";
 import { createPalette, fillPalette, themeFromHue } from "./palette.ts";
@@ -68,6 +70,8 @@ export interface RenderFrame {
 	 * (e.g. the race leader). Without it the orbit circles the start line.
 	 */
 	leader?: number;
+	/** Optional: sim worlds to draw item pods, gusts and eddies from. */
+	items?: ItemsFrame;
 	/** Optional: the best-lap ghost to draw this frame (null/absent = none). */
 	ghost?: GhostView | null;
 }
@@ -167,6 +171,8 @@ export async function createRenderer(
 
 	const karts = createKarts(mats.paint);
 	scene.add(karts.group);
+	const items = createItems(mats.paint);
+	scene.add(items.group);
 	const ghost = createGhost(palette, mats.ramp);
 	scene.add(ghost.group);
 
@@ -344,6 +350,7 @@ export async function createRenderer(
 	 */
 	const warm = async (offscreen: boolean) => {
 		particles.primeForCompile();
+		items.prime(orbitAt.x, orbitAt.y, orbitAt.z);
 		ghost.prime();
 		const culled: THREE.Object3D[] = [];
 		scene.traverse((o) => {
@@ -479,6 +486,7 @@ export async function createRenderer(
 			const adt = dt * impacts.animScale;
 			animTime += adt;
 			karts.update(frame.karts, dt, animTime, particles, impacts.animScale);
+			items.update(frame.items ?? null, w.track, animTime, particles);
 			particles.update(adt, camera.position);
 			if (!k) {
 				const lead =
@@ -561,6 +569,7 @@ export async function createRenderer(
 			if (retired) disposeWorld(retired.world);
 			post.dispose();
 			karts.dispose();
+			items.dispose();
 			ghost.dispose();
 			particles.dispose();
 			sky.dispose();

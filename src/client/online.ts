@@ -119,6 +119,8 @@ export interface JoinOptions {
 	seed: number;
 	karts: number;
 	name: string;
+	/** Items on, used only if the room is new. */
+	items: boolean;
 }
 
 export interface Joined {

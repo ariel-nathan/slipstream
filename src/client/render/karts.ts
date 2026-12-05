@@ -232,6 +232,8 @@ interface KartFx {
 	stallAcc: number;
 	/** A perfect-start burst is due next frame. */
 	launch: boolean;
+	/** Item knock seen last frame (0..1). */
+	knock: number;
 }
 
 /** One-off kart effects requested by the shell. */
@@ -333,6 +335,7 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 		stallT: 0,
 		stallAcc: 0,
 		launch: false,
+		knock: 0,
 	}));
 	const vel = Array.from({ length: MAX_KARTS }, () => new THREE.Vector3());
 	const paintOf = (i: number) => {
@@ -385,6 +388,12 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 			_x.crossVectors(_y, _z);
 			_base.makeBasis(_x, _y, _z).setPosition(k.x, k.y, k.z);
 			_base.multiply(_r.makeRotationY(s.driftYaw));
+			// Item knock: one full spin, fast then settling (render-only; the
+			// sim keeps the heading, so the kart always comes out facing ahead).
+			if (k.knock > 0) {
+				const u = 1 - k.knock;
+				_base.multiply(_r.makeRotationY(Math.PI * 2 * (1 - (1 - u) ** 3)));
+			}
 
 			_body.copy(_base);
 			_body.multiply(_m.makeTranslation(0, bob, 0));
@@ -639,6 +648,43 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 				}
 			}
 			s.wasAir = k.air;
+			if (k.knock > s.knock + 0.5) {
+				// Item hit: a ring of air puffs and a spray of pale sparks.
+				for (let q = 0; q < 10; q++) {
+					const a = (q / 10) * Math.PI * 2;
+					const p = local(_base, Math.cos(a) * 0.8, 0.5, Math.sin(a) * 0.9);
+					fx.spawnPuff({
+						x: p.x,
+						y: p.y,
+						z: p.z,
+						vx: Math.cos(a) * 3.5 + s.vx * 0.4,
+						vy: 1 + Math.random() * 1.5,
+						vz: Math.sin(a) * 3.5 + s.vz * 0.4,
+						r: 0.95,
+						g: 0.97,
+						b: 1,
+						size: 0.2 + Math.random() * 0.08,
+						life: 0.4 + Math.random() * 0.15,
+					});
+					fx.spawnGlow({
+						x: p.x,
+						y: p.y + 0.3,
+						z: p.z,
+						vx: (Math.random() - 0.5) * 9,
+						vy: 2 + Math.random() * 4,
+						vz: (Math.random() - 0.5) * 9,
+						r: 2.2,
+						g: 2.6,
+						b: 3.2,
+						size: 0.06,
+						life: 0.4,
+						stretch: 0.05,
+						gravity: 10,
+						drag: 2,
+					});
+				}
+			}
+			s.knock = k.knock;
 		}
 		for (let i = n; i < MAX_KARTS; i++) {
 			bodies.setMatrixAt(i, _hide);

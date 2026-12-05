@@ -1034,6 +1034,127 @@ html.paused .hud {
 	}
 }
 
+/* Item slot, left of the speed gauge. */
+.islot {
+	position: absolute;
+	right: calc(100% + 6px);
+	bottom: 34px;
+	width: 74px;
+	height: 74px;
+	opacity: 0;
+	visibility: hidden;
+	transform: skewX(-8deg);
+	transition:
+		opacity 0.3s ease,
+		visibility 0s linear 0.3s;
+}
+.islot.on {
+	opacity: 1;
+	visibility: visible;
+	transition: opacity 0.3s ease;
+}
+.islot.touch {
+	pointer-events: auto;
+	cursor: pointer;
+}
+.islot-box {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	border-radius: 22px;
+	background: radial-gradient(
+		circle at 50% 35%,
+		rgba(30, 38, 70, 0.6),
+		rgba(10, 14, 28, 0.45)
+	);
+	border: 1px solid var(--line);
+	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+	backdrop-filter: blur(10px);
+	-webkit-backdrop-filter: blur(10px);
+	transition:
+		border-color 0.2s ease,
+		box-shadow 0.2s ease;
+}
+.islot-ic {
+	position: absolute;
+	width: 46px;
+	height: 46px;
+	fill: none;
+	stroke: currentColor;
+	stroke-width: 3.2;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+	opacity: 0;
+	transform: scale(0.7);
+	transition:
+		opacity 0.12s ease,
+		transform 0.18s var(--ease);
+}
+.islot-ic .fill {
+	fill: currentColor;
+	stroke: none;
+}
+.islot-ic.on {
+	opacity: 1;
+	transform: scale(1);
+}
+.ic1 {
+	color: var(--cyan);
+	filter: drop-shadow(0 0 6px rgba(77, 232, 255, 0.7));
+}
+.ic2 {
+	color: var(--violet);
+	filter: drop-shadow(0 0 6px rgba(143, 123, 255, 0.75));
+}
+.ic3 {
+	color: var(--amber);
+	filter: drop-shadow(0 0 6px rgba(255, 181, 71, 0.7));
+}
+.islot.rolling .islot-ic.on {
+	opacity: 0.75;
+	transition: none;
+}
+.islot.ready[data-item="1"] .islot-box {
+	border-color: rgba(77, 232, 255, 0.55);
+	box-shadow: 0 0 22px -6px rgba(77, 232, 255, 0.8);
+}
+.islot.ready[data-item="2"] .islot-box {
+	border-color: rgba(143, 123, 255, 0.6);
+	box-shadow: 0 0 22px -6px rgba(143, 123, 255, 0.85);
+}
+.islot.ready[data-item="3"] .islot-box {
+	border-color: rgba(255, 181, 71, 0.55);
+	box-shadow: 0 0 22px -6px rgba(255, 181, 71, 0.8);
+}
+.islot-key {
+	position: absolute;
+	right: -7px;
+	bottom: -7px;
+	margin: 0;
+	background: rgba(10, 14, 28, 0.8);
+	opacity: 0.45;
+	transition: opacity 0.2s ease;
+}
+.islot.ready .islot-key {
+	opacity: 1;
+}
+.islot.touch .islot-key {
+	display: none;
+}
+.islot-cap {
+	position: absolute;
+	left: 50%;
+	bottom: calc(100% + 6px);
+	transform: translateX(-50%);
+	font-size: 11px;
+	font-weight: 800;
+	letter-spacing: 0.18em;
+	text-transform: uppercase;
+	white-space: nowrap;
+	color: rgba(244, 246, 255, 0.9);
+}
+
 .tip {
 	position: absolute;
 	left: 50%;
@@ -1474,6 +1595,15 @@ html.paused .hud {
 	}
 	.pips {
 		bottom: 12px;
+	}
+	.islot {
+		bottom: 24px;
+		width: 60px;
+		height: 60px;
+	}
+	.islot-ic {
+		width: 38px;
+		height: 38px;
 	}
 	.res-cols,
 	.res-row {

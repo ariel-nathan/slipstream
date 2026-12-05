@@ -54,6 +54,7 @@ interface SocketData {
 	code: string;
 	seed: number;
 	karts: number;
+	items: boolean;
 	onMessage: (data: Uint8Array, reliable: boolean) => void;
 	onClose: () => void;
 }
@@ -89,12 +90,17 @@ export function startServer(opts: ServerOptions = {}) {
 		}
 	}, TIMER_MS);
 
-	const getRoom = (code: string, seed: number, karts: number): Room => {
+	const getRoom = (
+		code: string,
+		seed: number,
+		karts: number,
+		items = true,
+	): Room => {
 		karts = Math.min(MAX_KARTS, Math.max(1, Math.floor(karts) || MAX_KARTS));
 		let entry = rooms.get(code);
 		if (!entry) {
 			entry = {
-				room: new Room({ seed, karts, restart: "alone" }),
+				room: new Room({ seed, karts, items, restart: "alone" }),
 				emptySince: performance.now(),
 			};
 			entry.room.advance(performance.now());
@@ -113,8 +119,16 @@ export function startServer(opts: ServerOptions = {}) {
 				if (!code) return new Response("bad room code", { status: 400 });
 				const seed = Number(url.searchParams.get("seed") ?? 1) >>> 0;
 				const karts = Number(url.searchParams.get("karts"));
+				const items = url.searchParams.get("items") !== "0";
 				const ok = srv.upgrade(req, {
-					data: { code, seed, karts, onMessage: () => {}, onClose: () => {} },
+					data: {
+						code,
+						seed,
+						karts,
+						items,
+						onMessage: () => {},
+						onClose: () => {},
+					},
 				});
 				return ok ? undefined : new Response("upgrade failed", { status: 400 });
 			}
@@ -140,8 +154,8 @@ export function startServer(opts: ServerOptions = {}) {
 		},
 		websocket: {
 			open(ws) {
-				const { code, seed, karts } = ws.data;
-				getRoom(code, seed, karts).join(socketConnection(ws));
+				const { code, seed, karts, items } = ws.data;
+				getRoom(code, seed, karts, items).join(socketConnection(ws));
 			},
 			message(ws, message) {
 				const bytes =
@@ -181,6 +195,7 @@ export function startServer(opts: ServerOptions = {}) {
 									code,
 									Number(hello.seed) >>> 0,
 									Number(hello.karts),
+									hello.items !== false,
 								).join(conn);
 							},
 						});

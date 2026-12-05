@@ -234,9 +234,14 @@ export class NetClient {
 		this.input = { steer: input.steer, buttons: input.buttons };
 	}
 
-	restart(seed?: number): void {
+	/** New race (same or new seed); `items` turns items on/off from then on. */
+	restart(seed?: number, items?: boolean): void {
 		this.conn.send(
-			encodeClient({ type: Msg.Restart, seed: seed ?? null }),
+			encodeClient({
+				type: Msg.Restart,
+				seed: seed ?? null,
+				items: items ?? null,
+			}),
 			true,
 		);
 	}
@@ -282,6 +287,9 @@ export class NetClient {
 				phaseTick: 0,
 				laps: 0,
 				karts: [],
+				items: false,
+				pods: [],
+				things: [],
 			};
 			return { prev: empty, curr: empty, alpha: 0 };
 		}
@@ -386,7 +394,9 @@ export class NetClient {
 			this.seed = race.seed;
 			this.track = generateTrack(race.seed);
 		}
-		this.world = createWorld(this.track, race.kartCount);
+		this.world = createWorld(this.track, race.kartCount, {
+			items: race.items,
+		});
 		this.worlds.fill(undefined);
 		this.remoteInputs = Array.from({ length: race.kartCount }, () => ({
 			...NEUTRAL_INPUT,
