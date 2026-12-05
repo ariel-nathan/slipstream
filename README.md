@@ -23,15 +23,15 @@ The page looks for the room server on port 8787 of its own host. Point it elsewh
 
 ## Controls
 
-|                                | Keyboard      | Gamepad            | Touch                   |
-| ------------------------------ | ------------- | ------------------ | ----------------------- |
-| Steer                          | ← → / A D     | Left stick / D-pad | Finger-follow or halves |
-| Accelerate                     | ↑ / W         | RT / A             | Automatic               |
-| Brake / reverse                | ↓ / S         | LT / B             | Brake button            |
-| Drift (hold, release to boost) | Space / Shift | RB / LB            | Drift button            |
-| Use item (hold ↓ / LT to aim behind) | E       | X                  | Tap the item slot       |
-| Reset to track                 | R             | Y                  | —                       |
-| Pause                          | Esc / P       | Start / View       | Pause button            |
+|                                      | Keyboard      | Gamepad            | Touch                   |
+| ------------------------------------ | ------------- | ------------------ | ----------------------- |
+| Steer                                | ← → / A D     | Left stick / D-pad | Finger-follow or halves |
+| Accelerate                           | ↑ / W         | RT / A             | Automatic               |
+| Brake / reverse                      | ↓ / S         | LT / B             | Brake button            |
+| Drift (hold, release to boost)       | Space / Shift | RB / LB            | Drift button            |
+| Use item (hold ↓ / LT to aim behind) | E             | X                  | Tap the item slot       |
+| Reset to track                       | R             | Y                  | —                       |
+| Pause                                | Esc / P       | Start / View       | Pause button            |
 
 Rebind keys and buttons in Settings → Controls (Esc and Start always pause; steering stays on arrows / A D and stick / d-pad). Button glyphs match your pad (Xbox, PlayStation, Switch Pro), and gamepads rumble on drift tiers, boosts, hard bumps, the start and the finish (Settings → Vibration; independent of calm mode, since it isn't visual).
 
