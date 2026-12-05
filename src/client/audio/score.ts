@@ -72,11 +72,37 @@ export function goTone(s: Synth) {
 	s.tone(660, t, 0.6, "triangle", 0.1);
 }
 
-/** A drift charge tier was reached: a soft tick and a rising chime. */
-export function chime(s: Synth, level: number) {
-	const sets = [[0], [880, 1320], [988, 1480], [1175, 1568, 2349]];
-	s.noise(s.now, 0.025, "highpass", 5000, 7000, 0.06, 0.7, true, 0.001);
-	arp(s, sets[level] ?? [880], 0.05, 0.28, 0.065, "sine", true);
+/**
+ * A drift charge tier was reached: a soft air puff under a warm, low
+ * two-note blip. Each tier is a step brighter (higher pair, a little more
+ * air, a faint octave on top); calm mode is softer still. No attack clicks.
+ */
+const TIER_NOTES: [number, number][] = [
+	[440, 587.3],
+	[440, 587.3],
+	[493.9, 659.3],
+	[587.3, 784],
+];
+
+export function chime(s: Synth, level: number, calm = false) {
+	const t = s.now;
+	const tier = Math.max(1, Math.min(3, level));
+	const [a, b] = TIER_NOTES[tier] as [number, number];
+	const k = (calm ? 0.55 : 1) * (0.85 + 0.075 * tier);
+	s.noise(
+		t,
+		0.1,
+		"bandpass",
+		900 + 350 * tier,
+		1500 + 500 * tier,
+		0.045 * k,
+		0.8,
+		true,
+		0.015,
+	);
+	s.tone(a, t, 0.14, "sine", 0.048 * k, undefined, true, 0.006);
+	s.tone(b, t + 0.055, 0.2, "sine", 0.045 * k, undefined, true, 0.006);
+	s.tone(b * 2, t + 0.055, 0.12, "sine", 0.0055 * tier * k, undefined, true);
 }
 
 /** Launch at GO: a bright rising chime, or an engine cough. */
