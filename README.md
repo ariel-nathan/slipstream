@@ -11,13 +11,15 @@ Press **Race**. Every track is a seed: `?t=1234` shares one. **Today's track** (
 
 ## Online
 
-Press **Online**, then **Create room**. You get a short invite code (`?room=K7QX` in the address bar); **Copy link** in the pause menu shares it, and opening the link joins straight away. Friends can also type the code under **Join**.
+Press **Online**, then **Create room**. You get a short invite code (`?room=K7QX` in the address bar) and land in the room's **lobby**, with bots racing a preview of the track behind it. **Copy link** (lobby or pause menu) shares the invite; opening it joins straight away. Friends can also type the code under **Join**.
 
-- Up to 12 players per room. Bots fill the empty seats and take over for anyone who leaves.
-- The room races on its own: after the results it starts the next race. Joining mid-race means spectating until then.
-- Restart (pause menu, results) appears only when nobody else is racing. Spectators don't count, so a lone racer can pull friends who just joined into a new race at once.
+- The lobby lists everyone with their colour, ping, ready state and the **Host** (whoever made the room; if they leave, whoever has been there longest).
+- The host sets up the next race: track (new random track, or today's track), laps, items, and how many bots fill the grid (Off, 3, 7 or Fill). Everyone else sees the changes live, and a change asks the others to ready up again.
+- Press **Ready**. When everyone is ready the lobby counts down 3 seconds (un-ready to cancel) and the race starts. The host can **Start now**; alone in the room, **Start race** goes at once. **Watch** sits the next race out.
+- After the results everyone goes back to the lobby, with ready states reset; **Watch replay** there replays the race. Joining mid-race means spectating until the lobby. The host can end a race early from the pause menu (**End race**).
+- Up to 12 players per room. Bots take over for anyone who leaves mid-race.
 
-To try it locally, run `bun dev` and open two browser tabs: create a room in one, paste the link into the other. `bun dev` starts the room server for you; to run it on its own use `bun scripts/server.ts` (and `ROOM=0 bun dev`).
+To try it locally, run `bun dev` and open two browser tabs: create a room in one, paste the link into the other, and press Ready in both. `bun dev` starts the room server for you; to run it on its own use `bun scripts/server.ts` (and `ROOM=0 bun dev`).
 
 The page looks for the room server on port 8787 of its own host. Point it elsewhere with `?server=host:port` (or `ws://host:port/ws` to force WebSocket), or bake a default into a build with `SLIPSTREAM_SERVER=https://example.com bun run build`.
 

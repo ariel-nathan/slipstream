@@ -7,6 +7,7 @@
  * (scripts/build.ts), else port 8787 on the page's own host, which is where
  * `bun scripts/server.ts` (and `bun dev`) put it.
  */
+import { roomRules } from "../net/protocol.ts";
 import type { NetSession } from "../net/session.ts";
 
 declare const __SLIPSTREAM_SERVER__: string | undefined;
@@ -179,15 +180,24 @@ async function connect(code: string, opts: JoinOptions): Promise<Joined> {
 
 /** Players in the room: racing humans plus those waiting for the next race. */
 export function playerCount(s: NetSession): number {
+	if (s.lobby) return s.lobby.members.length;
 	return s.roster.filter((r) => !r.bot).length + s.spectators.length;
 }
 
 /**
  * The server's restart rule ("alone"): only when nobody else is racing.
- * Spectators don't count; a restart seats them.
+ * Spectators don't count; a restart seats them. In a lobby room "restart"
+ * ends the race for everyone (back to the lobby), which the host may also do.
  */
 export function canRestart(s: NetSession): boolean {
+	if (isHost(s)) return true;
 	return !s.roster.some(
 		(r, i) => !r.bot && (s.spectating || i !== s.localKart),
 	);
+}
+
+/** This client hosts its lobby room and may change its settings. */
+export function isHost(s: NetSession): boolean {
+	const l = s.lobby;
+	return !!l && l.hostId === s.playerId && roomRules(l.kind).hostControls;
 }
