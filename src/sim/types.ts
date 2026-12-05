@@ -89,8 +89,29 @@ export interface Track {
 	curvature: Float64Array;
 	/** Arc-length of lap gates, in order; gates[0] is the start/finish line. */
 	gates: number[];
+	/**
+	 * Jumps built into the road's elevation (ramps and crests), in lap order.
+	 * The rest of the track features (pads, mud, oil, sweepers) are derived
+	 * from the curve by trackFeatures() in features.ts.
+	 */
+	jumps: TrackJump[];
 	/** Visual/style parameters chosen from the seed (palette index, scenery density...). */
 	theme: TrackTheme;
+}
+
+/**
+ * A jump in the road. A ramp rises `rise` metres over `run` metres to a lip at
+ * `s`, then the road drops away (a launch). A crest is a smooth hump topping
+ * out at `s`. Both are full road width; pressing Drift at the lip is a trick.
+ */
+export interface TrackJump {
+	/** Arc length of the lip / top. */
+	s: number;
+	/** Run-up length before the lip (m). */
+	run: number;
+	/** Height of the lip above the surrounding road (m). */
+	rise: number;
+	ramp: boolean;
 }
 
 /** Where the track is set: drives the renderer's sky, palette and scenery, and the hills. */
@@ -233,6 +254,13 @@ export interface KartState {
 	 * in which items pass through it. See items.ts.
 	 */
 	hit: number;
+	/**
+	 * Oil slide: ticks left (the sign is the way the tail swings), 0 = none.
+	 * Low grip, light steering and a fishtail that swings out and back. See features.ts.
+	 */
+	slip: number;
+	/** Ticks since a trick was started at a jump lip (0 = none); a long enough flight boosts on landing. */
+	trick: number;
 }
 
 /**
@@ -285,4 +313,8 @@ export interface KartView {
 	ghost: boolean;
 	/** Item knock left, 1 at the hit -> 0 (the renderer spins the kart once). */
 	knock: number;
+	/** Trick roll progress 0..1 while a jump trick plays (0 = none). */
+	trick: number;
+	/** Sliding on oil (for spray effects). */
+	slipping: boolean;
 }

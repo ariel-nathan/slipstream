@@ -33,9 +33,13 @@ function tick(w: World, t: Track, steer: number, buttons: number): KartState {
 	return kart(w);
 }
 
-/** Is the road within `ahead` metres of s nearly straight? */
+/** Is the road within `ahead` metres of s nearly straight, with no jump on it? */
 function straightAhead(t: Track, s: number, ahead: number): boolean {
 	const n = t.count;
+	for (const j of t.jumps) {
+		const d = (((j.s - s) % t.length) + t.length) % t.length;
+		if (d < ahead + 30) return false;
+	}
 	const i0 = Math.floor(s / t.spacing);
 	for (let d = 0; d * t.spacing < ahead; d++)
 		if (Math.abs(t.curvature[(i0 + d) % n] as number) > 1 / 150) return false;

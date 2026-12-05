@@ -4,6 +4,13 @@
  * (world, track, kart, skill). Noise is a hash of (tick, kart, seed).
  */
 import { COUNTDOWN_TICKS } from "./constants.ts";
+import {
+	botFeatureButtons,
+	botFeatureLat,
+	Feature,
+	type TrackFeature,
+	trackFeatures,
+} from "./features.ts";
 import { botItemButtons, botItemLat } from "./items.ts";
 import { atan2, clamp, cos, hash01, mod, sin, valueNoise } from "./math.ts";
 import { deltaS, emptyTrackSample, sampleTrack } from "./track.ts";
@@ -70,6 +77,11 @@ const PLAN_DRIFT_TURN = 0.8;
 const DRIFT_EXIT_TURN = -2;
 /** Bots drift a corner only if its drift speed is at least this fraction of its grip speed. */
 const DRIFT_WORTH = 0.75;
+/** The racing line keeps this clear of mud and oil (m), from this far before to this far past. */
+const LINE_FEATURE_MARGIN = 1.3;
+const LINE_MUD_MARGIN = 2.6;
+const LINE_FEATURE_LEAD = 12;
+const LINE_FEATURE_TRAIL = 6;
 
 function getBotTrack(track: Track): BotTrack {
 	let bt = cache.get(track);
@@ -89,7 +101,8 @@ function buildBotTrack(track: Track): BotTrack {
 	const cz = new Float64Array(n);
 	const rx = new Float64Array(n);
 	const rz = new Float64Array(n);
-	const lim = new Float64Array(n);
+	const lo = new Float64Array(n);
+	const hi = new Float64Array(n);
 	for (let i = 0; i < n; i++) {
 		cx[i] = P[i * 3] as number;
 		cz[i] = P[i * 3 + 2] as number;
@@ -98,7 +111,26 @@ function buildBotTrack(track: Track): BotTrack {
 		const l = Math.sqrt(x * x + z * z) || 1;
 		rx[i] = x / l;
 		rz[i] = z / l;
-		lim[i] = (track.width[i] as number) / 2 - LINE_MARGIN;
+		hi[i] = (track.width[i] as number) / 2 - LINE_MARGIN;
+		lo[i] = -(hi[i] as number);
+	}
+	// Keep the line off mud and oil: shrink the lane on the feature's side.
+	for (const f of trackFeatures(track) as TrackFeature[]) {
+		if (f.kind !== Feature.Mud && f.kind !== Feature.Oil) continue;
+		const margin =
+			f.kind === Feature.Mud ? LINE_MUD_MARGIN : LINE_FEATURE_MARGIN;
+		const a = Math.floor((f.s - LINE_FEATURE_LEAD) / sp);
+		const b = Math.ceil((f.s + f.len + LINE_FEATURE_TRAIL) / sp);
+		for (let q = a; q <= b; q++) {
+			const i = mod(q, n);
+			if (f.lat > 0) {
+				const h = f.lat - f.half - margin;
+				if (h - (lo[i] as number) > 2) hi[i] = Math.min(hi[i] as number, h);
+			} else {
+				const l = f.lat + f.half + margin;
+				if ((hi[i] as number) - l > 2) lo[i] = Math.max(lo[i] as number, l);
+			}
+		}
 	}
 	// Racing line: relax each point toward the midpoint of its neighbours
 	// (coarse to fine), clamped to the road -> a minimum-curvature line.
@@ -123,9 +155,8 @@ function buildBotTrack(track: Track): BotTrack {
 				const want =
 					(mx - (cx[i] as number)) * (rx[i] as number) +
 					(mz - (cz[i] as number)) * (rz[i] as number);
-				const L = lim[i] as number;
 				const o = (off[i] as number) + 0.6 * (want - (off[i] as number));
-				off[i] = o > L ? L : Math.max(o, -L);
+				off[i] = clamp(o, lo[i] as number, hi[i] as number);
 			}
 		}
 	}
@@ -324,6 +355,7 @@ export function botInput(
 	let lat = (bt.offset[iT] as number) * (0.7 + 0.3 * sk);
 	lat += (valueNoise(world.tick / 80, id, seed) - 0.5) * 2 * (1 - sk) * 2.2;
 	lat = botItemLat(world, track, k, sk, lat, half);
+	lat = botFeatureLat(world, track, k, sk, lat, half, fwd);
 	const curZone = bt.zone[at(k.s)] as number;
 	// The inside of the bend coming up, if it bends enough to pass on.
 	const bend = track.curvature[at(k.s + 15 + spd)] as number;
@@ -444,6 +476,7 @@ export function botInput(
 	}
 
 	buttons |= botItemButtons(world, track, k, sk);
+	buttons |= botFeatureButtons(world, track, k, sk);
 
 	// Unstick: nose far off target at walking pace -> reverse out.
 	if (fwd < 2 && Math.abs(alpha) > 1.3) {

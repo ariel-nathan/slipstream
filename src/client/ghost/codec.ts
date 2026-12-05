@@ -37,7 +37,8 @@ export interface GhostLap {
 	poses: Float32Array;
 }
 
-const VERSION = 1;
+/** v2: the generator gained ramps and track features, so older laps no longer fit. */
+const VERSION = 2;
 const HEADER = 16;
 const SAMPLE = 12;
 const TAU = Math.PI * 2;

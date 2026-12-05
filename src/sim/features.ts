@@ -1,0 +1,655 @@
+/**
+ * Track features: boost pads, mud, oil slicks and sweepers (bumpers that
+ * slide across the road on a fixed cycle), plus tricks off the jumps that the
+ * generator builds into the road (Track.jumps, see track.ts).
+ *
+ * Placement is a pure function of the track (trackFeatures, cached like
+ * podSpots), so every peer derives the same features from the seed. Sweeper
+ * positions are a function of the world tick only, so rollback and replays
+ * stay exact. Per-kart effects live in KartState (slip, trick, boost) and are
+ * encoded with the rest of the snapshot.
+ *
+ * The numbers follow docs/track-design-research.md: features are spaced at
+ * least FEATURE_GAP apart (over a second at top speed), the start straight and
+ * the item pod rows stay clear, and a lap carries 2-3 pads, 1-2 mud corner
+ * cuts, 1-2 oil slicks and at most one sweeper gate.
+ */
+import { DT, TICK_RATE } from "./constants.ts";
+import { podSpots } from "./items.ts";
+import {
+	clamp,
+	cos,
+	hash01,
+	hashInt,
+	mod,
+	mulberry32,
+	PI,
+	sin,
+} from "./math.ts";
+import { deltaS, emptyTrackSample, sampleTrack } from "./track.ts";
+import { VMAX } from "./tuning.ts";
+import {
+	Button,
+	Item,
+	type KartState,
+	type Track,
+	type World,
+} from "./types.ts";
+
+export const Feature = {
+	/** Driving over it gives PAD_BOOST_TICKS of boost. */
+	Pad: 1,
+	/** Slows a kart that isn't boosting to MUD_VMAX of top speed. */
+	Mud: 2,
+	/** Sends a kart into a short slide (KartState.slip). */
+	Oil: 3,
+	/** A bumper sliding across the road, solid (sweeperLat). */
+	Sweeper: 4,
+} as const;
+
+/**
+ * A feature in track space. Zones (pad, mud, oil) cover arc lengths
+ * [s, s + len) and laterals lat +- half. A sweeper is a round bumper of
+ * radius `half` centred at s + len / 2 whose lateral swings between
+ * lat - amp and lat + amp every `period` ticks, offset by `phase`.
+ */
+export interface TrackFeature {
+	kind: number;
+	s: number;
+	len: number;
+	lat: number;
+	half: number;
+	amp: number;
+	period: number;
+	phase: number;
+	/** Pads: the corner the pad leads out of turns this way (+1 right); mud: the inside. */
+	side: number;
+}
+
+/* ---- Effects ---- */
+
+/** Boost from a pad, ticks (between a tier-1 and a tier-2 drift boost). */
+export const PAD_BOOST_TICKS = Math.round(0.8 * TICK_RATE);
+/** Extra forward speed (m/s) on touching a pad. */
+const PAD_KICK = 3;
+/** Top speed in mud, as a fraction of VMAX (boosting karts ignore mud). */
+export const MUD_VMAX = 0.38;
+/** Deceleration (m/s^2) above the mud cap, and the engine's strength in mud. */
+const MUD_DRAG = 30;
+export const MUD_ACCEL = 0.4;
+/** Oil slide length (ticks), grip, steering authority and fishtail yaw rate. */
+export const OIL_TICKS = Math.round(0.9 * TICK_RATE);
+export const OIL_GRIP = 2.5;
+export const OIL_STEER = 0.45;
+const OIL_SPIN = 4.6;
+/** Slower than this (m/s) a kart crawls across oil without sliding. */
+const OIL_MIN_SPEED = 8;
+/** A trick press counts from this many metres before a jump's lip... */
+export const TRICK_LEAD = 8;
+/** ...to this far past it, and only within TRICK_AIR ticks of leaving the ground. */
+const TRICK_TRAIL = 30;
+const TRICK_AIR = 12;
+/** A flight at least this long (ticks) after a trick boosts on landing. */
+export const TRICK_MIN_AIR = 20;
+export const TRICK_BOOST_TICKS = Math.round(0.75 * TICK_RATE);
+/** Sweeper bumper radius (m), cycle (ticks) and clearance to the wall at full swing (m). */
+export const SWEEP_RADIUS = 1.3;
+export const SWEEP_PERIOD = Math.round(4 * TICK_RATE);
+/**
+ * The second bumper of a gate lags the first by the time a kart at racing
+ * speed (~27 m/s) takes between them, so a well-timed kart passes both on one
+ * line: a rhythm to read rather than a slalom.
+ */
+const SWEEP_LAG = Math.round((20 / 27) * TICK_RATE);
+const SWEEP_EDGE = 4.2;
+/** A bumper knocks a kart aside: this much forward speed kept, this sideways shove (m/s), then an oil-style slide. */
+const SWEEP_KEEP = 0.7;
+const SWEEP_SHOVE = 5;
+const KART_R = 1.1;
+/** Bots judge a sweeper over this many ticks either side of their arrival. */
+const BOT_SWEEP_SPAN = 8;
+
+/* ---- Placement rules (m) ---- */
+
+/** Least gap between two features (ramp + pad combos excepted). */
+export const FEATURE_GAP = 35;
+/** Road kept clear behind and ahead of the start line. */
+export const START_CLEAR_BEHIND = 90;
+export const START_CLEAR_AHEAD = 70;
+/** Road kept clear around a pod row. */
+export const POD_CLEAR = 18;
+/** Road kept clear around a jump: from before the run-up to past the landing. */
+export const JUMP_CLEAR_BEFORE = 20;
+export const JUMP_CLEAR_AFTER = 55;
+const PAD_LEN = 6;
+const PAD_HALF = 1.8;
+const OIL_LEN = 4.5;
+const OIL_HALF = 1.7;
+/** Mud covers this fraction of the road on the inside of its corner. */
+const MUD_DEPTH = 0.4;
+/** Sweeper gate: two bumpers this far apart. */
+const SWEEP_SPACING = 20;
+/** Where a sweeper gate fits: [straight road needed (m), sharpest bend (1/m)], best first. */
+const SWEEP_FITS: [number, number][] = [
+	[70, 1 / 120],
+	[50, 1 / 80],
+];
+/** Where a pad fits after a corner: [straight road after it (m), sharpest bend (1/m)], best first. */
+const PAD_FITS: [number, number][] = [
+	[70, 1 / 150],
+	[40, 1 / 90],
+	[25, 1 / 60],
+];
+
+const cache = new WeakMap<Track, TrackFeature[]>();
+const S = emptyTrackSample();
+
+/** The track's features in lap order (cached per track). */
+export function trackFeatures(track: Track): readonly TrackFeature[] {
+	let f = cache.get(track);
+	if (!f) {
+		f = buildFeatures(track);
+		cache.set(track, f);
+	}
+	return f;
+}
+
+interface Corner {
+	/** Sample range [a, b] (b may run past count) and the peak sample. */
+	a: number;
+	b: number;
+	peak: number;
+	angle: number;
+	dir: number;
+}
+
+function findCorners(track: Track, on: number): Corner[] {
+	const n = track.count;
+	const sp = track.spacing;
+	const k = track.curvature;
+	let origin = 0;
+	for (let i = 1; i < n; i++)
+		if (Math.abs(k[i] as number) < Math.abs(k[origin] as number)) origin = i;
+	const out: Corner[] = [];
+	let cur: Corner | null = null;
+	for (let q = 0; q <= n; q++) {
+		const i = (origin + q) % n;
+		const v = q < n ? (k[i] as number) : 0;
+		const dir = v > on ? 1 : v < -on ? -1 : 0;
+		if (cur && dir !== cur.dir) {
+			out.push(cur);
+			cur = null;
+		}
+		if (!cur && dir !== 0)
+			cur = { a: origin + q, b: origin + q, peak: i, angle: 0, dir };
+		if (cur) {
+			cur.b = origin + q;
+			cur.angle += Math.abs(v) * sp;
+			if (Math.abs(v) > Math.abs(k[cur.peak] as number)) cur.peak = i;
+		}
+	}
+	return out;
+}
+
+function buildFeatures(track: Track): TrackFeature[] {
+	const L = track.length;
+	const n = track.count;
+	const sp = track.spacing;
+	const rng = mulberry32(hashInt(track.seed, 0xfea7));
+	const idx = (s: number) => {
+		const i = Math.floor(mod(s, L) / sp);
+		return i >= n ? 0 : i;
+	};
+	const half = (s: number) => (track.width[idx(s)] as number) / 2;
+	/** Sharpest bend between s + a and s + b. */
+	const maxK = (s: number, a: number, b: number) => {
+		let m = 0;
+		for (let d = a; d <= b; d += sp)
+			m = Math.max(m, Math.abs(track.curvature[idx(s + d)] as number));
+		return m;
+	};
+	// Claimed road: [a, b) arc intervals (a anywhere, b > a).
+	const busy: [number, number][] = [];
+	const overlaps = (a: number, b: number) => {
+		for (const [c, d] of busy)
+			if (mod(c - a, L) < b - a || mod(a - c, L) < d - c) return true;
+		return false;
+	};
+	busy.push([L - START_CLEAR_BEHIND, L + START_CLEAR_AHEAD]);
+	for (const j of track.jumps)
+		busy.push([j.s - j.run - JUMP_CLEAR_BEFORE, j.s + JUMP_CLEAR_AFTER]);
+	const pods = podSpots(track);
+	for (let i = 0; i < pods.length; i += 4) {
+		const p = pods[i]?.s ?? 0;
+		busy.push([p - POD_CLEAR, p + POD_CLEAR]);
+	}
+	const out: TrackFeature[] = [];
+	const add = (
+		f: Omit<TrackFeature, "amp" | "period" | "phase" | "side"> &
+			Partial<TrackFeature>,
+	) => {
+		out.push({ amp: 0, period: 0, phase: 0, side: 0, ...f, s: mod(f.s, L) });
+	};
+	/** Claim [a, b) plus the gap on both sides, if free. */
+	const take = (a: number, b: number) => {
+		if (overlaps(a - FEATURE_GAP, b + FEATURE_GAP)) return false;
+		busy.push([a, b]);
+		return true;
+	};
+
+	// Ramp + pad combo: a pad on the run-up launches a longer flight.
+	for (const j of track.jumps) {
+		if (!j.ramp || rng() > 0.6) continue;
+		add({
+			kind: Feature.Pad,
+			s: j.s - j.run - PAD_LEN - 2,
+			len: PAD_LEN,
+			lat: (rng() - 0.5) * 0.5 * half(j.s),
+			half: PAD_HALF,
+		});
+	}
+
+	// Mud: the inside of a medium corner (a cut for anyone with a boost).
+	const corners = findCorners(track, 1 / 60).filter(
+		(c) =>
+			c.angle > 0.7 && Math.abs(track.curvature[c.peak] as number) > 1 / 48,
+	);
+	corners.sort(
+		(a, b) =>
+			Math.abs(a.angle - 1.3) - Math.abs(b.angle - 1.3) || a.peak - b.peak,
+	);
+	const wantMud = track.theme.layout === "technical" ? 2 : 1;
+	let mud = 0;
+	for (const c of corners) {
+		if (mud >= wantMud) break;
+		const len = clamp((c.b - c.a) * sp * 0.6, 14, 30);
+		const s0 = (c.peak - len / 2 / sp) * sp;
+		if (!take(s0, s0 + len)) continue;
+		let hw = Number.POSITIVE_INFINITY;
+		for (let d = 0; d <= len; d += sp) hw = Math.min(hw, half(s0 + d));
+		const depth = MUD_DEPTH * 2 * hw;
+		add({
+			kind: Feature.Mud,
+			s: s0,
+			len,
+			lat: c.dir * (hw + 1 - (depth + 1) / 2),
+			half: (depth + 1) / 2,
+			side: c.dir,
+		});
+		mud++;
+	}
+
+	// Sweeper gate on a straight (not on short tracks).
+	const sweepOff = Math.floor(rng() * n);
+	let gate = false;
+	for (const [straight, kLim] of SWEEP_FITS) {
+		if (gate || L < 1050) break;
+		for (let q = 0; q < n; q += Math.max(1, Math.round(5 / sp))) {
+			const s = ((sweepOff + q) % n) * sp;
+			if (maxK(s, -10, straight) > kLim) continue;
+			const s0 = s + 15 - SWEEP_RADIUS;
+			const s1 = s0 + SWEEP_SPACING + 2 * SWEEP_RADIUS;
+			if (!take(s0, s1)) continue;
+			const base = Math.floor(rng() * SWEEP_PERIOD);
+			for (let b = 0; b < 2; b++) {
+				const sb = s0 + b * SWEEP_SPACING;
+				add({
+					kind: Feature.Sweeper,
+					s: sb,
+					len: 2 * SWEEP_RADIUS,
+					lat: 0,
+					half: SWEEP_RADIUS,
+					amp: Math.max(1, half(sb + SWEEP_RADIUS) - SWEEP_EDGE),
+					period: SWEEP_PERIOD,
+					phase: base - b * SWEEP_LAG,
+				});
+			}
+			gate = true;
+			break;
+		}
+	}
+
+	// Pads where a corner opens onto a straight, mostly on the track-out side.
+	const wantPads = L >= 1150 ? 3 : 2;
+	let pads = out.filter((f) => f.kind === Feature.Pad).length;
+	const exits = findCorners(track, 1 / 70)
+		.filter((c) => c.angle > 0.5)
+		.map((c) => ({ c, s: (c.b + 1) * sp + 6, straight: 0 }));
+	for (const [minStraight, kLim] of PAD_FITS) {
+		for (const e of exits) {
+			let d = 0;
+			while (
+				d < 200 &&
+				Math.abs(track.curvature[idx(e.s + d)] as number) < kLim
+			)
+				d += sp;
+			e.straight = d;
+		}
+		exits.sort((a, b) => b.straight - a.straight || a.s - b.s);
+		for (const e of exits) {
+			if (pads >= wantPads) break;
+			if (e.straight < minStraight || !take(e.s, e.s + PAD_LEN)) continue;
+			const side = rng() < 0.65 ? -e.c.dir : e.c.dir;
+			add({
+				kind: Feature.Pad,
+				s: e.s,
+				len: PAD_LEN,
+				lat: side * (0.25 + 0.2 * rng()) * half(e.s),
+				half: PAD_HALF,
+				side: e.c.dir,
+			});
+			pads++;
+		}
+	}
+
+	// Never a lap without a pad: fall back to any gentle stretch.
+	for (const [ahead, kLim] of [
+		[25, 1 / 70],
+		[10, 1 / 45],
+	] as const) {
+		for (let q = 0; q < n && pads === 0; q += Math.max(1, Math.round(5 / sp))) {
+			const s = q * sp;
+			if (maxK(s, -5, ahead) > kLim || !take(s, s + PAD_LEN)) continue;
+			add({ kind: Feature.Pad, s, len: PAD_LEN, lat: 0, half: PAD_HALF });
+			pads++;
+		}
+	}
+
+	// Oil on gentle road, somewhere across the lane.
+	const wantOil = L >= 1250 ? 2 : 1;
+	let oil = 0;
+	const off = Math.floor(rng() * n);
+	for (
+		let q = 0;
+		q < n && oil < wantOil;
+		q += Math.max(1, Math.round(7 / sp))
+	) {
+		const s = ((off + q) % n) * sp;
+		if (maxK(s, -15, 15) > 1 / 90) continue;
+		if (!take(s, s + OIL_LEN)) continue;
+		add({
+			kind: Feature.Oil,
+			s,
+			len: OIL_LEN,
+			lat: (rng() * 2 - 1) * 0.4 * half(s),
+			half: OIL_HALF,
+		});
+		oil++;
+	}
+
+	out.sort((a, b) => a.s - b.s);
+	return out;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Queries                                                                   */
+
+/** Kind of the zone feature (pad, mud, oil) under track point (s, lat), or 0. */
+export function surfaceAt(track: Track, s: number, lat: number): number {
+	const fs = trackFeatures(track);
+	const L = track.length;
+	for (let i = 0; i < fs.length; i++) {
+		const f = fs[i] as TrackFeature;
+		if (f.kind === Feature.Sweeper) continue;
+		if (mod(s - f.s, L) < f.len && Math.abs(lat - f.lat) < f.half)
+			return f.kind;
+	}
+	return 0;
+}
+
+/** Lateral offset of a sweeper's bumper at `tick`: an eased swing with a dwell at each end. */
+export function sweeperLat(f: TrackFeature, tick: number): number {
+	const u = mod(tick + f.phase, f.period) / f.period;
+	const tri = u < 0.5 ? 4 * u - 1 : 3 - 4 * u;
+	return f.lat + f.amp * sin((tri * PI) / 2);
+}
+
+/** Is s where a trick press counts (just before a jump's lip to a little past it)? */
+export function inJump(track: Track, s: number): boolean {
+	const L = track.length;
+	for (const j of track.jumps)
+		if (mod(s - (j.s - TRICK_LEAD), L) < TRICK_LEAD + TRICK_TRAIL) return true;
+	return false;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Kart effects (called from world.ts)                                       */
+
+/**
+ * A Drift press this tick: start a trick if the kart is at a jump lip (on
+ * the ramp, or just off it). Returns true if it did.
+ */
+export function tryTrick(track: Track, k: KartState): boolean {
+	if (k.trick !== 0 || k.air > TRICK_AIR || k.grace > 0) return false;
+	if (!inJump(track, k.s)) return false;
+	k.trick = 1;
+	return true;
+}
+
+/** The kart touched down after `air` ticks in the air: a trick pays out if the flight was long enough. */
+export function landTrick(k: KartState, air: number): void {
+	if (k.trick > 0 && air >= TRICK_MIN_AIR && k.hit === 0)
+		k.boost = Math.max(k.boost, TRICK_BOOST_TICKS);
+	k.trick = 0;
+}
+
+/**
+ * A grounded kart on a pad: tops up the boost. Returns the forward kick
+ * (m/s) to add, only on first touch.
+ */
+export function touchPad(k: KartState): number {
+	if (k.grace > 0) return 0;
+	const kick = k.boost < PAD_BOOST_TICKS - 10 ? PAD_KICK : 0;
+	k.boost = Math.max(k.boost, PAD_BOOST_TICKS);
+	return kick;
+}
+
+/** A grounded kart on oil at `speed` (m/s): starts a slide unless already sliding or crawling. */
+export function touchOil(k: KartState, speed: number): void {
+	if (k.slip !== 0 || k.grace > 0 || speed <= OIL_MIN_SPEED) return;
+	// The tail swings away from the way the kart was steering (or off the patch's centre).
+	const dir =
+		k.steer > 0.05 ? -1 : k.steer < -0.05 ? 1 : k.lateral >= 0 ? 1 : -1;
+	k.slip = dir * OIL_TICKS;
+}
+
+/** Extra yaw rate (rad/s, + = right) of an oil slide: swings out, then back to the old heading. */
+export function slipYaw(k: KartState): number {
+	if (k.slip === 0) return 0;
+	const left = Math.abs(k.slip);
+	const u = 1 - left / OIL_TICKS;
+	return Math.sign(k.slip) * OIL_SPIN * cos(PI * u);
+}
+
+/** Mud: forward speed vf pulled down toward the mud cap. */
+export function mudSpeed(vf: number): number {
+	const cap = VMAX * MUD_VMAX;
+	return vf > cap ? Math.max(cap, vf - MUD_DRAG * DT) : vf;
+}
+
+/**
+ * Sweeper bumpers vs karts (after kart-kart contact, before the walls). A
+ * bumper is solid: a kart is pushed out of it and knocked aside (sideways
+ * shove plus the bumper's own motion, some forward speed lost, a short slide)
+ * rather than stopped dead, so a head-on hit costs about a second.
+ */
+export function stepSweepers(world: World, track: Track): void {
+	const fs = trackFeatures(track);
+	for (let i = 0; i < fs.length; i++) {
+		const f = fs[i] as TrackFeature;
+		if (f.kind !== Feature.Sweeper) continue;
+		const lat = sweeperLat(f, world.tick);
+		const vlat = (sweeperLat(f, world.tick + 1) - lat) * TICK_RATE;
+		sampleTrack(track, f.s + f.len / 2, S);
+		const bx = S.x + S.rx * lat;
+		const by = S.y + S.ry * lat;
+		const bz = S.z + S.rz * lat;
+		const minD = KART_R + f.half;
+		for (const k of world.karts) {
+			const dy = k.y - by;
+			if (dy > 1.6 || dy < -1.6) continue;
+			const dx = k.x - bx;
+			const dz = k.z - bz;
+			const d2 = dx * dx + dz * dz;
+			if (d2 >= minD * minD) continue;
+			const d = Math.sqrt(d2);
+			const ux = d > 1e-6 ? dx / d : S.rx;
+			const uz = d > 1e-6 ? dz / d : S.rz;
+			k.x = bx + ux * minD;
+			k.z = bz + uz * minD;
+			// Which side of the bumper the kart goes (ties: the way the bumper moves).
+			const across = ux * S.rx + uz * S.rz;
+			const side = across > 0.05 ? 1 : across < -0.05 ? -1 : vlat >= 0 ? 1 : -1;
+			const vt = k.vx * S.tx + k.vz * S.tz;
+			const vr = k.vx * S.rx + k.vz * S.rz;
+			const into = (vlat - vr) * side + Math.max(0, -(k.vx * ux + k.vz * uz));
+			if (into <= 0.5) continue;
+			const fresh = k.slip === 0 && k.grace === 0;
+			const nt = fresh ? vt * SWEEP_KEEP : vt;
+			const nr = vlat + side * SWEEP_SHOVE;
+			k.vx += S.tx * (nt - vt) + S.rx * (nr - vr);
+			k.vz += S.tz * (nt - vt) + S.rz * (nr - vr);
+			if (into > k.bump) k.bump = into;
+			if (!fresh) continue;
+			k.slip = side * OIL_TICKS;
+			k.drift = 0;
+			k.driftLevel = 0;
+			k.driftCharge = 0;
+			k.driftGap = 0;
+			k.driftTurn = 0;
+			k.driftLock = 1;
+		}
+	}
+}
+
+/* ------------------------------------------------------------------------ */
+/* Bots                                                                      */
+
+/**
+ * Where a bot aims across the road with the features in mind: onto a pad it
+ * can reach, around oil and mud (or straight through mud on a boost that
+ * lasts), and clear of a sweeper's predicted position when it gets there.
+ */
+export function botFeatureLat(
+	world: World,
+	track: Track,
+	k: KartState,
+	skill: number,
+	lat: number,
+	half: number,
+	fwd: number,
+): number {
+	const fs = trackFeatures(track);
+	const seed = track.seed | 0;
+	const lap = Math.max(0, k.lap);
+	const v = Math.max(fwd, 8);
+	let sweep = -1;
+	for (let i = 0; i < fs.length; i++) {
+		const f = fs[i] as TrackFeature;
+		const ds = deltaS(track, k.s, f.s);
+		const end = ds + f.len;
+		if (end < 0 || ds > 45) continue;
+		const heed =
+			hash01(seed * 131 + i + 977 * lap, k.id, 0xfe) < 0.4 + 0.6 * skill;
+		if (f.kind === Feature.Pad) {
+			if (ds > 4 && heed && Math.abs(f.lat - lat) < 5) lat = f.lat;
+		} else if (f.kind === Feature.Mud) {
+			// A boost that outlasts the mud: cut through it.
+			if (k.boost * DT * v > end + 4 && heed) {
+				lat = clamp(f.lat, -half, half);
+				continue;
+			}
+			if (ds > 30 || !heed) continue;
+			if (Math.abs(lat - f.lat) < f.half + 2.4)
+				lat = f.lat - Math.sign(f.lat || 1) * (f.half + 2.6);
+		} else if (f.kind === Feature.Oil) {
+			if (ds > 32 || ds < 1 || !heed) continue;
+			if (Math.abs(lat - f.lat) < f.half + 1.1) {
+				const l = f.lat - (f.half + 1.6);
+				const r = f.lat + (f.half + 1.6);
+				const goL =
+					l > -half && (Math.abs(l - lat) <= Math.abs(r - lat) || r > half);
+				lat = goL ? l : r;
+			}
+		} else if (f.kind === Feature.Sweeper) {
+			// Only the nearest bumper steers; the next one vetoes a side it blocks.
+			if (ds < 2 || ds > 40 || !heed || sweep >= 0) continue;
+			sweep = i;
+			const next = fs[(i + 1) % fs.length] as TrackFeature;
+			const nds = deltaS(track, k.s, next.s);
+			const [lo, hi] = sweptBy(world, f, ds, v);
+			if (lat <= lo || lat >= hi) continue;
+			const [nlo, nhi] =
+				next.kind === Feature.Sweeper && nds > ds
+					? sweptBy(world, next, nds, v)
+					: [0, 0];
+			// Pass on the side nearer the kart (a steady choice), if it has room.
+			const near =
+				Math.abs(lo - k.lateral) <= Math.abs(hi - k.lateral) ? lo : hi;
+			const other = near === lo ? hi : lo;
+			const ok = (x: number) => x > -half && x < half;
+			const clear = (x: number) => ok(x) && (x <= nlo || x >= nhi);
+			lat = clear(near) ? near : clear(other) ? other : ok(near) ? near : other;
+		}
+	}
+	return lat;
+}
+
+/** Lateral span a sweeper bumper sweeps while a kart `ds` m away at `v` m/s gets there, widened by a kart. */
+function sweptBy(
+	world: World,
+	f: TrackFeature,
+	ds: number,
+	v: number,
+): [number, number] {
+	const at = world.tick + Math.round((ds / v) * TICK_RATE);
+	const p = sweeperLat(f, at - BOT_SWEEP_SPAN);
+	const q = sweeperLat(f, at + BOT_SWEEP_SPAN);
+	const room = f.half + KART_R + 1;
+	return [Math.min(p, q) - room, Math.max(p, q) + room];
+}
+
+/**
+ * Feature buttons for a bot: a trick press just after leaving a jump's lip,
+ * and a held Tailwind fired just before a mud cut it means to take.
+ */
+export function botFeatureButtons(
+	world: World,
+	track: Track,
+	k: KartState,
+	skill: number,
+): number {
+	const seed = track.seed | 0;
+	let b = 0;
+	if (
+		k.trick === 0 &&
+		k.air >= 2 &&
+		k.air <= 6 &&
+		(k.buttons & Button.Drift) === 0 &&
+		inJump(track, k.s) &&
+		hash01(seed, Math.floor(world.tick / 60), k.id + 0x7c) < 0.35 + 0.6 * skill
+	)
+		b |= Button.Drift;
+	if (
+		world.items &&
+		world.phase === "racing" &&
+		k.item === Item.Tailwind &&
+		k.itemRoll === 0 &&
+		k.boost === 0 &&
+		k.hit === 0
+	) {
+		const fs = trackFeatures(track);
+		for (let i = 0; i < fs.length; i++) {
+			const f = fs[i] as TrackFeature;
+			if (f.kind !== Feature.Mud) continue;
+			const ds = deltaS(track, k.s, f.s);
+			if (
+				ds > 8 &&
+				ds < 22 &&
+				hash01(seed, i + 977 * Math.max(0, k.lap), k.id + 0x3d) < skill
+			)
+				b |= Button.Item;
+		}
+	}
+	return b;
+}
