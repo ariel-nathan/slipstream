@@ -4,6 +4,7 @@ import type {
 	Profile,
 	RoomKind,
 } from "../../src/net/cloud-api.ts";
+import { cleanLooks as cleanSharedLooks } from "../../src/net/looks.ts";
 import { cleanName } from "../../src/net/protocol.ts";
 import type { RaceResult } from "../../src/server/room.ts";
 import type { Env } from "./env.ts";
@@ -30,19 +31,16 @@ interface AccountRow {
 }
 
 const RECENT = 10;
-/** Looks are stored as opaque JSON until the Looks type lands on main. */
-const MAX_LOOKS_BYTES = 512;
 
 /**
- * Validate kart looks: any JSON object up to MAX_LOOKS_BYTES.
- * TODO: switch to the shared Looks validator once kart customization lands.
+ * Validate kart looks with the shared validator (unknown fields dropped,
+ * values clamped). undefined = not given or not an object; null = clear.
  */
 export function cleanLooks(raw: unknown): string | null | undefined {
 	if (raw === undefined) return undefined;
 	if (raw === null) return null;
-	if (typeof raw !== "object" || Array.isArray(raw)) return undefined;
-	const s = JSON.stringify(raw);
-	return s.length <= MAX_LOOKS_BYTES ? s : undefined;
+	const looks = cleanSharedLooks(raw);
+	return looks ? JSON.stringify(looks) : undefined;
 }
 
 export async function createAccount(

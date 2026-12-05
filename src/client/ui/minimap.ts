@@ -17,7 +17,6 @@ export class Minimap {
 	private ox = 0;
 	private oz = 0;
 	private track: Track | null = null;
-	private colors: string[] = [];
 	/** CSS size, tracked by ResizeObserver so draw() never forces layout. */
 	private css = 0;
 
@@ -26,7 +25,6 @@ export class Minimap {
 		this.el.className = "minimap";
 		this.ctx = this.el.getContext("2d") as CanvasRenderingContext2D;
 		this.base = document.createElement("canvas");
-		for (let i = 0; i < 12; i++) this.colors.push(kartColor(i));
 		new ResizeObserver((entries) => {
 			const r = entries[0]?.contentRect;
 			if (r) this.css = Math.round(r.width);
@@ -117,7 +115,7 @@ export class Minimap {
 				const y = k.z * this.scale + this.oz;
 				c.beginPath();
 				c.arc(x, y, (isLocal ? 5 : 3.3) * d, 0, Math.PI * 2);
-				c.fillStyle = isLocal ? "#ffffff" : (this.colors[k.id % 12] as string);
+				c.fillStyle = isLocal ? "#ffffff" : kartColor(k.id);
 				c.fill();
 				c.lineWidth = (isLocal ? 2.5 : 1.2) * d;
 				c.strokeStyle = isLocal ? "#11d8ff" : "rgba(6, 9, 20, 0.8)";

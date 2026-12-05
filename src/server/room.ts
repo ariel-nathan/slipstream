@@ -38,6 +38,7 @@
  * the authoritative result of every race through `onResult`.
  */
 
+import type { Looks } from "../net/looks.ts";
 import {
 	botName,
 	botSkill,
@@ -153,6 +154,8 @@ interface Player {
 	conn: Connection;
 	name: string;
 	identity: string | null;
+	/** Cosmetic looks sent with Join (already cleaned), relayed in RaceInfo. */
+	looks: Looks | null;
 	/** Seat in the current race, -1 = spectating. */
 	kart: number;
 	/** Buffered inputs by tick. */
@@ -180,6 +183,8 @@ export class Room {
 	/** Who took each seat this race (kept when they leave), for RaceResult. */
 	private starters: (Player | null)[] = [];
 	private names: string[] = [];
+	/** Looks per seat this race (kept when a bot takes over a seat). */
+	private looks: (Looks | null)[] = [];
 	private applied: Input[] = [];
 	private readonly players: Player[] = [];
 	private nextPlayerId = 1;
@@ -247,6 +252,7 @@ export class Room {
 				watch: p.watch,
 				kart: p.kart,
 				ping: p.ping,
+				looks: p.looks,
 			})),
 			lastRace: this.lastReplay?.raceId ?? -1,
 		};
@@ -275,6 +281,7 @@ export class Room {
 						identity?.name ?? m.name,
 						m.time,
 						identity?.id ?? null,
+						m.looks ?? null,
 					);
 				return;
 			}
@@ -377,12 +384,14 @@ export class Room {
 		name: string,
 		time: number,
 		identity: string | null,
+		looks: Looks | null,
 	): Player {
 		const p: Player = {
 			id: this.nextPlayerId++,
 			conn,
 			name,
 			identity,
+			looks,
 			kart: -1,
 			inputs: new Map(),
 			last: { ...NEUTRAL_INPUT },
@@ -440,6 +449,7 @@ export class Room {
 		this.seats[kart] = p;
 		this.starters[kart] = p;
 		this.names[kart] = p.name;
+		this.looks[kart] = p.looks;
 	}
 
 	// ------------------------------------------------------------ lobby
@@ -651,6 +661,7 @@ export class Room {
 			items: this.world.items,
 			spectators: this.players.filter((o) => o.kart < 0).map((o) => o.name),
 			laps: this.world.laps,
+			looks: [...this.looks],
 		};
 	}
 
@@ -727,6 +738,7 @@ export class Room {
 		this.seats = new Array(this.kartCount).fill(null);
 		this.starters = new Array(this.kartCount).fill(null);
 		this.names = Array.from({ length: this.kartCount }, (_, k) => botName(k));
+		this.looks = new Array(this.kartCount).fill(null);
 		this.applied = Array.from({ length: this.kartCount }, () => ({
 			...NEUTRAL_INPUT,
 		}));

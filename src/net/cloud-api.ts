@@ -24,7 +24,7 @@ export interface MatchSummary {
 export interface Profile {
 	id: string;
 	name: string;
-	/** Kart looks, validated as a small JSON value. */
+	/** Kart looks (validated server-side with cleanLooks from src/net/looks.ts). */
 	looks: unknown;
 	/** At least one passkey guards this account. */
 	secured: boolean;

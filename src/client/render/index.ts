@@ -21,6 +21,7 @@
 //   camera.ts     chase + orbit camera
 //   sky.ts        gradient dome, sun disc, flat clouds
 import * as THREE from "three/webgpu";
+import type { Looks } from "../../net/looks.ts";
 import type { KartView, Track } from "../../sim/index.ts";
 import type { Tier } from "../quality.ts";
 import { trackEnv } from "../theme.ts";
@@ -82,6 +83,11 @@ export interface RenderFrame {
 	 * (replay broadcast shots). `focus` still names the kart for effects.
 	 */
 	camera?: CameraShot | null;
+	/**
+	 * Optional: cosmetic looks per kart (index as `karts`). Missing entries
+	 * draw the classic kart in its id colour.
+	 */
+	looks?: readonly Looks[];
 }
 
 /** A fixed camera pose for one frame: position, look-at point, FOV (degrees). */
@@ -205,7 +211,7 @@ export async function createRenderer(
 	camera.far = SKY_RADIUS * 1.2;
 	camera.updateProjectionMatrix();
 
-	const karts = createKarts(mats.paint);
+	const karts = createKarts(mats.kart);
 	scene.add(karts.group);
 	const items = createItems(mats.paint);
 	scene.add(items.group);
@@ -552,7 +558,15 @@ export async function createRenderer(
 			impacts.advance(debug?.impactHold ? 0 : dt);
 			const adt = dt * impacts.animScale;
 			animTime += adt;
-			karts.update(frame.karts, dt, animTime, particles, impacts.animScale);
+			karts.update(
+				frame.karts,
+				dt,
+				animTime,
+				particles,
+				impacts.animScale,
+				frame.looks,
+			);
+
 			items.update(frame.items ?? null, w.track, animTime, particles);
 			particles.update(adt, camera.position);
 			if (!k) {

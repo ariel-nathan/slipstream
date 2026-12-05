@@ -9,6 +9,7 @@
  * cloud/api.ts) rooms live on the cloud Worker instead, and every join
  * carries a signed ticket naming the account.
  */
+import type { Looks } from "../net/looks.ts";
 import { roomRules } from "../net/protocol.ts";
 import type { NetSession } from "../net/session.ts";
 import { cloud } from "./cloud/api.ts";
@@ -127,6 +128,8 @@ export interface JoinOptions {
 	name: string;
 	/** Items on, used only if the room is new. */
 	items: boolean;
+	/** Cosmetic looks, shown to everyone in the room. */
+	looks?: Looks;
 }
 
 export interface Joined {

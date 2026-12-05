@@ -2,6 +2,7 @@
  * App shell: boot, title over a live attract race, race → results loop,
  * pause and settings. Talks to the sim only through Session and Renderer.
  */
+import { type Looks, PAINTS, raceLooks } from "../net/looks.ts";
 import type { NetSession, Session } from "../net/session.ts";
 import {
 	Button,
@@ -34,6 +35,7 @@ import {
 import { Controls, type MenuAction } from "./input/index.ts";
 import { Rumble } from "./input/rumble.ts";
 import { ItemFx } from "./itemfx.ts";
+import { loadLooks, saveLooks } from "./looks.ts";
 import {
 	deviceInfo,
 	immersive,
@@ -50,11 +52,14 @@ import {
 	RoomError,
 	roomErrorText,
 } from "./online.ts";
+import { setKartPaints } from "./render/colors.ts";
 import type { ImpactKind, Renderer } from "./render/index.ts";
 import { type ReplayFrame, ReplayViewer } from "./replay/index.ts";
+import { showroomKart, showroomShot } from "./showroom.ts";
 import { trackTitle } from "./theme.ts";
 import { ControlsPanel } from "./ui/controls.ts";
 import { formatTime, ordinal } from "./ui/dom.ts";
+import { GarageScreen } from "./ui/garage.ts";
 import { Hud, type StartResult } from "./ui/hud.ts";
 import { LobbyScreen } from "./ui/lobby.ts";
 import { driverName, driverNames } from "./ui/names.ts";
@@ -108,6 +113,10 @@ const ui = document.getElementById("ui") as HTMLDivElement;
 
 const settings: Settings = loadSettings();
 root.classList.toggle("calm", settings.calm);
+/** The player's kart looks (edited in place by the garage). */
+const playerLooks: Looks = loadLooks();
+/** Bumped whenever playerLooks changes (invalidates the race looks cache). */
+let looksVersion = 0;
 lockGestures();
 linkWebApp();
 const graphics = new Graphics(
@@ -193,6 +202,7 @@ controlsPanel.onChange = (key) => {
 	controls.setBindings(settings.bindings);
 	setGlyphBindings(settings.bindings);
 };
+const garage = new GarageScreen(playerLooks);
 const onlineScreen = new OnlineScreen();
 const lostScreen = new LostScreen();
 const roomMenus = new RoomMenus(pause, results);
@@ -206,6 +216,7 @@ ui.append(
 	replayScreen.el,
 	pause.el,
 	settingsScreen.el,
+	garage.el,
 	onlineScreen.el,
 	lostScreen.el,
 	toasts.el,
@@ -218,6 +229,7 @@ function refreshGlyphs() {
 	title.setDevice(d);
 	setMenuHint(pause.hint, d, "resume");
 	setMenuHint(settingsScreen.hint, d, "back");
+	garage.setDevice(d);
 	replayScreen.setDevice(d);
 	controlsPanel.refresh();
 }
@@ -267,6 +279,7 @@ try {
 		karts: KARTS,
 		name: settings.name,
 		items: settings.items,
+		looks: playerLooks,
 	});
 	renderer = await createRenderer(canvas, session.track, {
 		quality: graphics.tier,
@@ -292,7 +305,7 @@ graphics.attach(renderer, renderer.capabilities?.software === true);
 
 /** "lobby": an online room's waiting room, over its bots-only preview race. */
 type Mode = "title" | "race" | "results" | "replay" | "lobby";
-type Overlay = "pause" | "settings" | "online" | "lost" | null;
+type Overlay = "pause" | "settings" | "online" | "lost" | "garage" | null;
 let mode: Mode = "title";
 let overlay: Overlay = null;
 let settingsFrom: "title" | "pause" = "title";
@@ -315,6 +328,7 @@ let resultsTick = -1;
 /** Who raced in the race the results describe, and where (for its replay). */
 let resultsNames: string[] = [];
 let resultsLocal = -1;
+let resultsLooks: Looks[] = [];
 let resultsTrack: Track = session.track;
 /** The last race's replay (kept in memory only while its results are up). */
 let replay: ReplayViewer | null = null;
@@ -414,6 +428,7 @@ function setSeed(next: number) {
 
 function activeScreen(): Screen | null {
 	if (overlay === "settings") return settingsScreen;
+	if (overlay === "garage") return garage;
 	if (overlay === "pause") return pause;
 	if (overlay === "online") return onlineScreen;
 	if (overlay === "lost") return lostScreen;
@@ -545,6 +560,61 @@ function closeSettings() {
 	}
 }
 
+// ---- Garage -----------------------------------------------------------------
+
+/** Turntable angle of the garage kart (radians) and its speed (rad/s). */
+let garageSpin = 0;
+let garageTurn = 0.45;
+const garageKart = emptyKartView();
+
+function openGarage() {
+	if (mode !== "title" || overlay) return;
+	overlay = "garage";
+	garageSpin = 0;
+	title.hide();
+	garage.set(playerLooks);
+	garage.show();
+}
+
+function closeGarage() {
+	if (overlay !== "garage") return;
+	saveLooks(playerLooks);
+	overlay = null;
+	garage.hide();
+	title.show(false);
+	title.garage.focus();
+}
+
+garage.onChange = () => {
+	looksVersion++;
+	saveLooks(playerLooks);
+};
+garage.onSpin = (rad) => {
+	garageSpin += rad;
+};
+garage.done.addEventListener("click", closeGarage);
+title.garage.addEventListener("click", openGarage);
+
+/** Looks cache for the live race: every kart's looks, bots from the seed. */
+let looksKey = "";
+let looksRoster: unknown = null;
+let liveLooks: Looks[] = [];
+function currentLooks(n: number): Looks[] {
+	const roster = session.roster;
+	const mine = session.spectating ? -1 : session.localKart;
+	const key = `${session.track.seed}|${n}|${mine}|${looksVersion}`;
+	if (key === looksKey && roster === looksRoster) return liveLooks;
+	looksKey = key;
+	looksRoster = roster;
+	const given = Array.from({ length: n }, (_, i) => roster?.[i]?.looks ?? null);
+	// Our own kart always shows the garage's current looks.
+	if (mine >= 0 && mine < n) given[mine] = playerLooks;
+	liveLooks = raceLooks(session.track.seed, n, given);
+	return liveLooks;
+}
+/** Looks whose colours the UI (minimap, results, replay) currently shows. */
+let paintedLooks: Looks[] | null = null;
+
 // ---- Online rooms ---------------------------------------------------------
 
 function openOnline() {
@@ -610,6 +680,7 @@ const opts = (name: string) => ({
 	karts: KARTS,
 	name,
 	items: settings.items,
+	looks: playerLooks,
 });
 onlineScreen.onCreate = () =>
 	void goOnline("Creating a room…", (name) => createRoom(opts(name)));
@@ -731,7 +802,12 @@ async function leaveRoom() {
 	toasts.reset();
 	const { createLocalSession } = await import("../net/session.ts");
 	swapSession(
-		await createLocalSession({ seed, karts: KARTS, name: settings.name }),
+		await createLocalSession({
+			seed,
+			karts: KARTS,
+			name: settings.name,
+			looks: playerLooks,
+		}),
 	);
 	writeSeed(seed);
 	lostScreen.hide();
@@ -807,6 +883,7 @@ function showResults() {
 	resultsTick = -1;
 	resultsNames = names.slice();
 	resultsLocal = session.spectating ? -1 : session.localKart;
+	resultsLooks = currentLooks(lastWorld?.karts.length ?? KARTS);
 	resultsTrack = track;
 	results.replay.hidden = !session.fetchReplay;
 	hud.show(false);
@@ -1031,10 +1108,16 @@ controls.onAction = (a: MenuAction, device) => {
 		return;
 	}
 	// Screen-specific gamepad shortcuts: only the replay has any.
+	if (overlay === "garage") {
+		if (a === "faceX") garage.random.click();
+		if (a === "shoulderL" || a === "shoulderR")
+			garageSpin += a === "shoulderL" ? -0.6 : 0.6;
+	}
 	if (a === "faceX" || a === "faceY" || a === "shoulderL" || a === "shoulderR")
 		return;
 	if (a === "pause") {
 		if (overlay === "settings") closeSettings();
+		else if (overlay === "garage") closeGarage();
 		else if (overlay === "pause") resume();
 		else if (overlay === "online") closeOnline();
 		else if (mode === "race") openPause();
@@ -1044,6 +1127,7 @@ controls.onAction = (a: MenuAction, device) => {
 	if (!screen) return;
 	if (a === "back") {
 		if (overlay === "settings") closeSettings();
+		else if (overlay === "garage") closeGarage();
 		else if (overlay === "pause") resume();
 		else if (overlay === "online") closeOnline();
 		else if (mode === "lobby" && !overlay) lobbyScreen.unready();
@@ -1232,6 +1316,18 @@ if (new URLSearchParams(location.search).has("debug"))
 			tracker,
 			startRace,
 			goTitle,
+			garage,
+			openGarage,
+			closeGarage,
+			/** Garage turntable: set the angle and speed (screenshots). */
+			spin(angle: number, speed = 0) {
+				garageSpin = angle;
+				garageTurn = speed;
+			},
+			/** The player's looks (edit via the garage to persist). */
+			looks: playerLooks,
+			/** Every kart's looks in the live race. */
+			raceLooks: () => currentLooks(lastWorld?.karts.length ?? KARTS),
 			/** The replay being watched (or last watched), if any. */
 			replay: () => replay,
 			enterReplay,
@@ -1339,21 +1435,47 @@ function frame(now: number) {
 		focus = orbit ? -1 : attractFocus;
 	}
 	if (mode === "replay") focus = rf?.shot?.target ?? (orbit ? -1 : local);
-	const shown = rf ? rf.views : views;
+	const inGarage = overlay === "garage";
+	let shown = rf ? rf.views : views;
+	const shownLooks = rf ? resultsLooks : currentLooks(n);
+	if (shownLooks !== paintedLooks) {
+		paintedLooks = shownLooks;
+		setKartPaints(shownLooks.map((l) => PAINTS[l.paint] ?? 0xffffff));
+	}
 	const ghostView =
 		fresh && mode === "race" && !spectating
 			? ghost.frame(curr, track, local, alpha, settings.ghost)
 			: null;
-	renderer.render({
-		karts: shown,
-		focus,
-		dt,
-		ghost: ghostView,
-		items: rf
-			? { prev: rf.prev, curr: rf.curr, alpha: rf.alpha }
-			: { prev, curr, alpha },
-		camera: rf?.shot?.pose ?? null,
-	});
+	if (inGarage) {
+		// Garage: only the player's kart, parked and turning on the grid.
+		garageSpin += dt * garageTurn;
+		shown = [showroomKart(track, garageSpin, garageKart)];
+		focus = 0;
+		renderer.render({
+			karts: shown,
+			focus,
+			dt,
+			looks: [playerLooks],
+			camera: showroomShot(
+				track,
+				garageKart,
+				garage.freeRect(),
+				innerWidth,
+				innerHeight,
+			),
+		});
+	} else
+		renderer.render({
+			karts: shown,
+			focus,
+			dt,
+			ghost: ghostView,
+			items: rf
+				? { prev: rf.prev, curr: rf.curr, alpha: rf.alpha }
+				: { prev, curr, alpha },
+			camera: rf?.shot?.pose ?? null,
+			looks: shownLooks,
+		});
 
 	// Attract mode loops forever.
 	if (mode === "title") {

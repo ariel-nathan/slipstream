@@ -53,6 +53,7 @@ function button(
 export class TitleScreen extends Screen {
 	readonly race = button("Race", "btn btn-primary", true);
 	readonly online = button("Online", "btn btn-ghost");
+	readonly garage = button("Garage", "btn btn-ghost");
 	readonly newTrack = button("New track", "btn btn-ghost");
 	readonly settings = button("Settings", "btn btn-ghost");
 	readonly share = h(
@@ -94,6 +95,7 @@ export class TitleScreen extends Screen {
 					{ class: "title-actions", "data-row": "" },
 					this.race,
 					this.online,
+					this.garage,
 					this.newTrack,
 					this.settings,
 				),
@@ -152,6 +154,8 @@ export class TitleScreen extends Screen {
 	setReady(ready: boolean): void {
 		this.race.disabled = !ready;
 		this.online.disabled = !ready;
+		this.garage.disabled = !ready;
+
 		this.newTrack.disabled = !ready;
 		this.el.classList.toggle("loading", !ready);
 	}

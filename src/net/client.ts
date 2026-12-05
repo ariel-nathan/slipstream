@@ -31,6 +31,7 @@ import {
 	type Track,
 	type World,
 } from "../sim/index.ts";
+import type { Looks } from "./looks.ts";
 import {
 	botSkill,
 	cleanName,
@@ -81,10 +82,14 @@ export interface RosterEntry {
 	name: string;
 	/** Driven by a bot (empty seat or disconnected player). */
 	bot: boolean;
+	/** The seat's player's looks; null for a bot seat (derive from the seed). */
+	looks: Looks | null;
 }
 
 export interface NetClientOptions {
 	name?: string;
+	/** Cosmetic looks sent with Join, relayed to everyone in the room. */
+	looks?: Looks;
 	/** Clock for ping timestamps (default performance.now). */
 	now?: () => number;
 }
@@ -213,6 +218,7 @@ export class NetClient {
 				type: Msg.Join,
 				name: cleanName(opts.name),
 				time: this.now(),
+				looks: opts.looks ?? null,
 			}),
 			true,
 		);
@@ -466,6 +472,7 @@ export class NetClient {
 		this.roster = race.names.map((name, i) => ({
 			name,
 			bot: (race.bots & (1 << i)) !== 0,
+			looks: race.looks[i] ?? null,
 		}));
 		if (race.raceId === this.raceId) return; // roster update only
 		this.raceId = race.raceId;

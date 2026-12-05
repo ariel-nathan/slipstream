@@ -1,212 +1,44 @@
 // Procedural low-poly karts: one instanced body mesh (chassis + driver) and
-// one instanced wheel mesh for all 12 karts. Paint comes from a per-instance
-// attribute, so all karts share one material/program. Also drives the kart
-// effects (sparks, smoke, flames, trails, bump puffs).
+// one instanced wheel mesh for all 12 karts. Looks (shape variants and
+// paints) come from per-instance data, so all karts share one material and
+// program (render/kartgeo.ts). Also drives the kart effects (sparks, smoke,
+// flames, trails, bump puffs).
 import * as THREE from "three/webgpu";
+import {
+	DEFAULT_LOOKS,
+	type Looks,
+	PAINTS,
+	sameLooks,
+	TRAILS,
+	VISORS,
+} from "../../net/looks.ts";
 import type { KartView } from "../../sim/index.ts";
-import { GeoBuilder, mat } from "./geom.ts";
-import { KART_PAINTS } from "./palette.ts";
+import {
+	BODY_FX,
+	type BodyFx,
+	bodyLook,
+	buildBody,
+	buildWheel,
+	numberMask,
+	REAR_R,
+	WHEELS,
+	wheelLook,
+} from "./kartgeo.ts";
 import type { Particles } from "./particles.ts";
 import { damp } from "./rng.ts";
 
 export const MAX_KARTS = 12;
+/** Floats per instance: look gate, primary + number mask, accent, helmet, visor. */
+const STRIDE = 20;
 
-const REAR_R = 0.27;
-const FRONT_R = 0.23;
-export const WHEELS: [number, number, number, number, boolean][] = [
-	// x (left +), y (axle height), z (forward +), radius, front?
-	[0.6, REAR_R, -0.62, REAR_R, false],
-	[-0.6, REAR_R, -0.62, REAR_R, false],
-	[0.56, FRONT_R, 0.66, FRONT_R, true],
-	[-0.56, FRONT_R, 0.66, FRONT_R, true],
-];
-
-export function buildBody(): THREE.BufferGeometry {
-	const b = new GeoBuilder();
-	// Chassis tray and frame.
-	b.add(new THREE.BoxGeometry(0.95, 0.1, 1.85), mat(0, 0.15, 0), "darkMetal");
-	b.add(
-		new THREE.CylinderGeometry(0.04, 0.04, 1.3, 5),
-		mat(0, REAR_R, -0.62, 0, 0, Math.PI / 2),
-		"darkMetal",
-	);
-	b.add(
-		new THREE.CylinderGeometry(0.035, 0.035, 1.2, 5),
-		mat(0, FRONT_R, 0.66, 0, 0, Math.PI / 2),
-		"darkMetal",
-	);
-	// Side pods (paint), chunky and rounded-looking.
-	for (const s of [-1, 1]) {
-		b.add(
-			new THREE.BoxGeometry(0.26, 0.22, 0.86),
-			mat(s * 0.5, 0.29, -0.02),
-			"paint",
-			{ paint: 1 },
-		);
-		b.add(
-			new THREE.BoxGeometry(0.2, 0.08, 0.7),
-			mat(s * 0.5, 0.43, -0.02),
-			"white",
-		);
-	}
-	// Nose cone + front bumper.
-	b.add(
-		new THREE.BoxGeometry(0.78, 0.24, 0.55),
-		mat(0, 0.29, 0.86, -0.18, 0, 0),
-		"paint",
-		{ paint: 1 },
-	);
-	b.add(
-		new THREE.BoxGeometry(0.5, 0.26, 0.04),
-		mat(0, 0.47, 0.73, -0.5, 0, 0),
-		"white",
-	);
-	b.add(
-		new THREE.BoxGeometry(1.25, 0.11, 0.16),
-		mat(0, 0.2, 1.1),
-		"paintShade",
-		{ paint: 1 },
-	);
-	// Seat.
-	b.add(new THREE.BoxGeometry(0.48, 0.1, 0.44), mat(0, 0.27, -0.22), "seat");
-	b.add(
-		new THREE.BoxGeometry(0.5, 0.56, 0.1),
-		mat(0, 0.52, -0.47, -0.25, 0, 0),
-		"seat",
-	);
-	// Steering column + wheel.
-	b.add(
-		new THREE.CylinderGeometry(0.025, 0.025, 0.48, 5),
-		mat(0, 0.45, 0.48, -0.85, 0, 0),
-		"darkMetal",
-	);
-	b.add(
-		new THREE.TorusGeometry(0.14, 0.03, 4, 10),
-		mat(0, 0.64, 0.3, -0.55, 0, 0),
-		"seat",
-	);
-	// Engine and exhausts.
-	b.add(
-		new THREE.BoxGeometry(0.46, 0.32, 0.34),
-		mat(0.12, 0.37, -0.78),
-		"darkMetal",
-	);
-	b.add(new THREE.BoxGeometry(0.2, 0.14, 0.2), mat(0.12, 0.6, -0.78), "metal");
-	for (const s of [-1, 1]) {
-		b.add(
-			new THREE.CylinderGeometry(0.055, 0.065, 0.36, 7),
-			mat(s * 0.16 - 0.04, 0.44, -1.0, Math.PI / 2 - 0.25, 0, 0),
-			"chrome",
-		);
-	}
-	// Rear bumper + spoiler.
-	b.add(
-		new THREE.BoxGeometry(1.32, 0.12, 0.14),
-		mat(0, 0.22, -1.04),
-		"paintShade",
-		{ paint: 1 },
-	);
-	for (const s of [-1, 1])
-		b.add(
-			new THREE.BoxGeometry(0.05, 0.36, 0.08),
-			mat(s * 0.36, 0.66, -0.98),
-			"darkMetal",
-		);
-	b.add(
-		new THREE.BoxGeometry(1.05, 0.05, 0.3),
-		mat(0, 0.86, -1.0, 0.12, 0, 0),
-		"paint",
-		{ paint: 1 },
-	);
-	for (const s of [-1, 1])
-		b.add(
-			new THREE.BoxGeometry(0.04, 0.16, 0.34),
-			mat(s * 0.54, 0.84, -1.0),
-			"white",
-		);
-	// Driver: suit (secondary paint), arms, gloves, helmet (primary paint) + visor.
-	b.add(
-		new THREE.CylinderGeometry(0.17, 0.22, 0.5, 8),
-		mat(0, 0.58, -0.25, -0.3, 0, 0),
-		"paint",
-		{ paint: 2 },
-	);
-	for (const s of [-1, 1]) {
-		b.add(
-			new THREE.CylinderGeometry(0.055, 0.06, 0.42, 6),
-			mat(s * 0.17, 0.66, 0.0, -1.15, 0, s * 0.25),
-			"paint",
-			{ paint: 2 },
-		);
-		b.add(
-			new THREE.IcosahedronGeometry(0.06, 0),
-			mat(s * 0.12, 0.66, 0.24),
-			"white",
-		);
-		b.add(
-			new THREE.BoxGeometry(0.11, 0.1, 0.36),
-			mat(s * 0.11, 0.3, 0.32, 0.2, 0, 0),
-			"paint",
-			{ paint: 2 },
-		);
-	}
-	b.add(
-		new THREE.CylinderGeometry(0.07, 0.08, 0.1, 6),
-		mat(0, 0.86, -0.3),
-		"skin",
-	);
-	b.add(
-		new THREE.SphereGeometry(0.22, 14, 10),
-		mat(0, 1.02, -0.27, 0, 0, 0, 1, 0.95, 1.05),
-		"paint",
-		{
-			paint: 1,
-			flat: false,
-		},
-	);
-	b.add(
-		new THREE.SphereGeometry(0.232, 12, 8, Math.PI / 2 - 1.0, 2.0, 1.0, 0.7),
-		mat(0, 1.0, -0.265, 0, 0, 0, 1, 0.95, 1.05),
-		"visor",
-		{ flat: false },
-	);
-	b.add(
-		new THREE.BoxGeometry(0.05, 0.03, 0.46),
-		mat(0, 1.235, -0.28, 0.12, 0, 0),
-		"white",
-	);
-	return b.build();
-}
-
-export function buildWheel(): THREE.BufferGeometry {
-	const b = new GeoBuilder();
-	b.add(
-		new THREE.CylinderGeometry(1, 1, 1, 12),
-		mat(0, 0, 0, 0, 0, Math.PI / 2),
-		"tyre",
-	);
-	b.add(
-		new THREE.CylinderGeometry(0.58, 0.58, 1.04, 8),
-		mat(0, 0, 0, 0, 0, Math.PI / 2),
-		"paint",
-		{ paint: 1 },
-	);
-	b.add(
-		new THREE.CylinderGeometry(0.22, 0.22, 1.1, 6),
-		mat(0, 0, 0, 0, 0, Math.PI / 2),
-		"chrome",
-	);
-	// Tread blocks so spinning reads at speed.
-	for (let k = 0; k < 8; k++) {
-		const a = (k / 8) * Math.PI * 2;
-		b.add(
-			new THREE.BoxGeometry(0.9, 0.16, 0.3),
-			mat(0, Math.cos(a) * 0.98, Math.sin(a) * 0.98, a, 0, 0),
-			"tyreSide",
-		);
-	}
-	return b.build();
-}
+/** Looks shown when the shell passes none: the classic kart in its id colour. */
+const FALLBACK: Looks[] = Array.from({ length: MAX_KARTS }, (_, i) => ({
+	...DEFAULT_LOOKS,
+	paint: i % 12,
+	helmetPaint: i % 12,
+	number: 0,
+	decal: 0,
+}));
 
 interface KartFx {
 	spin: number;
@@ -253,6 +85,8 @@ export interface KartRig {
 		 * and emitters; poses and velocity always use the real frame).
 		 */
 		anim?: number,
+		/** Looks per kart (index as `karts`); missing = classic kart in its id colour. */
+		looks?: readonly Looks[],
 	): void;
 	/** Queue a one-off effect on kart `i` (spawned on the next update). */
 	effect(i: number, kind: KartEffect): void;
@@ -277,28 +111,78 @@ const SPARK: [number, number, number][] = [
 	[3.0, 0.35, 2.6], // magenta
 ];
 
-export function createKarts(paintMat: THREE.Material): KartRig {
+/** One interleaved instance buffer holding every per-kart look attribute. */
+function lookBuffer(geo: THREE.BufferGeometry, count: number) {
+	const buf = new THREE.InstancedInterleavedBuffer(
+		new Float32Array(count * STRIDE),
+		STRIDE,
+	);
+	buf.setUsage(THREE.DynamicDrawUsage);
+	const at = (name: string, size: number, offset: number) =>
+		geo.setAttribute(
+			name,
+			new THREE.InterleavedBufferAttribute(buf, size, offset),
+		);
+	at("klook", 4, 0);
+	at("kpaint", 4, 4);
+	at("kaccent", 3, 8);
+	at("khelm", 3, 12);
+	at("kvisor", 3, 16);
+	return buf;
+}
+
+export function createKarts(kartMat: THREE.Material): KartRig {
 	const bodyGeo = buildBody();
 	const wheelGeo = buildWheel();
-	const bodyPaint = new Float32Array(MAX_KARTS * 3);
-	const wheelPaint = new Float32Array(MAX_KARTS * 4 * 3);
+	const bodyBuf = lookBuffer(bodyGeo, MAX_KARTS);
+	const wheelBuf = lookBuffer(wheelGeo, MAX_KARTS * 4);
 	const c = new THREE.Color();
-	for (let i = 0; i < MAX_KARTS; i++) {
-		c.setHex(KART_PAINTS[i] as number, THREE.SRGBColorSpace);
-		bodyPaint.set([c.r, c.g, c.b], i * 3);
+	/** Looks applied to each instance (copies), and per-kart derived data. */
+	const applied: (Looks | null)[] = new Array(MAX_KARTS).fill(null);
+	const trailRgb = Array.from({ length: MAX_KARTS }, () => new THREE.Color());
+	const bodyFx: BodyFx[] = Array.from(
+		{ length: MAX_KARTS },
+		() => BODY_FX[0] as BodyFx,
+	);
+	const rgb = (hex: number, out: Float32Array, o: number) => {
+		c.setHex(hex, THREE.SRGBColorSpace);
+		out[o] = c.r;
+		out[o + 1] = c.g;
+		out[o + 2] = c.b;
+	};
+	const write = (
+		out: Float32Array,
+		o: number,
+		look: readonly number[],
+		l: Looks,
+	) => {
+		out.set(look, o);
+		rgb(PAINTS[l.paint] ?? 0xffffff, out, o + 4);
+		out[o + 7] = numberMask(l.number);
+		rgb(PAINTS[l.accent] ?? 0xffffff, out, o + 8);
+		rgb(PAINTS[l.helmetPaint] ?? 0xffffff, out, o + 12);
+		rgb(VISORS[l.visor] ?? 0x1f2a4d, out, o + 16);
+	};
+	const applyLooks = (i: number, l: Looks) => {
+		const prev = applied[i];
+		if (prev && sameLooks(prev, l)) return;
+		applied[i] = { ...l };
+		write(bodyBuf.array as Float32Array, i * STRIDE, bodyLook(l), l);
+		const wl = wheelLook(l);
 		for (let w = 0; w < 4; w++)
-			wheelPaint.set([c.r, c.g, c.b], (i * 4 + w) * 3);
-	}
-	bodyGeo.setAttribute(
-		"paint",
-		new THREE.InstancedBufferAttribute(bodyPaint, 3),
-	);
-	wheelGeo.setAttribute(
-		"paint",
-		new THREE.InstancedBufferAttribute(wheelPaint, 3),
-	);
-	const bodies = new THREE.InstancedMesh(bodyGeo, paintMat, MAX_KARTS);
-	const wheels = new THREE.InstancedMesh(wheelGeo, paintMat, MAX_KARTS * 4);
+			write(wheelBuf.array as Float32Array, (i * 4 + w) * STRIDE, wl, l);
+		bodyBuf.needsUpdate = true;
+		wheelBuf.needsUpdate = true;
+		const t = TRAILS[l.trail] ?? -1;
+		trailRgb[i]?.setHex(
+			t < 0 ? (PAINTS[l.paint] ?? 0xffffff) : t,
+			THREE.SRGBColorSpace,
+		);
+		bodyFx[i] = BODY_FX[l.body] ?? (BODY_FX[0] as BodyFx);
+	};
+	for (let i = 0; i < MAX_KARTS; i++) applyLooks(i, FALLBACK[i] as Looks);
+	const bodies = new THREE.InstancedMesh(bodyGeo, kartMat, MAX_KARTS);
+	const wheels = new THREE.InstancedMesh(wheelGeo, kartMat, MAX_KARTS * 4);
 	for (const m of [bodies, wheels]) {
 		m.castShadow = true;
 		m.receiveShadow = true;
@@ -338,21 +222,24 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 		knock: 0,
 	}));
 	const vel = Array.from({ length: MAX_KARTS }, () => new THREE.Vector3());
-	const paintOf = (i: number) => {
-		c.setHex(KART_PAINTS[i % MAX_KARTS] as number, THREE.SRGBColorSpace);
-		return c;
-	};
 
 	const local = (m: THREE.Matrix4, x: number, y: number, z: number) =>
 		_p.set(x, y, z).applyMatrix4(m);
+	/** A random exhaust exit of kart `i` (world space, from `m`). */
+	const exhaust = (i: number, m: THREE.Matrix4) => {
+		const list = (bodyFx[i] as BodyFx).exhaust;
+		const e = list[Math.floor(Math.random() * list.length)] ?? [0, 0.46, -1.17];
+		return local(m, e[0], e[1], e[2]);
+	};
 
-	const update: KartRig["update"] = (karts, rdt, time, fx, anim = 1) => {
+	const update: KartRig["update"] = (karts, rdt, time, fx, anim = 1, looks) => {
 		const n = Math.min(karts.length, MAX_KARTS);
 		const sdt = Math.max(rdt, 1e-4);
 		const dt = rdt * anim;
 		for (let i = 0; i < n; i++) {
 			const k = karts[i] as KartView;
 			const s = state[i] as KartFx;
+			applyLooks(i, looks?.[i] ?? (FALLBACK[i] as Looks));
 			// Velocity estimate (teleports reset it).
 			if (!s.init || Math.hypot(k.x - s.px, k.z - s.pz) > 25) {
 				s.init = true;
@@ -420,7 +307,6 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 			if (!fx) continue;
 			// ---- Effects
 			const fwdX = _z.x;
-			const fwdY = _z.y;
 			const fwdZ = _z.z;
 			const drifting = k.drift !== 0 && !k.air && k.speed > 4;
 			if (drifting) {
@@ -477,18 +363,21 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 			}
 			if (k.boosting) {
 				s.flameAcc += dt * 70 * fx.rate;
+				const [fdx, fdy, fdz] = (bodyFx[i] as BodyFx).flameDir;
+				const dirX = _x.x * fdx + _y.x * fdy + _z.x * fdz;
+				const dirY = _x.y * fdx + _y.y * fdy + _z.y * fdz;
+				const dirZ = _x.z * fdx + _y.z * fdy + _z.z * fdz;
 				while (s.flameAcc >= 1) {
 					s.flameAcc -= 1;
-					const side = Math.random() < 0.5 ? 1 : -1;
-					const p = local(_body, side * 0.16 - 0.04, 0.46, -1.17);
+					const p = exhaust(i, _body);
 					const hot = Math.random();
 					fx.spawnGlow({
 						x: p.x,
 						y: p.y,
 						z: p.z,
-						vx: s.vx - fwdX * (5 + hot * 4) + (Math.random() - 0.5),
-						vy: s.vy - fwdY * 5 + Math.random() * 0.6,
-						vz: s.vz - fwdZ * (5 + hot * 4) + (Math.random() - 0.5),
+						vx: s.vx + dirX * (5 + hot * 4) + (Math.random() - 0.5),
+						vy: s.vy + dirY * 5 + Math.random() * 0.6,
+						vz: s.vz + dirZ * (5 + hot * 4) + (Math.random() - 0.5),
 						r: 3.5,
 						g: 1.2 + hot * 1.4,
 						b: 0.25 + hot * 0.4,
@@ -501,11 +390,11 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 				}
 				// Speed trail ribbons from the spoiler tips (stay in the world).
 				s.trailAcc += dt * 60 * fx.rate;
-				const pc = paintOf(i);
+				const pc = trailRgb[i] as THREE.Color;
 				while (s.trailAcc >= 1) {
 					s.trailAcc -= 1;
-					for (let side = -1; side <= 1; side += 2) {
-						const p = local(_body, side * 0.55, 0.86, -1.05);
+					for (const [tx, ty, tz] of (bodyFx[i] as BodyFx).trail) {
+						const p = local(_body, tx, ty, tz);
 						fx.spawnGlow({
 							x: p.x,
 							y: p.y,
@@ -553,8 +442,7 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 				s.stallAcc += dt * 26 * fx.rate;
 				while (s.stallAcc >= 1) {
 					s.stallAcc -= 1;
-					const side = Math.random() < 0.5 ? 1 : -1;
-					const p = local(_body, side * 0.16 - 0.04, 0.46, -1.17);
+					const p = exhaust(i, _body);
 					const g = 0.42 + Math.random() * 0.12;
 					fx.spawnPuff({
 						x: p.x,
@@ -575,8 +463,8 @@ export function createKarts(paintMat: THREE.Material): KartRig {
 				// Perfect start: a bright fan of sparks out of the exhausts.
 				s.launch = false;
 				for (let q = 0; q < 22; q++) {
-					const side = q % 2 ? 1 : -1;
-					const p = local(_body, side * 0.16 - 0.04, 0.46, -1.17);
+					const p = exhaust(i, _body);
+
 					const a = Math.random() * Math.PI * 2;
 					const sp = 3 + Math.random() * 4;
 					const hot = Math.random();

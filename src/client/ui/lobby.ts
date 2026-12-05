@@ -4,6 +4,8 @@
  * them, everyone else sees them live) and Ready / Start. Bots race a preview
  * of the track behind it. Styles live in online.css.
  */
+
+import { paintCss } from "../../net/looks.ts";
 import {
 	type LobbyMember,
 	type LobbyState,
@@ -451,7 +453,12 @@ export class LobbyScreen extends Screen {
 			`lobby-member${m.id === v.me ? " me" : ""}`,
 			h("i", {
 				class: "dot",
-				style: seat >= 0 ? `background:${kartColor(seat)}` : "",
+				// The member's own kart paint (primary / accent), else the seat's.
+				style: m.looks
+					? `background:linear-gradient(135deg,${paintCss(m.looks.paint)} 0 58%,${paintCss(m.looks.accent)} 58%)`
+					: seat >= 0
+						? `background:${kartColor(seat)}`
+						: "",
 			}),
 			h("span", "lobby-name", m.name),
 			...tags,
