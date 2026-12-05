@@ -29,6 +29,7 @@ import {
 import * as THREE from "three/webgpu";
 import type { Quality } from "./index.ts";
 import type { Look } from "./looks.ts";
+import { CelMaterial } from "./materials.ts";
 import { type ThemeColors, themedColor } from "./palette.ts";
 import { clamp, fbm, rng, smoothstep as sstep } from "./rng.ts";
 import type { TrackInfo } from "./trackinfo.ts";
@@ -59,7 +60,7 @@ export interface TerrainMaterials {
 	setTheme(theme: ThemeColors, look: Look): void;
 }
 
-export function createTerrainMaterials(ramp: THREE.Texture): TerrainMaterials {
+export function createTerrainMaterials(): TerrainMaterials {
 	// Every theme colour is a uniform: one ground program for all environments.
 	const uGrass = uniform(new THREE.Color(0x6cc456));
 	const uGrassDark = uniform(new THREE.Color(0x52ad4b));
@@ -73,7 +74,7 @@ export function createTerrainMaterials(ramp: THREE.Texture): TerrainMaterials {
 	const uDeep = uniform(new THREE.Color(0x2f8fd6));
 	const uShallow = uniform(new THREE.Color(0x7fe0f0));
 
-	const ground = new THREE.MeshToonNodeMaterial({ gradientMap: ramp });
+	const ground = new CelMaterial();
 	ground.name = "ground";
 	ground.colorNode = Fn(() => {
 		const wp = positionWorld;

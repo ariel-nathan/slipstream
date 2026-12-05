@@ -54,6 +54,8 @@ export interface PostUniforms {
 	flash: { value: number };
 	/** Per-impact seed so every impact frame gets its own speed-line pattern. */
 	impactSeed: { value: number };
+	/** Ink outline colour (linear; the environment's Mood sets it). */
+	ink: { value: THREE.Color };
 }
 
 export interface Post {
@@ -117,7 +119,9 @@ export function createPost(
 	const uInvert = uniform(uniforms.impactInvert.value);
 	const uFlash = uniform(uniforms.flash.value);
 	const uSeed = uniform(uniforms.impactSeed.value);
+	const uInk = uniform(uniforms.ink.value);
 	// Keep the shared uniform objects pointing at the node uniforms.
+	uniforms.ink = uInk;
 	uniforms.thickness = uThick;
 	uniforms.speedLines = uSpeed;
 	uniforms.impact = uImpact;
@@ -167,7 +171,7 @@ export function createPost(
 		);
 		const edge = max(depthEdge, normalEdge.mul(0.85)).mul(fade);
 		// Soft impact: the lines flash a hot warm white for a frame.
-		const ink = mix(vec3(0.045, 0.035, 0.09), vec3(2.4, 2.1, 1.6), uFlash);
+		const ink = mix(uInk, vec3(2.4, 2.1, 1.6), uFlash);
 		return mix(col, ink, edge.mul(0.92));
 	})();
 

@@ -26,6 +26,7 @@ import {
 import * as THREE from "three/webgpu";
 import { GeoBuilder } from "./geom.ts";
 import type { Look } from "./looks.ts";
+import { CelMaterial } from "./materials.ts";
 import type { ColorName } from "./palette.ts";
 import type { TrackInfo } from "./trackinfo.ts";
 
@@ -36,13 +37,13 @@ export interface RoadMaterial {
 	setLook(road: Look["road"]): void;
 }
 
-export function createRoadMaterial(ramp: THREE.Texture): RoadMaterial {
+export function createRoadMaterial(): RoadMaterial {
 	const uLen = uniform(1000);
 	const uStart = uniform(0);
 	const uAsphalt = uniform(new THREE.Color(0x5d6274));
 	const uKerb = uniform(new THREE.Color(0xe8403b));
 	const uKerbWhite = uniform(new THREE.Color(0xf7f4ee));
-	const m = new THREE.MeshToonNodeMaterial({ gradientMap: ramp });
+	const m = new CelMaterial();
 	m.name = "road";
 	m.colorNode = Fn(() => {
 		const lat = uv().x;
