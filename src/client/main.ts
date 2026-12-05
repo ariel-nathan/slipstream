@@ -16,6 +16,7 @@ import {
 	START_GOOD_BOOST_TICKS,
 	TICK_RATE,
 	type Track,
+	VMAX,
 	type World,
 } from "../sim/index.ts";
 import { GameAudio } from "./audio/index.ts";
@@ -25,6 +26,7 @@ import {
 	loadKeyboardLayout,
 	onGlyphsChange,
 	setGlyphBindings,
+	setGlyphMouse,
 } from "./input/glyphs.ts";
 import { Controls, type MenuAction } from "./input/index.ts";
 import { Rumble } from "./input/rumble.ts";
@@ -67,6 +69,7 @@ import {
 	TitleScreen,
 } from "./ui/screens.ts";
 import { loadSettings, type Settings, saveSettings } from "./ui/settings.ts";
+import { SteerBar } from "./ui/steerbar.ts";
 import { TIP_IDS, type TipId, Tips } from "./ui/tips.ts";
 
 /** Optional renderer capability flag for the cinematic title camera. */
@@ -96,11 +99,17 @@ const ui = document.getElementById("ui") as HTMLDivElement;
 const settings: Settings = loadSettings();
 root.classList.toggle("calm", settings.calm);
 
-const controls = new Controls(ui);
+const controls = new Controls(ui, canvas);
 controls.autoAccel = settings.autoAccel;
 controls.setTouchMode(settings.touchSteer);
 controls.setBindings(settings.bindings);
+controls.setKeyboardSteer(settings.keyboardSteer);
+controls.mouse.setEnabled(settings.mouseSteer);
+controls.mouse.sens = settings.mouseSens;
+// Losing Pointer Lock while racing (Esc, alt-tab) pauses, like Esc.
+controls.mouse.onLockLost = () => openPause();
 setGlyphBindings(settings.bindings);
+setGlyphMouse(settings.mouseSteer);
 loadKeyboardLayout();
 /** Rumble only the pad the player is actually using. */
 const rumble = new Rumble(() =>
@@ -116,6 +125,10 @@ const tips = new Tips(settings.tips);
 hud.el.append(tips.el);
 const ghost = new GhostRacer();
 hud.el.querySelector(".hud-tr")?.append(ghost.el);
+const steerBar = new SteerBar();
+hud.el.append(steerBar.el);
+/** Kart grace last frame: it only rises on a respawn (mouse recentres). */
+let lastGrace = 0;
 tips.onLearn = (seen) => {
 	settings.tips = seen;
 	saveSettings(settings);
@@ -137,10 +150,21 @@ const controlsPanel = new ControlsPanel(settings, controls);
 settingsScreen.controlsSlot.append(controlsPanel.el);
 controlsPanel.onChange = (key) => {
 	saveSettings(settings);
-	if (key === "vibration") {
-		rumble.enabled = settings.vibration;
-		rumble.test();
-		return;
+	switch (key) {
+		case "vibration":
+			rumble.enabled = settings.vibration;
+			rumble.test();
+			return;
+		case "keyboardSteer":
+			controls.setKeyboardSteer(settings.keyboardSteer);
+			return;
+		case "mouseSteer":
+			controls.mouse.setEnabled(settings.mouseSteer);
+			setGlyphMouse(settings.mouseSteer);
+			return;
+		case "mouseSens":
+			controls.mouse.sens = settings.mouseSens;
+			return;
 	}
 	controls.setBindings(settings.bindings);
 	setGlyphBindings(settings.bindings);
@@ -1273,6 +1297,15 @@ function frame(now: number) {
 			boosting: mv.boosting,
 			wrongWay: wrongWayTime > 0.7,
 		});
+		// Input feel: smooth keys' speed limit, mouse recentre on respawn.
+		const vf = me.vx * Math.sin(me.yaw) + me.vz * Math.cos(me.yaw);
+		controls.setKartState(vf / VMAX, me.drift !== 0, me.grace > lastGrace);
+		lastGrace = me.grace;
+		steerBar.update(
+			settings.mouseSteer && !paused && !spectating && !localDone,
+			controls.mouse.locked,
+			controls.mouse.v,
+		);
 		hud.item.update({
 			enabled: curr.items && !spectating,
 			item: me.item,

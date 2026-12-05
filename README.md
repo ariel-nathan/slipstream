@@ -25,17 +25,21 @@ The page looks for the room server on port 8787 of its own host. Point it elsewh
 
 ## Controls
 
-|                                      | Keyboard      | Gamepad            | Touch                   |
-| ------------------------------------ | ------------- | ------------------ | ----------------------- |
-| Steer                                | ← → / A D     | Left stick / D-pad | Finger-follow or halves |
-| Accelerate                           | ↑ / W         | RT / A             | Automatic               |
-| Brake / reverse                      | ↓ / S         | LT / B             | Brake button            |
-| Drift (hold, release to boost)       | Space / Shift | RB / LB            | Drift button            |
-| Use item (hold ↓ / LT to aim behind) | E             | X                  | Tap the item slot       |
-| Reset to track                       | R             | Y                  | —                       |
-| Pause                                | Esc / P       | Start / View       | Pause button            |
+|                                      | Keyboard      | Mouse (optional) | Gamepad            | Touch                   |
+| ------------------------------------ | ------------- | ---------------- | ------------------ | ----------------------- |
+| Steer                                | ← → / A D     | Move sideways    | Left stick / D-pad | Finger-follow or halves |
+| Accelerate                           | ↑ / W         | Left button      | RT / A             | Automatic               |
+| Brake / reverse                      | ↓ / S         | —                | LT / B             | Brake button            |
+| Drift (hold, release to boost)       | Space / Shift | Right button     | RB / LB            | Drift button            |
+| Use item (hold ↓ / LT to aim behind) | E             | —                | X                  | Tap the item slot       |
+| Reset to track                       | R             | —                | Y                  | —                       |
+| Pause                                | Esc / P       | —                | Start / View       | Pause button            |
 
 Rebind keys and buttons in Settings → Controls (Esc and Start always pause; steering stays on arrows / A D and stick / d-pad). Button glyphs match your pad (Xbox, PlayStation, Switch Pro), and gamepads rumble on drift tiers, boosts, hard bumps, the start and the finish (Settings → Vibration; independent of calm mode, since it isn't visual).
+
+**Keyboard steering** (Settings → Controls) is **Smooth** by default: taps make small corrections, a hold reaches full lock in about 0.23 s, and at speed the keys steer up to 65% (full lock again while drifting, to tighten the arc). **Classic** is the original linear ramp. Both apply to the d-pad too.
+
+**Mouse steering** (Settings → Controls, off by default): click the race to lock the pointer, then move sideways to turn a wheel that stays where you leave it; the bar at the bottom shows where it is. Left button accelerates, right button holds drift, middle button recentres (it also recentres after a reset). The keyboard keeps working alongside for brake, items, reset and pause. Esc releases the mouse and pauses. Sensitivity has its own slider.
 
 Drift through corners to charge cyan → amber → magenta boosts. Drive through the floating pods for an item: a **Gust** (a ball of air that bowls over the kart it hits), an **Eddy** (a whirl left on the road) or a **Tailwind** (a short, strong boost). Settings → Items turns them off for pure racing.
 
