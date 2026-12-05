@@ -50,7 +50,7 @@ A track is a closed 3D curve that carries width, banking and elevation. It is ge
 Online rooms (`Room` with `lobby: true`) wait between races instead of starting the next one. Solo rooms race back to back as before.
 
 - **Phases.** `lobby`: no race; bots race an unrecorded preview of the next track that everyone watches. `race`: as before. After the results (`INTERMISSION_TICKS`), or when no member is racing any more, or when the host ends it, the room goes back to `lobby` and ready states reset.
-- **Ready.** When every member who isn't watching is ready, a 3 s countdown starts; an un-ready, a newcomer or a settings change cancels it. A lone member starts at once; the host may start any time. All non-watching members are seated in join order.
+- **Ready.** When every member who isn't watching is ready, a 3 s countdown starts; an un-ready, a newcomer or a settings change cancels it. A lone member starts at once; the host may start any time. All non-watching members are seated in join order. Casual rooms (no host) also start 20 s after a second member readies, with the ready ones; the rest watch that race.
 - **Host.** The creator, then the longest present. Only the host changes settings (seed, laps, items, bots), and only if the room's kind allows it.
 - **Kinds** (`roomRules`): `private` (invite codes; host controls, bots allowed), `casual` (matchmaker-made, settings locked, bots allowed), `ranked` (settings locked, no bots). With the cloud Worker, all three exist (see Cloud); the Bun room server has only `private`.
 - **Grid.** Racing members plus `settings.bots` bots, at most 12, so its size varies by race.

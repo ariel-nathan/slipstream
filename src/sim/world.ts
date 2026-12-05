@@ -903,6 +903,7 @@ export function decodeWorld(bytes: Uint8Array): World {
 	const phase = PHASES[pb & ~ITEMS_FLAG] ?? "racing";
 	const items = (pb & ITEMS_FLAG) !== 0;
 	const laps = dv.getUint8(2);
+	if (laps < 1) throw new Error("world snapshot bad laps");
 	const n = dv.getUint8(3);
 	const karts: KartState[] = [];
 	let o = HEADER_BYTES;

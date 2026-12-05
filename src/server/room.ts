@@ -30,6 +30,8 @@
  *   where it was once everyone is ready again (or the newcomer leaves), so a
  *   join/leave loop can't keep a room from starting. A lone member (if the
  *   kind allows: not ranked), or the host if the kind allows, may Start now.
+ *   Casual rooms (no host) also start CASUAL_READY_TICKS after the second
+ *   member readies, with the ready ones; whoever isn't ready watches.
  * - Settings changes are applied (new preview, maybe a new track) at most
  *   every SETTINGS_MIN_TICKS; Lobby messages go out at most once per tick
  *   (a burst of changes is coalesced into the next tick's).
@@ -37,7 +39,9 @@
  *   been finished for INTERMISSION_TICKS (or no member is racing any more,
  *   or the host ends it with Restart) everyone goes back to the lobby and
  *   ready states reset. Rooms with `onResult` never drop a race unreported:
- *   if the last racer leaves, the race is called there and then.
+ *   a race ended early is called (reported as it stands, leavers marked
+ *   left); if the last racer leaves, after RECLAIM_GRACE_TICKS for them to
+ *   come back.
  * - Host: the first member; when the host leaves, the longest present. Only
  *   the host changes settings, and only if roomRules(kind) allows it.
  * - The grid is every racing member plus `settings.bots` bots (at most
@@ -109,6 +113,17 @@ const REPLAY_BYTES_PER_MS = 256;
 const REPLAY_TAIL_TICKS = 3 * TICK_RATE;
 /** Lobby rooms re-send the lobby (members' pings) this often. */
 const LOBBY_REFRESH_TICKS = TICK_RATE;
+/**
+ * Casual rooms (no host): once CASUAL_READY_MIN members are ready, the race
+ * starts after this long with whoever is ready by then; the rest watch it.
+ */
+const CASUAL_READY_TICKS = 20 * TICK_RATE;
+const CASUAL_READY_MIN = 2;
+/**
+ * Rooms with onResult: when the last racer drops, the bots drive this long
+ * before the race is called, so a reconnect can take its kart back.
+ */
+const RECLAIM_GRACE_TICKS = 12 * TICK_RATE;
 /** Connected players per room, racing or spectating (one per kart). */
 export const MAX_PLAYERS = MAX_KARTS;
 
@@ -166,6 +181,8 @@ export interface RaceResultEntry {
 	id: string | null;
 	/** That human disconnected before the finish (a bot drove the rest). */
 	left: boolean;
+	/** Laps covered (fractional; 0 = never crossed the start line). */
+	laps: number;
 }
 
 export interface RaceResult {
@@ -222,6 +239,8 @@ export class Room {
 	private leftEarly: boolean[] = [];
 	/** The current race's result has gone to onResult. */
 	private reported = false;
+	/** World tick the last racer dropped (RECLAIM_GRACE_TICKS), -1 = racers in. */
+	private abandonedAt = -1;
 	private applied: Input[] = [];
 	private readonly players: Player[] = [];
 	/**
@@ -260,6 +279,10 @@ export class Room {
 	private phase: "lobby" | "race";
 	/** Lobby countdown ticks left, -1 = not counting down. */
 	private countdown = -1;
+	/** Casual: ready-deadline ticks left, -1 = none (see CASUAL_READY_TICKS). */
+	private readyDeadline = -1;
+	/** The next advance() catches up on at most one tick (a count just began). */
+	private countFromNow = false;
 	/** Ticks spent in the lobby (paces its refreshes; the world stays put). */
 	private lobbyTicks = 0;
 	private hostId = 0;
@@ -306,7 +329,7 @@ export class Room {
 		return {
 			kind: this.kind,
 			phase: this.phase,
-			countdown: this.countdown,
+			countdown: this.startsIn(),
 			hostId: this.hostId,
 			settings: { ...(this.nextSettings ?? this.settings) },
 			members: this.players.map((p) => ({
@@ -381,8 +404,9 @@ export class Room {
 					);
 					if (this.lobbyOn) {
 						// Lobby rooms: end the race and go back to the lobby.
+						// The race is called: its result counts (leavers marked left).
 						if (this.phase === "race" && (!othersRacing || this.isHost(me)))
-							this.toLobby();
+							this.endRace();
 					} else if (this.opts.restart === "anyone" || !othersRacing) {
 						if (m.seed !== null) this.settings.seed = m.seed >>> 0;
 						if (m.items != null) this.settings.items = m.items;
@@ -431,7 +455,14 @@ export class Room {
 		}
 		if (this.last < 0) this.last = nowMs;
 		const elapsed = this.paused ? 0 : Math.max(0, nowMs - this.last);
-		const cap = this.phase === "lobby" ? LOBBY_CATCHUP_MS : MAX_CATCHUP_MS;
+		// A count that began since the last advance() starts from about now: a
+		// host asleep until then (see msUntilNextTick) mustn't eat into it.
+		const cap = this.countFromNow
+			? TICK_MS
+			: this.phase === "lobby"
+				? LOBBY_CATCHUP_MS
+				: MAX_CATCHUP_MS;
+		this.countFromNow = false;
 		this.acc += Math.min(cap, elapsed);
 		this.last = nowMs;
 		while (this.acc >= TICK_MS) {
@@ -455,7 +486,8 @@ export class Room {
 		const busy = this.lobbyDirty || this.nextSettings || this.startPending;
 		if (this.phase === "lobby" && !busy) {
 			ticks = LOBBY_REFRESH_TICKS - (this.lobbyTicks % LOBBY_REFRESH_TICKS);
-			if (this.countdown > 0) ticks = Math.min(ticks, this.countdown);
+			const startsIn = this.startsIn();
+			if (startsIn > 0) ticks = Math.min(ticks, startsIn);
 			if (this.players.some((p) => p.replayWait)) ticks = 1;
 		}
 		return Math.max(0, ticks * TICK_MS - this.acc);
@@ -519,7 +551,11 @@ export class Room {
 				: -1;
 		if (back >= 0) this.seat(p, back);
 		else if (this.phase === "race" && this.world.phase === "countdown") {
-			const free = this.seats.indexOf(null);
+			// Only a seat nobody started in: a leaver's stays theirs (results,
+			// and to reclaim).
+			const free = this.seats.findIndex(
+				(o, k) => o === null && !this.starters[k],
+			);
 			if (free >= 0) this.seat(p, free);
 		}
 		if (this.lobbyOn) {
@@ -569,10 +605,13 @@ export class Room {
 		this.broadcastRace();
 		if (!this.lobbyOn) return;
 		if (this.phase === "race" && !this.players.some((o) => o.kart >= 0)) {
-			// Only bots left racing: nobody to wait for. A race whose result
-			// counts is called now (leavers marked left), never dropped.
-			if (!this.reported) this.reportResult();
-			this.toLobby();
+			// Only bots left racing. A race whose result counts is never
+			// dropped: the bots drive for RECLAIM_GRACE_TICKS, so a racer who
+			// only dropped can take their kart back, then it is called
+			// (leavers marked left). Otherwise nobody to wait for.
+			if (this.opts.onResult && !this.reported) {
+				if (this.abandonedAt < 0) this.abandonedAt = this.world.tick;
+			} else this.endRace();
 		} else {
 			this.checkReady();
 			this.markLobby();
@@ -580,6 +619,7 @@ export class Room {
 	}
 
 	private seat(p: Player, kart: number): void {
+		this.abandonedAt = -1;
 		p.kart = kart;
 		this.seats[kart] = p;
 		this.starters[kart] = p;
@@ -633,7 +673,16 @@ export class Room {
 	private checkReady(): void {
 		if (this.phase !== "lobby") return;
 		const racers = this.players.filter((p) => !p.watch);
-		const all = racers.length > 0 && racers.every((p) => p.ready);
+		const ready = racers.filter((p) => p.ready).length;
+		const all = racers.length > 0 && ready === racers.length;
+		// Casual: enough ready members set a deadline nobody idle can hold
+		// (newcomers don't touch it; it goes once fewer are ready again).
+		if (this.kind !== "casual" || ready < CASUAL_READY_MIN)
+			this.readyDeadline = -1;
+		else if (this.readyDeadline < 0) {
+			this.readyDeadline = CASUAL_READY_TICKS;
+			this.countFromNow = true;
+		}
 		if (!all) {
 			// Held: if everyone is ready again it goes on from here (a newcomer
 			// can't restart it); an un-ready or a settings change clears this.
@@ -646,15 +695,25 @@ export class Room {
 			this.countdown =
 				this.heldCountdown > 0 ? this.heldCountdown : LOBBY_COUNTDOWN_TICKS;
 			this.heldCountdown = -1;
-			// Count from the next advance(): a host asleep until then (see
-			// msUntilNextTick) must not eat into the countdown.
-			this.last = -1;
+			// Count from about now, without dropping the time that does count
+			// (a join/leave loop resumes it every tick: it must still run out).
+			this.countFromNow = true;
 		}
 	}
 
-	/** Lobby -> race: seat every member who isn't watching. */
-	private startRace(): void {
-		if (!this.players.some((p) => !p.watch)) return;
+	/** Lobby ticks until the race starts (countdown or deadline), -1 = none. */
+	private startsIn(): number {
+		const c = this.countdown;
+		const d = this.readyDeadline;
+		return c < 0 ? d : d < 0 ? c : Math.min(c, d);
+	}
+
+	/**
+	 * Lobby -> race: seat every member who isn't watching (`readyOnly`: who
+	 * is also ready; the others watch this race).
+	 */
+	private startRace(readyOnly = false): void {
+		if (!this.players.some((p) => !p.watch && (p.ready || !readyOnly))) return;
 		// The host's latest settings first (lobbyStep, at most every
 		// SETTINGS_MIN_TICKS); the race starts right after.
 		if (this.nextSettings) {
@@ -665,8 +724,9 @@ export class Room {
 		this.startPending = false;
 		this.countdown = -1;
 		this.heldCountdown = -1;
+		this.readyDeadline = -1;
+		this.newRace(readyOnly);
 		for (const p of this.players) p.ready = false;
-		this.newRace();
 		this.broadcastLobby();
 	}
 
@@ -675,6 +735,7 @@ export class Room {
 		this.phase = "lobby";
 		this.countdown = -1;
 		this.heldCountdown = -1;
+		this.readyDeadline = -1;
 		for (const p of this.players) p.ready = false;
 		// Say "lobby" before the preview's Race message, so clients don't
 		// take the preview for the next race; then again with its details.
@@ -768,7 +829,17 @@ export class Room {
 		if (w.phase === "finished" && w.tick - w.phaseTick >= INTERMISSION_TICKS) {
 			if (this.lobbyOn) this.toLobby();
 			else this.newRace();
-		}
+		} else if (
+			this.abandonedAt >= 0 &&
+			w.tick - this.abandonedAt >= RECLAIM_GRACE_TICKS
+		)
+			this.endRace();
+	}
+
+	/** Lobby rooms: call the race now (reported once) and go back to the lobby. */
+	private endRace(): void {
+		if (!this.reported) this.reportResult();
+		this.toLobby();
 	}
 
 	/**
@@ -795,8 +866,11 @@ export class Room {
 			this.startRace();
 			if (this.phase === "race") return;
 		}
-		if (this.countdown > 0 && --this.countdown === 0) {
-			this.startRace();
+		const counted = this.countdown > 0 && --this.countdown === 0;
+		const due = this.readyDeadline > 0 && --this.readyDeadline === 0;
+		if (counted || due) {
+			// Who isn't ready by now (only possible past a deadline) watches.
+			this.startRace(true);
 			return;
 		}
 		if (this.lobbyTicks % LOBBY_REFRESH_TICKS === 0) this.markLobby();
@@ -820,6 +894,7 @@ export class Room {
 					human: p !== null,
 					id: p?.identity ?? null,
 					left: p !== null && this.leftEarly[i] === true,
+					laps: Math.max(0, k.progress / this.track.length),
 				};
 			}),
 		});
@@ -930,7 +1005,7 @@ export class Room {
 	 * players seated in join order) or, in the lobby, a bots-only preview that
 	 * isn't recorded.
 	 */
-	private newRace(): void {
+	private newRace(readyOnly = false): void {
 		const s = this.settings;
 		if (s.seed !== this.track.seed) this.track = generateTrack(s.seed);
 		// Keep the race that just ran for replays (previews aren't recorded).
@@ -939,7 +1014,7 @@ export class Room {
 			this.lastReplay = { raceId: this.raceId, replay: this.replay };
 		}
 		const racers = this.lobbyOn
-			? this.players.filter((p) => !p.watch)
+			? this.players.filter((p) => !p.watch && (p.ready || !readyOnly))
 			: this.players;
 		if (this.lobbyOn) {
 			const bots = roomRules(this.kind).bots ? s.bots : 0;
@@ -954,6 +1029,7 @@ export class Room {
 		this.starters = new Array(this.kartCount).fill(null);
 		this.leftEarly = new Array(this.kartCount).fill(false);
 		this.reported = false;
+		this.abandonedAt = -1;
 		this.names = Array.from({ length: this.kartCount }, (_, k) => botName(k));
 		this.looks = new Array(this.kartCount).fill(null);
 		this.applied = Array.from({ length: this.kartCount }, () => ({
