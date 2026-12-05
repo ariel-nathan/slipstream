@@ -1,111 +1,113 @@
-// Night look: blends the environment's day lighting (captured after each
-// theme is applied) toward moonlight. Fog closes in and turns deep blue, the
-// sun becomes a cool, dim moon (same direction, so shadows stay put), the
-// sky/ground fill drops, the sky darkens and shows stars. Level 0 restores
-// the captured day values exactly; dusk drives the level per frame.
-//
-// Every night value lives in NIGHT_LOOK, shaped as an override of the
-// per-environment look (looks.ts): when the look structure gains shadow
-// tint / exposure / ink fields, the night override moves there as one more
-// set of values, and this file only blends.
+// Night look: the same Mood shape as the per-environment day looks (looks.ts),
+// given as an override. At night the light becomes a cool, dim moon (same
+// direction, so shadows stay put) over a deep blue shadow tint, fog closes in
+// and turns deep blue, and the sky darkens and shows stars. Level 0 restores
+// the captured day mood exactly; dusk drives the level per frame and the
+// blend runs only when the level changes (no allocation).
 import * as THREE from "three/webgpu";
-import type { Sky } from "./sky.ts";
+import { type Mood, type MoodOverride, withMood } from "./looks.ts";
 
-/** Night values (sRGB hex like looks.ts; intensities absolute). */
+/** Night values (sRGB hex like looks.ts): a MoodOverride over the day look. */
 export const NIGHT_LOOK = {
+	light: {
+		/** Moonlit side: shadow tint + the moon (0x9db4ff at 0.55). */
+		lit: 0x7b8dcf,
+		/** Shadow side and cast shadows: deep blue, never black. */
+		shadow: 0x1a2350,
+		fill: 0.1,
+	},
 	sky: {
 		zenith: 0x040817,
 		horizon: 0x1b2550,
-		/** Cloud body / lit side at night (linear rgb, they stay near black). */
-		cloud: [0.018, 0.022, 0.045],
-		cloudShade: [0.045, 0.055, 0.1],
-		/** Moon glow colour around the disc, and its strength vs day glow. */
-		glow: [0.55, 0.65, 1.0],
-		glowScale: 0.4,
+		/** Moon glow around the disc. */
+		glow: 0xc4d3ff,
+		glowStrength: 0.1,
+		/** Cel cumulus at night: dim lit tops, near-black undersides. */
+		cloud: 0x3c4259,
+		cloudShade: 0x23293c,
 	},
-	fog: { color: 0x0f1530, nearScale: 0.5, farScale: 0.55 },
-	sun: {
-		color: 0x9db4ff,
-		intensity: 0.55,
-		hemiSky: 0x3a4c8a,
-		hemiGround: 0x141826,
-		hemi: 0.4,
-	},
-	/** For the art pass's tinted shadows: deep blue at night (unused yet). */
-	shadowTint: 0x1a2350,
-};
-
-export type NightSky = typeof NIGHT_LOOK.sky;
+	fog: { color: 0x0f1530, start: 38, dense: 360 },
+	/** Ink a touch deeper than the night scene so lines still read. */
+	ink: 0x070b1c,
+} satisfies MoodOverride;
 
 export interface NightLook {
-	/** Remember the current (day) values: call after applying a theme. */
-	capture(): void;
-	/** Blend to night level 0..1. */
+	/** Remember the day mood: call after applying a theme. */
+	capture(day: Mood): void;
+	/** Blend to night level 0..1 (applies the blended mood). */
 	apply(level: number): void;
 }
 
+const _a = new THREE.Color();
+const _b = new THREE.Color();
+const lerpHex = (a: number, b: number, t: number) =>
+	_a.setHex(a).lerp(_b.setHex(b), t).getHex();
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+/** `out` = a..b at t, colours blended in linear space. */
+export function lerpMood(a: Mood, b: Mood, t: number, out: Mood): Mood {
+	const L = out.light;
+	L.lit = lerpHex(a.light.lit, b.light.lit, t);
+	L.shadow = lerpHex(a.light.shadow, b.light.shadow, t);
+	L.fill = lerp(a.light.fill, b.light.fill, t);
+	L.terminator = lerp(a.light.terminator, b.light.terminator, t);
+	L.softness = lerp(a.light.softness, b.light.softness, t);
+	L.exposure = lerp(a.light.exposure, b.light.exposure, t);
+	L.elevation = a.light.elevation;
+	const S = out.sky;
+	S.zenith = lerpHex(a.sky.zenith, b.sky.zenith, t);
+	S.horizon = lerpHex(a.sky.horizon, b.sky.horizon, t);
+	S.glow = lerpHex(a.sky.glow, b.sky.glow, t);
+	S.glowStrength = lerp(a.sky.glowStrength, b.sky.glowStrength, t);
+	S.cloud = lerpHex(a.sky.cloud, b.sky.cloud, t);
+	S.cloudShade = lerpHex(a.sky.cloudShade, b.sky.cloudShade, t);
+	S.cloudCover = lerp(a.sky.cloudCover, b.sky.cloudCover, t);
+	const F = out.fog;
+	F.color = lerpHex(a.fog.color, b.fog.color, t);
+	F.start = lerp(a.fog.start, b.fog.start, t);
+	F.dense = lerp(a.fog.dense, b.fog.dense, t);
+	F.max = lerp(a.fog.max, b.fog.max, t);
+	F.height = lerp(a.fog.height, b.fog.height, t);
+	out.ink = lerpHex(a.ink, b.ink, t);
+	return out;
+}
+
+const cloneMood = (m: Mood): Mood => ({
+	light: { ...m.light },
+	sky: { ...m.sky },
+	fog: { ...m.fog },
+	ink: m.ink,
+});
+
+/**
+ * Drives `applyMood` (index.ts) between the day mood and its night override,
+ * and the sky's stars / moon disc.
+ */
 export function createNightLook(
-	fog: THREE.Fog,
-	sun: THREE.DirectionalLight,
-	hemi: THREE.HemisphereLight,
-	sky: Sky,
+	applyMood: (m: Mood) => void,
+	setStars: (level: number) => void,
+	night: MoodOverride = NIGHT_LOOK,
 ): NightLook {
-	const N = NIGHT_LOOK;
-	const night = {
-		zenith: new THREE.Color(N.sky.zenith),
-		horizon: new THREE.Color(N.sky.horizon),
-		fog: new THREE.Color(N.fog.color),
-		moon: new THREE.Color(N.sun.color),
-		hemiSky: new THREE.Color(N.sun.hemiSky),
-		hemiGround: new THREE.Color(N.sun.hemiGround),
-	};
-	const day = {
-		zenith: new THREE.Color(),
-		horizon: new THREE.Color(),
-		fog: new THREE.Color(),
-		near: 0,
-		far: 0,
-		sun: new THREE.Color(),
-		sunI: 0,
-		hemiSky: new THREE.Color(),
-		hemiGround: new THREE.Color(),
-		hemiI: 0,
-	};
-	const zen = new THREE.Color();
-	const hor = new THREE.Color();
-	const mix = (a: number, b: number, t: number) => a * (1 - t) + b * t;
+	let day: Mood | null = null;
+	let dark: Mood | null = null;
+	let out: Mood | null = null;
 	let level = -1;
 	return {
-		capture() {
-			day.zenith.copy(sky.zenith);
-			day.horizon.copy(sky.horizon);
-			day.fog.copy(fog.color);
-			day.near = fog.near;
-			day.far = fog.far;
-			day.sun.copy(sun.color);
-			day.sunI = sun.intensity;
-			day.hemiSky.copy(hemi.color);
-			day.hemiGround.copy(hemi.groundColor);
-			day.hemiI = hemi.intensity;
+		capture(m) {
+			day = cloneMood(m);
+			dark = cloneMood(withMood(m, night));
+			out = cloneMood(m);
 			level = -1;
 		},
 		apply(next) {
 			const t = Math.max(0, Math.min(1, next));
-			if (t === level) return;
+			if (t === level || !day || !dark || !out) return;
+			// Level 0 right after capture: the day mood is already applied.
+			const fresh = level < 0;
 			level = t;
-			sky.setColors(
-				zen.copy(day.zenith).lerp(night.zenith, t),
-				hor.copy(day.horizon).lerp(night.horizon, t),
-			);
-			sky.setNight(t, N.sky);
-			fog.color.copy(day.fog).lerp(night.fog, t);
-			fog.near = day.near * mix(1, N.fog.nearScale, t);
-			fog.far = day.far * mix(1, N.fog.farScale, t);
-			sun.color.copy(day.sun).lerp(night.moon, t);
-			sun.intensity = mix(day.sunI, N.sun.intensity, t);
-			hemi.color.copy(day.hemiSky).lerp(night.hemiSky, t);
-			hemi.groundColor.copy(day.hemiGround).lerp(night.hemiGround, t);
-			hemi.intensity = mix(day.hemiI, N.sun.hemi, t);
+			setStars(t);
+			if (fresh && t === 0) return;
+			applyMood(t === 0 ? day : lerpMood(day, dark, t, out));
 		},
 	};
 }

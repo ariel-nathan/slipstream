@@ -28,12 +28,14 @@ import {
 	renderOutput,
 	screenSize,
 	screenUV,
+	sin,
 	smoothstep,
 	time,
 	uniform,
 	unpackRGBToNormal,
 	vec2,
 	vec3,
+	vec4,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { Quality } from "./index.ts";
@@ -54,6 +56,8 @@ export interface PostUniforms {
 	flash: { value: number };
 	/** Per-impact seed so every impact frame gets its own speed-line pattern. */
 	impactSeed: { value: number };
+	/** Ink outline colour (linear; the environment's Mood sets it). */
+	ink: { value: THREE.Color };
 }
 
 export interface Post {
@@ -83,8 +87,12 @@ function sceneMRT(renderer: THREE.WebGPURenderer, low: boolean): MRT {
 	if (have) return have;
 	const made = mrt(
 		low
-			? { output, normal: packNormalToRGB(normalView) }
-			: { output, normal: packNormalToRGB(normalView), emissive },
+			? { output, normal: vec4(packNormalToRGB(normalView), 1) }
+			: {
+					output,
+					normal: vec4(packNormalToRGB(normalView), 1),
+					emissive,
+				},
 	);
 	// By default only `output` blends; the other targets are overwritten, so
 	// an additive sprite or light pool would stamp its quad into the normals
@@ -126,7 +134,9 @@ export function createPost(
 	const uInvert = uniform(uniforms.impactInvert.value);
 	const uFlash = uniform(uniforms.flash.value);
 	const uSeed = uniform(uniforms.impactSeed.value);
+	const uInk = uniform(uniforms.ink.value);
 	// Keep the shared uniform objects pointing at the node uniforms.
+	uniforms.ink = uInk;
 	uniforms.thickness = uThick;
 	uniforms.speedLines = uSpeed;
 	uniforms.impact = uImpact;
@@ -148,7 +158,14 @@ export function createPost(
 		const dist = float(1).div(zc);
 		// Steady lines: impact frames draw the ink with a fatter brush.
 		const punch = uImpact.mul(1.3).add(uFlash.mul(0.7)).add(1);
-		const thick = uThick.mul(punch);
+		// Hand-drawn wobble: +-30% line weight from a smooth, screen-fixed
+		// interference of sines (~6 swells per screen height, no flicker).
+		const sp = uv0.mul(vec2(screenSize.x.div(screenSize.y), 1)).mul(40);
+		const wobble = sin(sp.x.add(sin(sp.y.mul(0.83)).mul(1.7)))
+			.mul(sin(sp.y.mul(1.27).add(sin(sp.x.mul(0.61)).mul(1.9))))
+			.mul(0.3)
+			.add(1);
+		const thick = uThick.mul(punch).mul(wobble);
 		const texel = vec2(1).div(screenSize).mul(thick);
 		const ox = vec2(texel.x, 0);
 		const oy = vec2(0, texel.y);
@@ -162,7 +179,10 @@ export function createPost(
 		const lap = min(zl.add(zr).sub(zc.mul(2)), zd.add(zu).sub(zc.mul(2)));
 		const depthEdge = smoothstep(0.06, 0.16, lap.negate().div(zc));
 
-		const nc = nrm(uv0);
+		const ns = normalNode.sample(uv0);
+		const nc = unpackRGBToNormal(ns.rgb);
+		// Normal alpha 0 marks foliage: its interior creases get a light touch.
+		const crease = mix(0.22, 0.85, ns.a);
 		const nd = min(
 			min(dot(nc, nrm(uv0.sub(ox))), dot(nc, nrm(uv0.add(ox)))),
 			min(dot(nc, nrm(uv0.sub(oy))), dot(nc, nrm(uv0.add(oy)))),
@@ -174,9 +194,9 @@ export function createPost(
 			high ? 40 : low ? 25 : 32,
 			dist,
 		);
-		const edge = max(depthEdge, normalEdge.mul(0.85)).mul(fade);
+		const edge = max(depthEdge, normalEdge.mul(crease)).mul(fade);
 		// Soft impact: the lines flash a hot warm white for a frame.
-		const ink = mix(vec3(0.045, 0.035, 0.09), vec3(2.4, 2.1, 1.6), uFlash);
+		const ink = mix(uInk, vec3(2.4, 2.1, 1.6), uFlash);
 		return mix(col, ink, edge.mul(0.92));
 	})();
 

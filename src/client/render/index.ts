@@ -22,6 +22,7 @@
 //   particles.ts  CPU-simulated instanced glow / puff particles
 //   camera.ts     chase + orbit camera
 //   sky.ts        gradient dome, sun disc, flat clouds
+import { fog } from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { Looks } from "../../net/looks.ts";
 import type { KartView, Track } from "../../sim/index.ts";
@@ -34,8 +35,8 @@ import { createGhost, type GhostView } from "./ghost.ts";
 import { type ImpactKind, Impacts } from "./impact.ts";
 import { createItems, type ItemsFrame } from "./items.ts";
 import { createKarts, type KartEffect } from "./karts.ts";
-import { LOOKS } from "./looks.ts";
-import { createMaterials } from "./materials.ts";
+import { LOOKS, type Mood, withMood } from "./looks.ts";
+import { CEL, celFogFactor, createMaterials } from "./materials.ts";
 import { createNightLook } from "./nightlook.ts";
 import { createPalette, fillPalette, themeColors } from "./palette.ts";
 import { Particles } from "./particles.ts";
@@ -199,36 +200,42 @@ export async function createRenderer(
 		powerPreference: "high-performance",
 		// ?webgl forces the WebGL2 fallback backend (for testing it).
 		forceWebGL: params.has("webgl"),
+		// ?gputime: GPU timestamp queries (renderer.resolveTimestampsAsync()).
+		trackTimestamp: params.has("gputime"),
 	});
 	await renderer.init();
 	const pipelines = asyncPipelines(renderer);
-	renderer.toneMapping = THREE.ACESFilmicToneMapping;
+	// Neutral curve: below ~0.76 colours pass through untouched, so creams,
+	// pastels and accents keep their hue (ACES pushed them grey / orange).
+	renderer.toneMapping = THREE.NeutralToneMapping;
 	renderer.toneMappingExposure = 1.0;
 	renderer.shadowMap.enabled = true;
 	renderer.shadowMap.type = THREE.PCFShadowMap;
 
 	const scene = new THREE.Scene();
-	scene.fog = new THREE.Fog(0xcfe9ff, 200, 1400);
+	// Aerial perspective (CEL fog uniforms, set per environment by applyMood).
+	(scene as { fogNode?: THREE.Node }).fogNode = fog(
+		CEL.fogColor,
+		celFogFactor(),
+	);
 
 	const palette = createPalette();
 	const mats = createMaterials(palette);
-	const terrainMats = createTerrainMaterials(mats.ramp);
-	const roadMat = createRoadMaterial(mats.ramp);
+	const terrainMats = createTerrainMaterials();
+	const roadMat = createRoadMaterial();
 
-	// Lights: one shadowed sun + sky/ground fill.
-	const sun = new THREE.DirectionalLight(0xfff3df, 3.0);
+	// Lights: one shadowed sun; the shadow tint is the cel model's indirect
+	// term (materials.ts), so there is no hemisphere fill.
+	const sun = new THREE.DirectionalLight(0xffffff, 1);
 	sun.castShadow = true;
 	sun.shadow.bias = -0.0006;
 	sun.shadow.normalBias = 0.04;
 	scene.add(sun, sun.target);
 	const shadows = createSunShadows(sun);
-	const hemi = new THREE.HemisphereLight(0xcfe3ff, 0x8fae6a, 1.0);
-	scene.add(hemi);
 	const sunDir = new THREE.Vector3(0.4, 0.75, 0.3).normalize();
 
 	const sky = createSky(sunDir);
 	scene.add(sky.mesh);
-	const night = createNightLook(scene.fog as THREE.Fog, sun, hemi, sky);
 	const rulesFx = createRuleFx();
 	scene.add(rulesFx.group);
 
@@ -243,7 +250,7 @@ export async function createRenderer(
 	scene.add(items.group);
 	const featureRig = createFeatureRig(mats.paint);
 	scene.add(featureRig.group);
-	const ghost = createGhost(palette, mats.ramp);
+	const ghost = createGhost(palette);
 	scene.add(ghost.group);
 
 	let particles = new Particles(1, 1);
@@ -264,6 +271,7 @@ export async function createRenderer(
 		impactInvert: { value: 0 },
 		flash: { value: 0 },
 		impactSeed: { value: 0 },
+		ink: { value: new THREE.Color(0x1b3a4e) },
 	};
 	const impacts = new Impacts();
 	let post: Post = createPost(
@@ -281,6 +289,35 @@ export async function createRenderer(
 	const orbitAt = new THREE.Vector3();
 
 	/**
+	 * Time-of-day look (looks.ts Mood): the cel light and shadow tint, fog,
+	 * sky gradient, ink and exposure. Uniforms only, so a night variant can be
+	 * applied at any time: applyMood(withMood(look, night)).
+	 */
+	const applyMood = (m: Mood) => {
+		const shadow = _c.setHex(m.light.shadow);
+		CEL.shadow.value.copy(shadow);
+		// Lit = tint (indirect) + sun, so the sun carries lit - shadow.
+		sun.color.setHex(m.light.lit).sub(shadow);
+		CEL.lit.value.setHex(m.light.lit);
+		sun.intensity = 1;
+		CEL.fill.value = m.light.fill;
+		CEL.terminator.value = m.light.terminator;
+		CEL.softness.value = m.light.softness;
+		renderer.toneMappingExposure = m.light.exposure;
+		CEL.fogColor.value.setHex(m.fog.color);
+		CEL.fogStart.value = m.fog.start;
+		// 90% of the way to `max` by `dense` metres.
+		CEL.fogDensity.value = Math.LN10 / Math.max(1, m.fog.dense - m.fog.start);
+		CEL.fogMax.value = m.fog.max;
+		CEL.fogHeight.value = m.fog.height;
+		sky.setLook(m.sky);
+		sky.setColors(_c.setHex(m.sky.zenith), _c2.setHex(m.sky.horizon));
+		uniforms.ink.value.setHex(m.ink);
+	};
+	/** Night (race rules time of day): blends the day mood to NIGHT_LOOK. */
+	const night = createNightLook(applyMood, (t) => sky.setNight(t));
+
+	/**
 	 * Environment look: palette, uniforms and lights only (the materials and
 	 * their programs stay the same for every environment).
 	 */
@@ -293,41 +330,22 @@ export async function createRenderer(
 		terrainMats.setTheme(theme, look);
 		roadMat.setLook(look.road);
 		mats.sway.value = look.scenery.sway;
-		sky.setLook(look.sky);
-		const fog = scene.fog as THREE.Fog;
-		if (meadow) {
-			// Sky: a gentle swing around a cheerful blue, warmer for autumn.
-			const zen = new THREE.Color().setHSL(
-				0.58 + (t.theme.hue - 0.5) * 0.05,
-				0.75,
-				0.56,
-				THREE.SRGBColorSpace,
-			);
-			const hor = new THREE.Color().setHSL(
-				theme.autumn ? 0.1 : 0.56,
-				theme.autumn ? 0.7 : 0.8,
-				0.88,
-				THREE.SRGBColorSpace,
-			);
-			sky.setColors(zen, hor);
-			fog.color.copy(hor);
-		} else {
-			sky.setColors(
-				new THREE.Color(look.sky.zenith),
-				new THREE.Color(look.sky.horizon),
-			);
-			fog.color.setHex(look.fog.color);
-		}
-		fog.near = look.fog.near;
-		fog.far = look.fog.far;
-		sun.color.setHex(look.sun.color);
-		sun.intensity = look.sun.intensity;
-		hemi.color.setHex(look.sun.hemiSky);
-		hemi.groundColor.setHex(look.sun.hemiGround);
-		hemi.intensity = look.sun.hemi;
+		// Meadow sky: a gentle hue swing around the cyan, warmer in autumn.
+		const mood = meadow
+			? withMood(look, {
+					sky: {
+						zenith: _c
+							.setHex(look.sky.zenith)
+							.offsetHSL((t.theme.hue - 0.5) * 0.04, 0, 0)
+							.getHex(),
+						horizon: theme.autumn ? 0xf4e6cf : look.sky.horizon,
+					},
+				})
+			: look;
+		applyMood(mood);
 		// Sun direction from the seed: varied azimuth, height per environment.
 		const az = hash2(t.seed, 7, 3) * Math.PI * 2;
-		const [el0, elSpan] = look.sun.elevation;
+		const [el0, elSpan] = look.light.elevation;
 		const el = el0 + hash2(t.seed, 11, 5) * elSpan;
 		sunDir.set(
 			Math.cos(az) * Math.cos(el),
@@ -337,7 +355,7 @@ export async function createRenderer(
 		sky.sunDir.copy(sunDir);
 		// Only the direction matters: the shadow cascades place themselves.
 		sun.position.copy(sunDir).multiplyScalar(200);
-		night.capture();
+		night.capture(mood);
 	};
 
 	/**
@@ -581,6 +599,8 @@ export async function createRenderer(
 				mats,
 				uniforms,
 				particles: () => particles,
+				post: () => post,
+				THREE,
 				world: () => world,
 				times: () => buildTimes,
 				impacts,
@@ -839,6 +859,8 @@ function packCentre(karts: readonly KartView[], out: THREE.Vector3): boolean {
 	return true;
 }
 let packPrev = -1;
+const _c = new THREE.Color();
+const _c2 = new THREE.Color();
 const _pk = new THREE.Vector3();
 
 /** Passes a generator through, adding up the time spent in each step. */

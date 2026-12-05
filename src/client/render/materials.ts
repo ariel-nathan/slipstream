@@ -1,5 +1,35 @@
 // Shared materials. Keep this list short: every distinct material is a shader
 // program, and three builds those lazily (we warm them with compileAsync).
+//
+// LIGHTING MODEL. Every lit surface (props, terrain, road, foliage, crowd,
+// flags, item pods, karts, ghost) uses CelLightingModel, so nothing looks
+// pasted in:
+//
+//   colour = albedo * mix(shadow, lit, band(N.L) * castShadow)
+//
+// - Two bands, sharp terminator: `band` is a smoothstep only an anti-alias
+//   width wide (fwidth of N.L, at least CEL.softness), at CEL.terminator.
+// - Shadows shift hue instead of going black: the shadow side is albedo *
+//   CEL.shadow, a per-environment tint (lavender-blue by day) at ~0.6-0.65x
+//   the lit value. Cast and form shadows get exactly the same tint and value,
+//   so they merge into one flat shape.
+// - The lit side is albedo * the Mood's `lit` colour (~white: the palette
+//   shows as authored). It arrives as the sun: the renderer sets the sun's
+//   colour to (lit - shadow), linear, intensity 1 (applyMood in index.ts),
+//   and the tint is the indirect term. Other lights (night lamps) add on top
+//   through the same banded direct term.
+// - CEL.fill: a tiny up-facing lift of the tint so shadowed forms still read
+//   (replaces the hemisphere light).
+//
+// Use it: `new CelMaterial()` (a MeshToonNodeMaterial with this lighting
+// model) or `toon(palette)` for a palette-UV material; set colorNode /
+// positionNode / emissiveNode as usual, and don't override
+// setupLightingModel. Rim light or extra shading belongs in colorNode (see
+// celRim) or emissiveNode (feeds bloom), never a second lighting model; terms
+// added after lighting (KartMaterial's rim and paint highlights) scale by
+// CEL.lit so they follow day and night. The CEL
+// uniforms are shared by every material; the renderer writes them from the
+// environment's Mood (looks.ts), so day/night variants change them in one go.
 import {
 	abs,
 	attribute,
@@ -9,15 +39,21 @@ import {
 	Fn,
 	float,
 	floor,
+	fwidth,
 	hash,
 	instanceIndex,
+	max,
 	mix,
+	mrt,
 	normalLocal,
 	normalView,
 	normalWorld,
+	packNormalToRGB,
 	positionGeometry,
 	positionLocal,
+	positionView,
 	positionViewDirection,
+	positionWorld,
 	sin,
 	smoothstep,
 	step,
@@ -33,10 +69,145 @@ import * as THREE from "three/webgpu";
 import { HIP, NECK, OP } from "./kartgeo.ts";
 import { TEXEL } from "./palette.ts";
 
-/** 3-band toon ramp, sampled with dot(N, L) * 0.5 + 0.5. */
+/**
+ * Shared cel-lighting and atmosphere uniforms (linear colours), written by
+ * the renderer from the environment's Mood (applyMood in index.ts).
+ */
+export const CEL = {
+	/** Shadow tint: shadowed albedo = albedo * shadow. */
+	shadow: uniform(new THREE.Color(0.34, 0.35, 0.58)),
+	/**
+	 * Lit colour (the Mood's light.lit): for terms added after lighting, such
+	 * as the kart rim and paint highlights, so they follow day / night.
+	 */
+	lit: uniform(new THREE.Color(1, 1, 1)),
+	/** Up-facing lift of the tint (0 = perfectly flat tint). */
+	fill: uniform(0.06),
+	/** N.L where the terminator sits. */
+	terminator: uniform(0.04),
+	/** Minimum anti-alias half-width of the terminator (in N.L). */
+	softness: uniform(0.02),
+	/** Fog (aerial perspective) colour: the horizon hue. */
+	fogColor: uniform(new THREE.Color(0.75, 0.82, 0.95)),
+	/** Fog starts this far from the camera (m). */
+	fogStart: uniform(70),
+	/** Exponential density per metre past fogStart. */
+	fogDensity: uniform(0.004),
+	/** Most fog a surface gets (far silhouettes stay faintly readable). */
+	fogMax: uniform(0.92),
+	/** Fog thins with height: by up to a third at this world Y (m). */
+	fogHeight: uniform(260),
+};
+
+/** Banded sun term: 0 shadow side, 1 lit, an anti-alias ramp between. */
+function band(ndl: THREE.Node<"float">): THREE.Node<"float"> {
+	const w = max(fwidth(ndl), CEL.softness);
+	return smoothstep(CEL.terminator.sub(w), CEL.terminator.add(w), ndl);
+}
+
+/**
+ * Hook for rim light / finishes (kart RIM, PEARL...): a hard-edged cel rim
+ * mask, 0 inside and 1 within `width` (0..1 of 1 - N.V) of the silhouette,
+ * anti-aliased like the terminator. Mix it into colorNode so it is lit and
+ * shadow-tinted like everything else:
+ *   mat.colorNode = mix(base, RIM, celRim(0.25).mul(strength))
+ * (emissiveNode would feed the bloom pass; keep that for real glow).
+ */
+export function celRim(
+	width: number | THREE.Node<"float">,
+): THREE.Node<"float"> {
+	const ndv = dot(normalView, positionView.negate().normalize());
+	const r = float(1).sub(ndv.max(0));
+	const edge = float(1).sub(width);
+	const w = max(fwidth(r), CEL.softness);
+	return smoothstep(edge.sub(w), edge.add(w), r);
+}
+
+/** Two-band cel lighting with a tinted shadow floor (see the file header). */
+export class CelLightingModel extends THREE.LightingModel {
+	override direct(input: THREE.LightingModelDirectInput): void {
+		const { lightDirection, lightColor, reflectedLight } = input as unknown as {
+			lightDirection: THREE.Node<"vec3">;
+			lightColor: THREE.Node<"vec3">;
+			reflectedLight: { directDiffuse: THREE.Node<"vec3"> };
+		};
+		const lit = band(dot(normalView, lightDirection));
+		reflectedLight.directDiffuse.addAssign(
+			lightColor.mul(lit).mul(diffuseColor.rgb),
+		);
+	}
+
+	override indirect(builder: THREE.NodeBuilder): void {
+		const { reflectedLight } = builder.context as {
+			reflectedLight: { indirectDiffuse: THREE.Node<"vec3"> };
+		};
+		const lift = normalWorld.y.max(0).mul(CEL.fill).add(1);
+		reflectedLight.indirectDiffuse.addAssign(
+			CEL.shadow.mul(lift).mul(diffuseColor.rgb),
+		);
+	}
+}
+
+/** MeshToonNodeMaterial lit by the shared CelLightingModel. */
+export class CelMaterial extends THREE.MeshToonNodeMaterial {
+	override setupLightingModel() {
+		return new CelLightingModel() as unknown as ReturnType<
+			THREE.MeshToonNodeMaterial["setupLightingModel"]
+		>;
+	}
+}
+
+/**
+ * Scene fog factor (aerial perspective): exponential from CEL.fogStart,
+ * capped at CEL.fogMax, thinner high up. Used as fog(CEL.fogColor, factor).
+ */
+export const celFogFactor = Fn(() => {
+	const d = positionView.z.negate().sub(CEL.fogStart).max(0);
+	const f = d.mul(CEL.fogDensity).negate().exp().oneMinus();
+	const thin = smoothstep(0, CEL.fogHeight, positionWorld.y).mul(0.33);
+	return f.mul(CEL.fogMax).mul(float(1).sub(thin));
+});
+
+/**
+ * Value multiplier (~1 +- 5%) that breaks up flat plastic: a broad splotch
+ * (~15 m) and a finer grain (~2 m) from nested sines in world space.
+ * Smooth (no hash blocks to shimmer) and varies along every axis, so it needs
+ * no triplanar blend. About a dozen ALU ops, no texture.
+ */
+export function surfaceGrain(): THREE.Node<"float"> {
+	const p = positionWorld;
+	const splotch = sin(p.x.mul(0.37).add(sin(p.z.mul(0.29)).mul(1.8)))
+		.mul(
+			sin(
+				p.z
+					.mul(0.41)
+					.add(p.y.mul(0.33))
+					.add(sin(p.x.mul(0.23))),
+			),
+		)
+		.mul(0.035);
+	const grain = sin(
+		p.x
+			.mul(3.1)
+			.add(p.y.mul(2.3))
+			.add(sin(p.z.mul(2.7))),
+	)
+		.mul(
+			sin(
+				p.z
+					.mul(3.7)
+					.sub(p.y.mul(1.9))
+					.add(sin(p.x.mul(2.2))),
+			),
+		)
+		.mul(0.02);
+	return splotch.add(grain).add(1);
+}
+
+/** Legacy 2-band ramp texture (for anything left on MeshToonNodeMaterial). */
 export function createRamp(): THREE.DataTexture {
-	// 8 texels across [-1, 1]: shadow side, a narrow mid band, then lit.
-	const v = [70, 70, 70, 70, 150, 225, 255, 255];
+	// 8 texels across [-1, 1]: shadow side, then lit (no mid band).
+	const v = [160, 160, 160, 160, 255, 255, 255, 255];
 	const data = new Uint8Array(v.length * 4);
 	v.forEach((x, i) => {
 		data.set([x, x, x, 255], i * 4);
@@ -103,7 +274,7 @@ const rotZ = (v: Vec3Node, a: FloatNode) =>
  * light that keeps dark karts readable against the asphalt. The pose only
  * shows in the main pass: shadows use the rest pose, which nobody notices.
  */
-class KartMaterial extends THREE.MeshToonNodeMaterial {
+class KartMaterial extends CelMaterial {
 	override setupPosition(
 		builder: Parameters<THREE.MeshToonNodeMaterial["setupPosition"]>[0],
 	) {
@@ -217,7 +388,8 @@ class KartMaterial extends THREE.MeshToonNodeMaterial {
 		rgb = rgb.mul(mix(float(1), mix(float(0.62), float(1.35), fres), isF(2)));
 		// Pearl: a cool, milky sheen creeping in at grazing angles.
 		rgb = rgb.add(PEARL.sub(c).mul(fres.mul(fres).mul(0.45)).mul(isF(3)));
-		const white = vec3(1);
+		// Highlights and rim take the light's colour (white by day, moonlight at night).
+		const white = CEL.lit;
 		rgb = rgb
 			.add(white.mul(spot.mul(0.26)).mul(isF(1)))
 			.add(
@@ -226,7 +398,10 @@ class KartMaterial extends THREE.MeshToonNodeMaterial {
 					.mul(isF(2)),
 			)
 			.add(white.mul(spot.mul(0.22).add(sheen.mul(0.08))).mul(isF(3)));
-		return super.setupOutput(builder, vec4(rgb.add(tint.mul(rim)), o.a));
+		return super.setupOutput(
+			builder,
+			vec4(rgb.add(tint.mul(CEL.lit).mul(rim)), o.a),
+		);
 	}
 }
 
@@ -267,11 +442,9 @@ function screenGlow(): Vec3Node {
 	return v.div(v.x.max(v.y).max(v.z).max(0.001));
 }
 
-function toon(
-	palette: THREE.DataTexture,
-	ramp: THREE.DataTexture,
-): THREE.MeshToonNodeMaterial {
-	const m = new THREE.MeshToonNodeMaterial({ gradientMap: ramp });
+/** A cel-lit material that reads its colour from the palette by UV. */
+export function toon(palette: THREE.Texture): CelMaterial {
+	const m = new CelMaterial();
 	m.colorNode = texture(palette, uv());
 	return m;
 }
@@ -279,10 +452,11 @@ function toon(
 export function createMaterials(palette: THREE.DataTexture): Materials {
 	const ramp = createRamp();
 
-	const world = toon(palette, ramp);
+	const world = toon(palette);
 	world.name = "world";
+	world.colorNode = texture(palette, uv()).mul(surfaceGrain());
 
-	const paint = toon(palette, ramp);
+	const paint = toon(palette);
 	paint.name = "paint";
 	paint.colorNode = Fn(() => {
 		const u = uv();
@@ -296,7 +470,7 @@ export function createMaterials(palette: THREE.DataTexture): Materials {
 		return vec4(mix(c, base.mul(p2), secondary), 1);
 	})();
 
-	const kart = new KartMaterial({ gradientMap: ramp });
+	const kart = new KartMaterial();
 	kart.name = "kart";
 	kart.positionNode = Fn(() => {
 		const look = attribute("klook", "vec4");
@@ -330,7 +504,7 @@ export function createMaterials(palette: THREE.DataTexture): Materials {
 
 	// Foliage: vertices above ~0.5 m sway; leaf texels are shifted to one of 4
 	// consecutive leaf variants by an instance hash (trunks sit outside that range).
-	const foliage = toon(palette, ramp);
+	const foliage = toon(palette);
 	foliage.name = "foliage";
 	const h = hash(instanceIndex.add(17));
 	// Main camera position (not the shadow camera's) so shadows sway in step.
@@ -367,8 +541,10 @@ export function createMaterials(palette: THREE.DataTexture): Materials {
 		const shift = h.mul(4).floor().mul(TEXEL).mul(isLeaf);
 		return texture(palette, u.add(vec2(shift, 0)));
 	})();
+	// Normal alpha 0 tells the ink pass this is foliage: lighter interior lines.
+	foliage.mrtNode = mrt({ normal: vec4(packNormalToRGB(normalView), 0) });
 
-	const crowd = toon(palette, ramp);
+	const crowd = toon(palette);
 	crowd.name = "crowd";
 	const hc = hash(instanceIndex.add(5));
 	crowd.positionNode = Fn(() => {
@@ -384,7 +560,7 @@ export function createMaterials(palette: THREE.DataTexture): Materials {
 		return texture(palette, u.add(vec2(shift, 0)));
 	})();
 
-	const flag = toon(palette, ramp);
+	const flag = toon(palette);
 	flag.name = "flag";
 	flag.side = THREE.DoubleSide;
 	flag.positionNode = Fn(() => {

@@ -17,30 +17,77 @@ export type TreeShape =
 export type SmallShape = "bush" | "rock" | "snowbank" | "snowRock" | "grass";
 export type Landmark = "windmill" | "arch" | "chalet" | "lighthouse";
 
-export interface Look {
-	/** Palette entries replaced in this environment (sRGB hex). */
-	palette: Partial<Record<ColorName, number>>;
+/**
+ * The time-of-day part of a look: light, shadow tint, fog, sky, ink and
+ * exposure. Everything here is uniforms (no recompiles), applied in one place
+ * (applyMood in index.ts). A night or weather variant overrides any subset of
+ * it with `withMood(look, { light: {...}, fog: {...}, ... })`.
+ * Colours are sRGB hex.
+ */
+export interface Mood {
+	light: {
+		/** Sunlit side: albedo * lit (~white, so the palette shows as authored). */
+		lit: number;
+		/**
+		 * Shadow side and cast shadows: albedo * shadow. A hue-shifted tint at
+		 * ~0.6-0.65x value (lavender-blue by day), never near-black.
+		 */
+		shadow: number;
+		/** Up-facing lift of the shadow tint (0 = flat). */
+		fill: number;
+		/** N.L of the terminator and its minimum anti-alias half-width. */
+		terminator: number;
+		softness: number;
+		/** Tone-mapping exposure (neutral curve). */
+		exposure: number;
+		/** Sun elevation in radians: min + span * hash. */
+		elevation: [number, number];
+	};
 	sky: {
+		/** Gradient: deeper saturated zenith, paler horizon. */
 		zenith: number;
 		horizon: number;
 		/** Sun-side glow added to the sky (linear multiplier colour). */
 		glow: number;
 		glowStrength: number;
+		/** Cel cumulus: lit tops and the blue-grey undersides. */
 		cloud: number;
 		cloudShade: number;
-		/** Cloud noise threshold: higher = fewer clouds (meadow 0.2). */
+		/** 0..1 how much of the sky the clouds cover (meadow 0.35). */
 		cloudCover: number;
 	};
-	fog: { color: number; near: number; far: number };
-	sun: {
+	/**
+	 * Aerial perspective: exponential fog toward `color` from `start` metres,
+	 * 90% of `max` by `dense` metres, thinning toward `height` (world Y).
+	 */
+	fog: {
 		color: number;
-		intensity: number;
-		/** Elevation in radians: min + span * hash. */
-		elevation: [number, number];
-		hemiSky: number;
-		hemiGround: number;
-		hemi: number;
+		start: number;
+		dense: number;
+		max: number;
+		height: number;
 	};
+	/** Ink outline colour (a dark teal-navy by day). */
+	ink: number;
+}
+
+/** A partial Mood: any subset of each group (for night / weather variants). */
+export type MoodOverride = { [K in keyof Mood]?: Partial<Mood[K]> };
+
+/** `look` with some of its mood replaced (the rest of the look is shared). */
+export function withMood<T extends Mood>(look: T, over: MoodOverride): T {
+	return {
+		...look,
+		light: { ...look.light, ...over.light },
+		sky: { ...look.sky, ...over.sky },
+		fog: { ...look.fog, ...over.fog },
+		ink: over.ink ?? look.ink,
+	};
+}
+
+export interface Look extends Mood {
+	/** Palette entries replaced in this environment (sRGB hex). */
+	palette: Partial<Record<ColorName, number>>;
 	ground: {
 		grass: number;
 		grassDark: number;
@@ -91,36 +138,39 @@ export interface Look {
 export const LOOKS: Record<Environment, Look> = {
 	meadow: {
 		palette: {},
-		sky: {
-			zenith: 0x3d8eea,
-			horizon: 0xcfe9ff,
-			glow: 0xffeccb,
-			glowStrength: 0.22,
-			cloud: 0xe4ecfb,
-			cloudShade: 0xfffefb,
-			cloudCover: 0.2,
-		},
-		fog: { color: 0xcfe9ff, near: 200, far: 1400 },
-		sun: {
-			color: 0xfff3df,
-			intensity: 3.0,
+		light: {
+			lit: 0xfffbf2,
+			shadow: 0x9497cc,
+			fill: 0.06,
+			terminator: 0.04,
+			softness: 0.02,
+			exposure: 1,
 			elevation: [0.6, 0.25],
-			hemiSky: 0xcfe3ff,
-			hemiGround: 0x8fae6a,
-			hemi: 1.0,
 		},
+		sky: {
+			zenith: 0x1d9ee6,
+			horizon: 0xc9effc,
+			glow: 0xfff1d6,
+			glowStrength: 0.18,
+			cloud: 0xffffff,
+			cloudShade: 0xb3bfdc,
+			cloudCover: 0.35,
+		},
+		fog: { color: 0xcdd7f2, start: 70, dense: 680, max: 0.9, height: 220 },
+		ink: 0x1b3a4e,
 		ground: {
-			grass: 0x6cc456,
-			grassDark: 0x52ad4b,
-			dirt: 0xb98a5c,
-			rock: 0x9aa0aa,
-			sand: 0xf0dba2,
+			grass: 0x98c97c,
+			grassDark: 0x88bd70,
+			worn: 0xc2d6a0,
+			dirt: 0xc7a07c,
+			rock: 0xb0abbe,
+			sand: 0xf2e1bc,
 			flowers: 1,
 			stripes: 1,
 			strata: 0,
 		},
 		water: { deep: 0x2f8fd6, shallow: 0x7fe0f0 },
-		road: { asphalt: 0x5d6274, kerb: 0xe8403b, kerbWhite: 0xf7f4ee },
+		road: { asphalt: 0x8b8593, kerb: 0xee4a43, kerbWhite: 0xf7f4ee },
 		terrain: {
 			hills: 16,
 			bumps: 3,
@@ -154,49 +204,51 @@ export const LOOKS: Record<Environment, Look> = {
 			bush: 0x9aa36a,
 			bushFlower: 0xffb347,
 			trunk: 0x8a6a4a,
-			rock: 0xc9774a,
-			rockDark: 0x9c5236,
-			grass: 0xe6b47c,
-			grassDark: 0xd49a62,
-			sand: 0xf0d29a,
-			dirt: 0xc8743f,
+			rock: 0xcf8c68,
+			rockDark: 0xa96d5b,
+			grass: 0xe9c79f,
+			grassDark: 0xddb58a,
+			sand: 0xf3dcb4,
+			dirt: 0xcf9068,
 			roof: 0x2f6fd0,
 			roofDark: 0x2456a8,
 			standSeat: 0xe0733a,
 			barrierBlue: 0x2f6fd0,
 			wall: 0xf3e2c8,
 		},
-		sky: {
-			zenith: 0x4a7fc4,
-			horizon: 0xffcf9e,
-			glow: 0xff9a50,
-			glowStrength: 0.55,
-			cloud: 0xe7a98a,
-			cloudShade: 0xffe2c4,
-			cloudCover: 0.32,
-		},
-		fog: { color: 0xf5cfa4, near: 240, far: 1500 },
-		sun: {
-			color: 0xffc58e,
-			intensity: 3.3,
+		light: {
+			lit: 0xfff1df,
+			shadow: 0x9c8cc4,
+			fill: 0.05,
+			terminator: 0.06,
+			softness: 0.02,
+			exposure: 1,
 			elevation: [0.32, 0.1],
-			hemiSky: 0xffd9b3,
-			hemiGround: 0xb5653d,
-			hemi: 0.9,
 		},
+		sky: {
+			zenith: 0x2b8fd8,
+			horizon: 0xf3dcc4,
+			glow: 0xffb47a,
+			glowStrength: 0.4,
+			cloud: 0xfff4e8,
+			cloudShade: 0xd9c6dc,
+			cloudCover: 0.3,
+		},
+		fog: { color: 0xe6d2dc, start: 80, dense: 650, max: 0.9, height: 240 },
+		ink: 0x283454,
 		ground: {
-			grass: 0xe6b47c,
-			grassDark: 0xd49a62,
-			worn: 0xedc79a,
-			dirt: 0xc8743f,
-			rock: 0xb85d3a,
-			sand: 0xf0d29a,
+			grass: 0xe9c79f,
+			grassDark: 0xddb58a,
+			worn: 0xf0d5b0,
+			dirt: 0xcf9068,
+			rock: 0xc47a5c,
+			sand: 0xf3dcb4,
 			flowers: 0.12,
 			stripes: 0,
 			strata: 1,
 		},
 		water: { deep: 0x2f8fb6, shallow: 0x8fd8c8 },
-		road: { asphalt: 0x665e60, kerb: 0xe86a35, kerbWhite: 0xf7efe2 },
+		road: { asphalt: 0x9a8a88, kerb: 0xef6a3a, kerbWhite: 0xf7efe2 },
 		terrain: {
 			hills: 5,
 			bumps: 2,
@@ -223,15 +275,15 @@ export const LOOKS: Record<Environment, Look> = {
 	// Snow, pines and cold blue light under tall peaks.
 	alpine: {
 		palette: {
-			leaf0: 0x2f7a5e,
-			leaf1: 0x276d55,
-			leaf2: 0x3d8a66,
-			leaf3: 0x22604c,
-			pine0: 0x2a6f57,
-			pine1: 0x225f4c,
+			leaf0: 0x3f7f68,
+			leaf1: 0x376f5d,
+			leaf2: 0x4d8c70,
+			leaf3: 0x30614f,
+			pine0: 0x3f7c6c,
+			pine1: 0x356b5e,
 			trunk: 0x6e4a36,
-			rock: 0x8f97a8,
-			rockDark: 0x6b7386,
+			rock: 0xa3a3bc,
+			rockDark: 0x82809e,
 			grass: 0xeef3fb,
 			grassDark: 0xcfdbee,
 			bush: 0xeef3fb,
@@ -240,37 +292,39 @@ export const LOOKS: Record<Environment, Look> = {
 			roofDark: 0x8f3224,
 			standSeat: 0x2f5fc8,
 		},
-		sky: {
-			zenith: 0x3d7ad6,
-			horizon: 0xdde9f7,
-			glow: 0xe6f0ff,
-			glowStrength: 0.18,
-			cloud: 0xb3c4e4,
-			cloudShade: 0xf7faff,
-			cloudCover: 0.14,
-		},
-		fog: { color: 0xd9e5f3, near: 160, far: 1200 },
-		sun: {
-			color: 0xeef4ff,
-			intensity: 2.8,
+		light: {
+			lit: 0xf8fbff,
+			shadow: 0x8d9fd6,
+			fill: 0.07,
+			terminator: 0.04,
+			softness: 0.02,
+			exposure: 1,
 			elevation: [0.5, 0.2],
-			hemiSky: 0xcfe0ff,
-			hemiGround: 0xa6b8d6,
-			hemi: 1.15,
 		},
+		sky: {
+			zenith: 0x1f8fe0,
+			horizon: 0xd6eefc,
+			glow: 0xeef6ff,
+			glowStrength: 0.15,
+			cloud: 0xffffff,
+			cloudShade: 0xadbcdc,
+			cloudCover: 0.28,
+		},
+		fog: { color: 0xd2dcf4, start: 60, dense: 640, max: 0.86, height: 260 },
+		ink: 0x1d3552,
 		ground: {
 			grass: 0xeef3fb,
 			grassDark: 0xd3deef,
 			worn: 0xdfe7f3,
-			dirt: 0x9aa3b4,
-			rock: 0x7d8597,
+			dirt: 0xaaa8c0,
+			rock: 0x9894b0,
 			sand: 0xc9d4e4,
 			flowers: 0,
 			stripes: 0.35,
 			strata: 0,
 		},
 		water: { deep: 0x2a7fb0, shallow: 0x9fe3ea },
-		road: { asphalt: 0x575f72, kerb: 0x2f6fd8, kerbWhite: 0xf4f7fb },
+		road: { asphalt: 0x878aa0, kerb: 0x2f6fe0, kerbWhite: 0xf4f7fb },
 		terrain: {
 			hills: 20,
 			bumps: 3,
@@ -297,53 +351,55 @@ export const LOOKS: Record<Environment, Look> = {
 	// Seaside: green dunes, beaches, palms and a lighthouse on the shore.
 	coast: {
 		palette: {
-			leaf0: 0x4cc26a,
-			leaf1: 0x2fae6a,
-			leaf2: 0x7ad65c,
-			leaf3: 0x2a9a5e,
+			leaf0: 0x6cbc72,
+			leaf1: 0x4ea46e,
+			leaf2: 0x92cc6c,
+			leaf3: 0x478f66,
 			trunk: 0xb08a5e,
-			rock: 0x9e988c,
-			rockDark: 0x7a756c,
-			grass: 0x86cf62,
-			grassDark: 0x6fbf55,
+			rock: 0xb3adb8,
+			rockDark: 0x8f8a9c,
+			grass: 0x9fcf7c,
+			grassDark: 0x8cc06d,
 			sand: 0xf6e3b0,
-			bush: 0x5dbb5a,
+			bush: 0x6fb266,
 			bushFlower: 0xff6f91,
 			roof: 0x2f86d8,
 			roofDark: 0x2468ad,
 			standSeat: 0xff7a5a,
 			barrierBlue: 0x23a7c4,
 		},
-		sky: {
-			zenith: 0x2f9be8,
-			horizon: 0xc4ecff,
-			glow: 0xfff0c8,
-			glowStrength: 0.2,
-			cloud: 0xc9dcf7,
-			cloudShade: 0xffffff,
-			cloudCover: 0.24,
-		},
-		fog: { color: 0xc8ecff, near: 240, far: 1550 },
-		sun: {
-			color: 0xfff6e6,
-			intensity: 3.1,
+		light: {
+			lit: 0xfffcf4,
+			shadow: 0x8fa0d2,
+			fill: 0.06,
+			terminator: 0.04,
+			softness: 0.02,
+			exposure: 1,
 			elevation: [0.65, 0.25],
-			hemiSky: 0xd2f0ff,
-			hemiGround: 0x9fc98a,
-			hemi: 1.05,
 		},
+		sky: {
+			zenith: 0x12a4e6,
+			horizon: 0xc6f1fb,
+			glow: 0xfff3d4,
+			glowStrength: 0.16,
+			cloud: 0xffffff,
+			cloudShade: 0xb0c2de,
+			cloudCover: 0.32,
+		},
+		fog: { color: 0xd0e6f6, start: 80, dense: 650, max: 0.9, height: 220 },
+		ink: 0x173d50,
 		ground: {
-			grass: 0x86cf62,
-			grassDark: 0x6fbf55,
-			dirt: 0xc9a77a,
-			rock: 0x9e988c,
+			grass: 0x9fcf7c,
+			grassDark: 0x8cc06d,
+			dirt: 0xd2b48e,
+			rock: 0xb3adb8,
 			sand: 0xf6e3b0,
 			flowers: 0.5,
 			stripes: 0.8,
 			strata: 0,
 		},
 		water: { deep: 0x1c86c9, shallow: 0x62e2dc },
-		road: { asphalt: 0x5f6472, kerb: 0x1fa9c4, kerbWhite: 0xf7f4ee },
+		road: { asphalt: 0x8d8a96, kerb: 0x14aac8, kerbWhite: 0xf7f4ee },
 		terrain: {
 			hills: 9,
 			bumps: 2,

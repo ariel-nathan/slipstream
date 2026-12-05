@@ -1,18 +1,24 @@
-// Gradient sky dome with a sun disc and flat toon clouds, all in one cheap
+// Gradient sky dome with a sun disc and cel cumulus clouds, all in one cheap
 // shader. Drawn last among opaques so hidden pixels are depth-rejected.
 import {
+	atan,
 	dot,
 	Fn,
+	float,
 	floor,
+	fwidth,
 	hash,
+	length,
 	max,
+	min,
 	mix,
+	mod,
 	mrt,
-	mx_fractal_noise_float,
 	normalize,
 	positionLocal,
 	pow,
 	smoothstep,
+	step,
 	time,
 	uniform,
 	vec2,
@@ -21,27 +27,30 @@ import {
 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { Look } from "./looks.ts";
-import { NIGHT_LOOK, type NightSky } from "./nightlook.ts";
 
 export interface Sky {
 	mesh: THREE.Mesh;
 	sunDir: THREE.Vector3;
-	zenith: THREE.Color;
 	horizon: THREE.Color;
 	setColors(zenith: THREE.Color, horizon: THREE.Color): void;
 	/** Sun glow and clouds for an environment. */
 	setLook(sky: Look["sky"]): void;
 	/**
-	 * Night amount 0..1 (race rules time of day): stars come out, the sun
-	 * disc becomes a cool moon, clouds and sun glow darken. The zenith and
-	 * horizon colours are set by the caller (setColors).
+	 * Night amount 0..1: stars come out and the sun disc becomes a cool moon.
+	 * Sky, cloud and glow colours come from the (blended) Mood via setLook /
+	 * setColors (nightlook.ts).
 	 */
-	setNight(level: number, night?: NightSky): void;
+	setNight(level: number): void;
 	follow(camera: THREE.Camera): void;
 	dispose(): void;
 }
 
 export const SKY_RADIUS = 1600;
+
+/** Cloud cells around the horizon, their width (radians) and puffs per cloud. */
+const CLOUDS = 13;
+const CLOUD_W = (Math.PI * 2) / CLOUDS;
+const PUFFS = 5;
 
 export function createSky(sunDir: THREE.Vector3): Sky {
 	const uSun = uniform(sunDir.clone().normalize());
@@ -53,16 +62,6 @@ export function createSky(sunDir: THREE.Vector3): Sky {
 	const uCloudShade = uniform(new THREE.Color(1.0, 0.99, 0.97));
 	const uCover = uniform(0.2);
 	const uNight = uniform(0);
-	/** Day values from setLook, blended toward night by setNight. */
-	const day = {
-		warm: new THREE.Color(1.0, 0.85, 0.6),
-		glow: 0.22,
-		cloud: new THREE.Color(0.78, 0.84, 0.97),
-		shade: new THREE.Color(1.0, 0.99, 0.97),
-	};
-	/** Night targets (nightlook.ts NIGHT_LOOK.sky unless given). */
-	let nightSky: NightSky = NIGHT_LOOK.sky;
-	const nc = new THREE.Color();
 
 	const dirNode = normalize(positionLocal);
 	const sunDisc = Fn(() => {
@@ -77,37 +76,68 @@ export function createSky(sunDir: THREE.Vector3): Sky {
 		const sd = max(dot(d, uSun), 0);
 		const base = mix(uHorizon, uZenith, t).toVar();
 		base.addAssign(uWarm.mul(pow(sd, 6).mul(uGlow)));
-		// Flat clouds on a virtual plane above the camera.
-		const py = max(y, 0.04);
-		const p = d.xz
-			.div(py)
-			.mul(0.55)
-			.add(vec2(time.mul(0.006), time.mul(0.002)));
-		const n = mx_fractal_noise_float(vec3(p.x, p.y, 0.0), 3, 2.0, 0.5, 1.0);
-		const sunOff = uSun.xz.mul(0.18);
-		const n2 = mx_fractal_noise_float(
-			vec3(p.x.add(sunOff.x), p.y.add(sunOff.y), 0.0),
-			3,
-			2.0,
-			0.5,
-			1.0,
-		);
-		const fade = smoothstep(0.03, 0.2, y);
-		const cover = smoothstep(uCover, uCover.add(0.03), n).mul(fade);
-		const shade = smoothstep(uCover.add(0.12), uCover.add(0.16), n2);
-		const cloud = mix(uCloud, uCloudShade, shade);
-		const withCloud = mix(base, cloud, cover.mul(0.95));
+		// Cel cumulus in a band above the horizon: per azimuth cell, a cloud
+		// is a union of PUFFS circles in (azimuth, elevation) with a flat
+		// bottom at the cell's base. Lit caps (the circles nudged up and in)
+		// are the bright tops; the rest is the blue-grey underside.
+		const az = atan(d.z, d.x).add(time.mul(0.003));
+		const cell = floor(az.div(CLOUD_W));
+		const body = float(9).toVar();
+		const cap = float(9).toVar();
+		for (const o of [-1, 0, 1]) {
+			const c = cell.add(o);
+			const k = mod(c, CLOUDS);
+			const off = step(uCover, hash(k.mul(7.13).add(1.7))).mul(9);
+			const floorY = hash(k.mul(3.31).add(9.1)).mul(0.09).add(0.05);
+			const size = hash(k.mul(5.77).add(4.2)).mul(0.55).add(0.65);
+			// Top of the shaded underside band (one level for the whole cloud).
+			const band = floorY.add(size.mul(CLOUD_W * 0.07));
+			for (let i = 0; i < PUFFS; i++) {
+				const h = hash(k.mul(11.3).add(i * 2.71 + 0.5));
+				const t = (i / (PUFFS - 1)) * 2 - 1;
+				const r = h
+					.mul(0.35)
+					.add(0.8)
+					.mul(size)
+					.mul(CLOUD_W * 0.15 * (1.25 - 0.4 * Math.abs(t)));
+				const cx = c
+					.add(0.5)
+					.add(size.mul(t * 0.27))
+					.mul(CLOUD_W);
+				const cy = floorY.add(r.mul(h.mul(0.6).add(0.15)));
+				const dx = az.sub(cx);
+				const dy = y.sub(cy);
+				const flat = floorY.sub(y);
+				body.assign(min(body, max(length(vec2(dx, dy)).sub(r), flat).add(off)));
+				// Lit cap: the puff nudged up and shrunk, and never in the flat
+				// band along the bottom (the shaded underside).
+				const capD = max(
+					length(vec2(dx, dy.sub(r.mul(0.4)))).sub(r.mul(0.8)),
+					band.sub(y),
+				);
+				cap.assign(min(cap, capD.add(off)));
+			}
+		}
+		const aa = fwidth(body).max(0.0005);
+		const inside = smoothstep(aa, aa.negate(), body);
+		const lit = smoothstep(aa, aa.negate(), cap);
+		// A thin darker rim gives the clouds the same inked edge as the world.
+		const rim = smoothstep(aa.mul(-2.5), aa.mul(-1), body).mul(inside);
+		const cloud = mix(uCloudShade, uCloud, lit)
+			.mul(rim.mul(-0.12).add(1))
+			.toVar();
+		const cover = inside.mul(smoothstep(0.0, 0.03, y));
+		const withCloud = mix(base, cloud, cover);
 		// Night: stars in a fixed grid of direction cells, a moon for the sun.
-		const cell = floor(d.mul(260));
+		const starCell = floor(d.mul(260));
 		const sh = hash(
-			cell.x.mul(7.13).add(cell.y.mul(157.7)).add(cell.z.mul(31.9)),
+			starCell.x.mul(7.13).add(starCell.y.mul(157.7)).add(starCell.z.mul(31.9)),
 		);
 		const stars = smoothstep(0.9965, 0.9995, sh)
 			.mul(smoothstep(0.04, 0.35, y))
 			.mul(cover.oneMinus())
 			.mul(uNight);
-		const discCol = mix(vec3(14, 12, 9), vec3(2.2, 2.4, 2.9), uNight);
-		const disc = sunDisc.mul(discCol);
+		const disc = sunDisc.mul(mix(vec3(14, 12, 9), vec3(2.2, 2.4, 2.9), uNight));
 		return withCloud
 			.add(disc.mul(cover.oneMinus()))
 			.add(vec3(1.4, 1.5, 1.9).mul(stars));
@@ -139,29 +169,20 @@ export function createSky(sunDir: THREE.Vector3): Sky {
 	return {
 		mesh,
 		sunDir: uSun.value,
-		zenith: uZenith.value,
 		horizon: uHorizon.value,
 		setColors(zenith, horizon) {
 			uZenith.value.copy(zenith);
 			uHorizon.value.copy(horizon);
 		},
 		setLook(s) {
-			day.warm.setHex(s.glow);
-			day.glow = s.glowStrength;
-			day.cloud.setHex(s.cloud);
-			day.shade.setHex(s.cloudShade);
+			uWarm.value.setHex(s.glow);
+			uGlow.value = s.glowStrength;
+			uCloud.value.setHex(s.cloud);
+			uCloudShade.value.setHex(s.cloudShade);
 			uCover.value = s.cloudCover;
-			this.setNight(uNight.value);
 		},
-		setNight(level, night) {
-			if (night) nightSky = night;
-			const n = nightSky;
-			const t = Math.max(0, Math.min(1, level));
-			uNight.value = t;
-			uWarm.value.copy(day.warm).lerp(nc.fromArray(n.glow), t);
-			uGlow.value = day.glow * (1 - (1 - n.glowScale) * t);
-			uCloud.value.copy(day.cloud).lerp(nc.fromArray(n.cloud), t);
-			uCloudShade.value.copy(day.shade).lerp(nc.fromArray(n.cloudShade), t);
+		setNight(level) {
+			uNight.value = Math.max(0, Math.min(1, level));
 		},
 		follow(camera) {
 			mesh.position.copy(camera.position);

@@ -20,6 +20,7 @@ import {
 	WHEELS,
 	wheelLook,
 } from "./kartgeo.ts";
+import { CelMaterial } from "./materials.ts";
 import { damp } from "./rng.ts";
 
 /** A replayed pose. `opacity` (0..1) lets the shell fade it in and out. */
@@ -115,10 +116,7 @@ const _y = new THREE.Vector3();
 const _z = new THREE.Vector3();
 const _r = new THREE.Matrix4();
 
-export function createGhost(
-	palette: THREE.Texture,
-	ramp: THREE.Texture,
-): GhostRig {
+export function createGhost(palette: THREE.Texture): GhostRig {
 	const geo = buildGhostGeometry();
 
 	const depth = new THREE.MeshBasicNodeMaterial({
@@ -134,8 +132,7 @@ export function createGhost(
 	depth.polygonOffsetUnits = 1;
 
 	const uOpacity = uniform(0);
-	const shell = new THREE.MeshToonNodeMaterial({
-		gradientMap: ramp,
+	const shell = new CelMaterial({
 		transparent: true,
 		depthWrite: false,
 	});
