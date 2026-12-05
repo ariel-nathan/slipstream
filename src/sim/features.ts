@@ -27,9 +27,10 @@ import {
 	sin,
 } from "./math.ts";
 import { deltaS, emptyTrackSample, sampleTrack } from "./track.ts";
-import { VMAX } from "./tuning.ts";
+import { GRAVITY, VMAX } from "./tuning.ts";
 import {
 	Button,
+	type FeaturePin,
 	Item,
 	type KartState,
 	type Track,
@@ -62,7 +63,7 @@ export interface TrackFeature {
 	amp: number;
 	period: number;
 	phase: number;
-	/** Pads: the corner the pad leads out of turns this way (+1 right); mud: the inside. */
+	/** Mud: the inside of the corner (+1 right, the wall it runs along); else 0. */
 	side: number;
 }
 
@@ -84,14 +85,24 @@ export const OIL_STEER = 0.45;
 const OIL_SPIN = 4.6;
 /** Slower than this (m/s) a kart crawls across oil without sliding. */
 const OIL_MIN_SPEED = 8;
-/** A trick press counts from this many metres before a jump's lip... */
-export const TRICK_LEAD = 8;
-/** ...to this far past it, and only within TRICK_AIR ticks of leaving the ground. */
-const TRICK_TRAIL = 30;
-const TRICK_AIR = 12;
-/** A flight at least this long (ticks) after a trick boosts on landing. */
-export const TRICK_MIN_AIR = 20;
-export const TRICK_BOOST_TICKS = Math.round(0.75 * TICK_RATE);
+/** Bots look for jumps from this many metres before a lip to this far past it. */
+const JUMP_LEAD = 8;
+const JUMP_TRAIL = 30;
+/**
+ * Air tricks: after TRICK_AIR ticks in the air, Drift + a steer direction
+ * (at least TRICK_STEER of full lock) starts a flat spin that way. A spin
+ * takes TRICK_SPIN_TICKS; holding Drift at the end of one chains the next.
+ * Landing square (between spins) pays TRICK_BOOST_TICKS per spin, up to
+ * TRICK_MAX_SPINS; landing mid-spin is sketchy and keeps TRICK_SKETCHY of
+ * the speed. The spin is a render-only yaw (KartView.spin): heading,
+ * collision and physics never see it.
+ */
+export const TRICK_AIR = 12;
+export const TRICK_STEER = 0.3;
+export const TRICK_SPIN_TICKS = 22;
+export const TRICK_BOOST_TICKS = 30;
+export const TRICK_MAX_SPINS = 3;
+export const TRICK_SKETCHY = 0.85;
 /** Sweeper bumper radius (m), cycle (ticks) and clearance to the wall at full swing (m). */
 export const SWEEP_RADIUS = 1.3;
 export const SWEEP_PERIOD = Math.round(4 * TICK_RATE);
@@ -144,14 +155,95 @@ const PAD_FITS: [number, number][] = [
 const cache = new WeakMap<Track, TrackFeature[]>();
 const S = emptyTrackSample();
 
-/** The track's features in lap order (cached per track). */
+/**
+ * The track's features in lap order (cached per track): its explicit pins
+ * (Track.features, e.g. from a track code) or else the seed's auto-placement.
+ */
 export function trackFeatures(track: Track): readonly TrackFeature[] {
 	let f = cache.get(track);
 	if (!f) {
-		f = buildFeatures(track);
+		f = expandFeatures(track, track.features ?? seedPins(track));
 		cache.set(track, f);
 	}
 	return f;
+}
+
+/** The seed's own feature pins (what a track without explicit pins gets). */
+export function seedPins(track: Track): FeaturePin[] {
+	return placeFeatures(track, mulberry32(hashInt(track.seed, 0xfea7)));
+}
+
+/**
+ * Pins -> track-space features: zone extents from the kind's constants and
+ * the road width there; a sweeper pin becomes its gate's two bumpers.
+ */
+export function expandFeatures(
+	track: Track,
+	pins: readonly FeaturePin[],
+): TrackFeature[] {
+	const L = track.length;
+	const half = (s: number) => {
+		const i = Math.floor(mod(s, L) / track.spacing);
+		return (track.width[i >= track.count ? 0 : i] as number) / 2;
+	};
+	const out: TrackFeature[] = [];
+	const add = (f: Partial<TrackFeature> & { kind: number; s: number }) => {
+		out.push({
+			len: 0,
+			lat: 0,
+			half: 0,
+			amp: 0,
+			period: 0,
+			phase: 0,
+			side: 0,
+			...f,
+			s: mod(f.s, L),
+		});
+	};
+	for (const p of pins) {
+		if (p.kind === Feature.Pad || p.kind === Feature.Oil) {
+			const pad = p.kind === Feature.Pad;
+			add({
+				kind: p.kind,
+				s: p.s,
+				len: pad ? PAD_LEN : OIL_LEN,
+				lat: p.lat,
+				half: pad ? PAD_HALF : OIL_HALF,
+			});
+		} else if (p.kind === Feature.Mud) {
+			// From the inside wall (side = sign of lat) across MUD_DEPTH of the road.
+			const side = p.lat < 0 ? -1 : 1;
+			const len = p.param;
+			let hw = Number.POSITIVE_INFINITY;
+			for (let d = 0; d <= len; d += track.spacing)
+				hw = Math.min(hw, half(p.s + d));
+			const depth = MUD_DEPTH * 2 * hw;
+			add({
+				kind: Feature.Mud,
+				s: p.s,
+				len,
+				lat: side * (hw + 1 - (depth + 1) / 2),
+				half: (depth + 1) / 2,
+				side,
+			});
+		} else if (p.kind === Feature.Sweeper) {
+			for (let b = 0; b < 2; b++) {
+				const sb = p.s + b * SWEEP_SPACING;
+				add({
+					kind: Feature.Sweeper,
+					s: sb,
+					len: 2 * SWEEP_RADIUS,
+					lat: p.lat,
+					half: SWEEP_RADIUS,
+					amp: Math.max(1, half(sb + SWEEP_RADIUS) - SWEEP_EDGE),
+					period: SWEEP_PERIOD,
+					phase: p.param - b * SWEEP_LAG,
+				});
+			}
+		}
+	}
+	out.sort((a, b) => a.s - b.s);
+	return out;
 }
 
 interface Corner {
@@ -191,11 +283,16 @@ function findCorners(track: Track, on: number): Corner[] {
 	return out;
 }
 
-function buildFeatures(track: Track): TrackFeature[] {
+/**
+ * Auto-placement: where a track's features go, as plain pins (a pure
+ * function of the track and `rng`). Spacing rules: FEATURE_GAP between
+ * features, the start straight, jump run-ups and landings and the item pod
+ * rows kept clear (a pad on a ramp's run-up is the one deliberate combo).
+ */
+export function placeFeatures(track: Track, rng: () => number): FeaturePin[] {
 	const L = track.length;
 	const n = track.count;
 	const sp = track.spacing;
-	const rng = mulberry32(hashInt(track.seed, 0xfea7));
 	const idx = (s: number) => {
 		const i = Math.floor(mod(s, L) / sp);
 		return i >= n ? 0 : i;
@@ -223,12 +320,9 @@ function buildFeatures(track: Track): TrackFeature[] {
 		const p = pods[i]?.s ?? 0;
 		busy.push([p - POD_CLEAR, p + POD_CLEAR]);
 	}
-	const out: TrackFeature[] = [];
-	const add = (
-		f: Omit<TrackFeature, "amp" | "period" | "phase" | "side"> &
-			Partial<TrackFeature>,
-	) => {
-		out.push({ amp: 0, period: 0, phase: 0, side: 0, ...f, s: mod(f.s, L) });
+	const out: FeaturePin[] = [];
+	const pin = (kind: number, s: number, lat: number, param = 0) => {
+		out.push({ kind, s: mod(s, L), lat, param });
 	};
 	/** Claim [a, b) plus the gap on both sides, if free. */
 	const take = (a: number, b: number) => {
@@ -240,13 +334,11 @@ function buildFeatures(track: Track): TrackFeature[] {
 	// Ramp + pad combo: a pad on the run-up launches a longer flight.
 	for (const j of track.jumps) {
 		if (!j.ramp || rng() > 0.6) continue;
-		add({
-			kind: Feature.Pad,
-			s: j.s - j.run - PAD_LEN - 2,
-			len: PAD_LEN,
-			lat: (rng() - 0.5) * 0.5 * half(j.s),
-			half: PAD_HALF,
-		});
+		pin(
+			Feature.Pad,
+			j.s - j.run - PAD_LEN - 2,
+			(rng() - 0.5) * 0.5 * half(j.s),
+		);
 	}
 
 	// Mud: the inside of a medium corner (a cut for anyone with a boost).
@@ -265,17 +357,7 @@ function buildFeatures(track: Track): TrackFeature[] {
 		const len = clamp((c.b - c.a) * sp * 0.6, 14, 30);
 		const s0 = (c.peak - len / 2 / sp) * sp;
 		if (!take(s0, s0 + len)) continue;
-		let hw = Number.POSITIVE_INFINITY;
-		for (let d = 0; d <= len; d += sp) hw = Math.min(hw, half(s0 + d));
-		const depth = MUD_DEPTH * 2 * hw;
-		add({
-			kind: Feature.Mud,
-			s: s0,
-			len,
-			lat: c.dir * (hw + 1 - (depth + 1) / 2),
-			half: (depth + 1) / 2,
-			side: c.dir,
-		});
+		pin(Feature.Mud, s0, c.dir, len);
 		mud++;
 	}
 
@@ -290,20 +372,7 @@ function buildFeatures(track: Track): TrackFeature[] {
 			const s0 = s + 15 - SWEEP_RADIUS;
 			const s1 = s0 + SWEEP_SPACING + 2 * SWEEP_RADIUS;
 			if (!take(s0, s1)) continue;
-			const base = Math.floor(rng() * SWEEP_PERIOD);
-			for (let b = 0; b < 2; b++) {
-				const sb = s0 + b * SWEEP_SPACING;
-				add({
-					kind: Feature.Sweeper,
-					s: sb,
-					len: 2 * SWEEP_RADIUS,
-					lat: 0,
-					half: SWEEP_RADIUS,
-					amp: Math.max(1, half(sb + SWEEP_RADIUS) - SWEEP_EDGE),
-					period: SWEEP_PERIOD,
-					phase: base - b * SWEEP_LAG,
-				});
-			}
+			pin(Feature.Sweeper, s0, 0, Math.floor(rng() * SWEEP_PERIOD));
 			gate = true;
 			break;
 		}
@@ -330,14 +399,7 @@ function buildFeatures(track: Track): TrackFeature[] {
 			if (pads >= wantPads) break;
 			if (e.straight < minStraight || !take(e.s, e.s + PAD_LEN)) continue;
 			const side = rng() < 0.65 ? -e.c.dir : e.c.dir;
-			add({
-				kind: Feature.Pad,
-				s: e.s,
-				len: PAD_LEN,
-				lat: side * (0.25 + 0.2 * rng()) * half(e.s),
-				half: PAD_HALF,
-				side: e.c.dir,
-			});
+			pin(Feature.Pad, e.s, side * (0.25 + 0.2 * rng()) * half(e.s));
 			pads++;
 		}
 	}
@@ -350,7 +412,7 @@ function buildFeatures(track: Track): TrackFeature[] {
 		for (let q = 0; q < n && pads === 0; q += Math.max(1, Math.round(5 / sp))) {
 			const s = q * sp;
 			if (maxK(s, -5, ahead) > kLim || !take(s, s + PAD_LEN)) continue;
-			add({ kind: Feature.Pad, s, len: PAD_LEN, lat: 0, half: PAD_HALF });
+			pin(Feature.Pad, s, 0);
 			pads++;
 		}
 	}
@@ -367,13 +429,7 @@ function buildFeatures(track: Track): TrackFeature[] {
 		const s = ((off + q) % n) * sp;
 		if (maxK(s, -15, 15) > 1 / 90) continue;
 		if (!take(s, s + OIL_LEN)) continue;
-		add({
-			kind: Feature.Oil,
-			s,
-			len: OIL_LEN,
-			lat: (rng() * 2 - 1) * 0.4 * half(s),
-			half: OIL_HALF,
-		});
+		pin(Feature.Oil, s, (rng() * 2 - 1) * 0.4 * half(s));
 		oil++;
 	}
 
@@ -404,11 +460,11 @@ export function sweeperLat(f: TrackFeature, tick: number): number {
 	return f.lat + f.amp * sin((tri * PI) / 2);
 }
 
-/** Is s where a trick press counts (just before a jump's lip to a little past it)? */
+/** Is s on a jump (just before its lip to a little past it)? */
 export function inJump(track: Track, s: number): boolean {
 	const L = track.length;
 	for (const j of track.jumps)
-		if (mod(s - (j.s - TRICK_LEAD), L) < TRICK_LEAD + TRICK_TRAIL) return true;
+		if (mod(s - (j.s - JUMP_LEAD), L) < JUMP_LEAD + JUMP_TRAIL) return true;
 	return false;
 }
 
@@ -416,21 +472,49 @@ export function inJump(track: Track, s: number): boolean {
 /* Kart effects (called from world.ts)                                       */
 
 /**
- * A Drift press this tick: start a trick if the kart is at a jump lip (on
- * the ramp, or just off it). Returns true if it did.
+ * A Drift press this tick with steer `steer` (-1..1): starts a spin if the
+ * kart has been airborne long enough and isn't drifting. Returns true if it
+ * did (the press is then not buffered as a drift).
  */
-export function tryTrick(track: Track, k: KartState): boolean {
-	if (k.trick !== 0 || k.air > TRICK_AIR || k.grace > 0) return false;
-	if (!inJump(track, k.s)) return false;
-	k.trick = 1;
+export function tryTrick(k: KartState, steer: number): boolean {
+	if (k.trick !== 0 || k.drift !== 0 || k.air < TRICK_AIR || k.grace > 0)
+		return false;
+	if (Math.abs(steer) < TRICK_STEER) return false;
+	k.trick = steer > 0 ? 1 : -1;
 	return true;
 }
 
-/** The kart touched down after `air` ticks in the air: a trick pays out if the flight was long enough. */
-export function landTrick(k: KartState, air: number): void {
-	if (k.trick > 0 && air >= TRICK_MIN_AIR && k.hit === 0)
-		k.boost = Math.max(k.boost, TRICK_BOOST_TICKS);
+/** One airborne tick of a trick: a spin always finishes; held Drift chains another. */
+export function stepTrick(k: KartState): void {
+	const n = Math.abs(k.trick);
+	if (n === 0 || n >= TRICK_SPIN_TICKS * TRICK_MAX_SPINS) return;
+	if (n % TRICK_SPIN_TICKS !== 0 || (k.buttons & Button.Drift) !== 0)
+		k.trick += Math.sign(k.trick);
+}
+
+/** Whole spins in a trick counter, and whether it sits between spins. */
+export function trickSpins(trick: number): { spins: number; square: boolean } {
+	const n = Math.abs(trick);
+	return {
+		spins: Math.floor(n / TRICK_SPIN_TICKS),
+		square: n % TRICK_SPIN_TICKS === 0,
+	};
+}
+
+/** The kart touched down mid-trick: boost per clean spin, or a sketchy landing. */
+export function landTrick(k: KartState): void {
+	const { spins, square } = trickSpins(k.trick);
 	k.trick = 0;
+	if (k.hit > 0) return;
+	if (square) {
+		const pay = Math.min(spins, TRICK_MAX_SPINS) * TRICK_BOOST_TICKS;
+		k.boost = Math.max(k.boost, pay);
+	} else {
+		k.vx *= TRICK_SKETCHY;
+		k.vy *= TRICK_SKETCHY;
+		k.vz *= TRICK_SKETCHY;
+		k.bump = Math.max(k.bump, 4);
+	}
 }
 
 /**
@@ -610,9 +694,54 @@ function sweptBy(
 }
 
 /**
- * Feature buttons for a bot: a trick press just after leaving a jump's lip,
- * and a held Tailwind fired just before a mud cut it means to take.
+ * Ticks until a kart in the air touches down (ballistic, against the road
+ * height ahead; at most `max`).
  */
+function ticksToLand(track: Track, k: KartState, max: number): number {
+	const vh = Math.hypot(k.vx, k.vz);
+	for (let t = 1; t <= max; t++) {
+		const dt = t * DT;
+		const y = k.y + k.vy * dt - 0.5 * GRAVITY * dt * dt;
+		sampleTrack(track, k.s + vh * dt, S);
+		if (y <= S.y) return t;
+	}
+	return max;
+}
+
+/**
+ * A bot's air trick: 0 = none, +-1 = hold Drift (chain another spin), +-2 =
+ * press Drift with full steer that way (start a spin). Spins only when the
+ * flight has room for them to finish.
+ */
+export function botTrick(
+	world: World,
+	track: Track,
+	k: KartState,
+	skill: number,
+): number {
+	const margin = 4;
+	const seed = track.seed | 0;
+	if (k.trick !== 0) {
+		if (Math.abs(k.trick) % TRICK_SPIN_TICKS !== 0) return Math.sign(k.trick);
+		const dare = hash01(seed, world.tick, k.id + 0x5a) < skill;
+		return dare && ticksToLand(track, k, 90) > TRICK_SPIN_TICKS + margin
+			? Math.sign(k.trick)
+			: 0;
+	}
+	if (
+		k.air < TRICK_AIR ||
+		k.drift !== 0 ||
+		k.grace > 0 ||
+		(k.buttons & Button.Drift) !== 0
+	)
+		return 0;
+	const want =
+		hash01(seed, Math.floor(world.tick / 60), k.id + 0x7c) < 0.35 + 0.6 * skill;
+	if (!want || ticksToLand(track, k, 90) <= TRICK_SPIN_TICKS + margin) return 0;
+	return hash01(seed, k.id, k.lap + 0x31) < 0.5 ? -2 : 2;
+}
+
+/** Feature buttons for a bot: a held Tailwind fired just before a mud cut it means to take. */
 export function botFeatureButtons(
 	world: World,
 	track: Track,
@@ -621,15 +750,6 @@ export function botFeatureButtons(
 ): number {
 	const seed = track.seed | 0;
 	let b = 0;
-	if (
-		k.trick === 0 &&
-		k.air >= 2 &&
-		k.air <= 6 &&
-		(k.buttons & Button.Drift) === 0 &&
-		inJump(track, k.s) &&
-		hash01(seed, Math.floor(world.tick / 60), k.id + 0x7c) < 0.35 + 0.6 * skill
-	)
-		b |= Button.Drift;
 	if (
 		world.items &&
 		world.phase === "racing" &&

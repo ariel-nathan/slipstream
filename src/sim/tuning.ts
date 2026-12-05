@@ -1,6 +1,8 @@
 /** Kart handling numbers, shared by the physics (world.ts) and the bots (bot.ts). */
 import { TICK_RATE } from "./constants.ts";
 
+/** Gravity, m/s^2 (low and floaty: jumps hang). */
+export const GRAVITY = 14;
 /** Engine top speed, m/s. */
 export const VMAX = 30;
 /** Engine acceleration at standstill (falls linearly to 0 at top speed): 0 -> 95% in ~3 s. */

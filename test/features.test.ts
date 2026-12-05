@@ -20,9 +20,12 @@ import {
 	START_CLEAR_AHEAD,
 	START_CLEAR_BEHIND,
 	sampleTrack,
+	seedPins,
 	stepWorld,
 	TICK_RATE,
+	TRICK_AIR,
 	TRICK_BOOST_TICKS,
+	TRICK_SPIN_TICKS,
 	type Track,
 	trackFeatures,
 	trackYaw,
@@ -32,6 +35,21 @@ import {
 const skill = (i: number) => 0.55 + (0.4 * i) / (MAX_KARTS - 1);
 
 describe("placement", () => {
+	test("a track's pins are plain data: carried explicitly (as a track code would) they rebuild the same features", () => {
+		const t = generateTrack(7);
+		const pins = JSON.parse(JSON.stringify(seedPins(t)));
+		const pinned: Track = { ...t, features: pins };
+		expect(trackFeatures(pinned)).toEqual(trackFeatures(t));
+		// And explicit pins replace the seed's: one oil slick, nothing else.
+		const one: Track = {
+			...t,
+			features: [{ kind: Feature.Oil, s: 400, lat: 1, param: 0 }],
+		};
+		expect(trackFeatures(one).map((f) => [f.kind, f.s, f.lat])).toEqual([
+			[Feature.Oil, 400, 1],
+		]);
+	});
+
 	test("seeds 1..60: features keep their spacing, stay on the road and clear of the start and landings", () => {
 		let jumps = 0;
 		const kinds = new Set<number>();
@@ -114,31 +132,53 @@ function launchAt(track: Track, s: number, speed: number): World {
 	return w;
 }
 
-test("a Drift press at a ramp's lip boosts on landing; the same flight without it does not", () => {
+test("air tricks: Drift + steer spins and a square landing boosts; Drift alone or a mid-spin landing does not", () => {
 	let seed = 1;
 	let track = generateTrack(seed);
 	while (!track.jumps.some((j) => j.ramp)) track = generateTrack(++seed);
 	const ramp = track.jumps.find((j) => j.ramp);
 	if (!ramp) throw new Error("no ramp");
-	const fly = (press: boolean) => {
+	/** Fly the ramp; at TRICK_AIR press Drift with `steer`, held for `hold` ticks. */
+	const fly = (steer: number, hold: number) => {
 		const w = launchAt(track, ramp.s - 40, 28);
 		const k = w.karts[0] as KartState;
 		let air = 0;
-		let landBoost = -1;
-		for (let t = 0; t < 4 * TICK_RATE && landBoost < 0; t++) {
+		let start = -1;
+		let spun = 0;
+		let land = { boost: -1, speed: 0, before: 0 };
+		for (let t = 0; t < 4 * TICK_RATE && land.boost < 0; t++) {
+			if (k.air === TRICK_AIR && start < 0) start = t;
+			const on = start >= 0 && t < start + hold;
 			const wasAir = k.air;
-			const tap = press && k.air === 2 ? Button.Drift : 0;
-			stepWorld(w, track, [{ steer: 0, buttons: Button.Accel | tap }]);
+			const before = Math.hypot(k.vx, k.vz);
+			stepWorld(w, track, [
+				{
+					steer: on ? steer : 0,
+					buttons: Button.Accel | (on ? Button.Drift : 0),
+				},
+			]);
 			air = Math.max(air, k.air);
-			if (wasAir > 3 && k.air === 0) landBoost = k.boost;
+			spun = Math.max(spun, Math.abs(k.trick));
+			if (wasAir > 3 && k.air === 0)
+				land = { boost: k.boost, speed: Math.hypot(k.vx, k.vz), before };
 		}
-		return { air, landBoost };
+		return { air, spun, ...land };
 	};
-	const plain = fly(false);
-	const trick = fly(true);
-	expect(plain.air).toBeGreaterThan(30);
-	expect(plain.landBoost).toBe(0);
-	expect(trick.landBoost).toBe(TRICK_BOOST_TICKS);
+	const plain = fly(0, 0);
+	expect(plain.air).toBeGreaterThan(TRICK_AIR + TRICK_SPIN_TICKS);
+	expect(plain.boost).toBe(0);
+	// A tap with steer: exactly one spin, landed square.
+	const one = fly(127, 1);
+	expect(one.spun).toBe(TRICK_SPIN_TICKS);
+	expect(one.boost).toBe(TRICK_BOOST_TICKS);
+	// Drift without steer stays a (buffered) drift press: no spin.
+	expect(fly(0, 200).spun).toBe(0);
+	// Held all flight: spins chain until touchdown, landing mid-spin scrubs speed.
+	const held = fly(-127, 200);
+	expect(held.spun).toBeGreaterThan(TRICK_SPIN_TICKS);
+	expect(held.spun % TRICK_SPIN_TICKS).not.toBe(0);
+	expect(held.boost).toBe(0);
+	expect(held.speed).toBeLessThan(held.before * 0.9);
 });
 
 test("12 bots on a track with every feature: identical twice, and a mid-race snapshot resumes exactly", () => {
@@ -161,7 +201,7 @@ test("12 bots on a track with every feature: identical twice, and a mid-race sna
 			stepWorld(w, track, inputs);
 			for (const k of w.karts) {
 				if (Math.abs(k.slip) === 1) slips++;
-				if (k.trick === 2) tricks++;
+				if (Math.abs(k.trick) === 2) tricks++;
 			}
 			// Resume from a snapshot taken while someone slides or flies a trick.
 			if (

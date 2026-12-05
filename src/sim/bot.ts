@@ -7,6 +7,7 @@ import { COUNTDOWN_TICKS } from "./constants.ts";
 import {
 	botFeatureButtons,
 	botFeatureLat,
+	botTrick,
 	Feature,
 	type TrackFeature,
 	trackFeatures,
@@ -477,6 +478,11 @@ export function botInput(
 
 	buttons |= botItemButtons(world, track, k, sk);
 	buttons |= botFeatureButtons(world, track, k, sk);
+	// Air tricks: start a spin with full lock, hold Drift to chain, else let go.
+	const trick = botTrick(world, track, k, sk);
+	if (trick !== 0) buttons |= Button.Drift;
+	else if (k.trick !== 0) buttons &= ~Button.Drift;
+	if (Math.abs(trick) === 2) steer = Math.sign(trick);
 
 	// Unstick: nose far off target at walking pace -> reverse out.
 	if (fwd < 2 && Math.abs(alpha) > 1.3) {

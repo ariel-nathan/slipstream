@@ -1,9 +1,8 @@
+import { TRICK_SPIN_TICKS } from "./features.ts";
 import { HIT_SAFE_TICKS, HIT_TICKS } from "./items.ts";
 import type { KartState, KartView } from "./types.ts";
 
 const TAU = Math.PI * 2;
-/** A trick's barrel roll lasts this many ticks (less than TRICK_MIN_AIR). */
-const TRICK_ROLL_TICKS = 18;
 
 function lerpAngle(a: number, b: number, t: number): number {
 	let d = (b - a) % TAU;
@@ -43,35 +42,12 @@ export function interpolateKart(
 	const hit = b.hit > 0 && a.hit > b.hit ? a.hit + (b.hit - a.hit) * t : b.hit;
 	out.knock = Math.max(0, Math.min(1, (hit - HIT_SAFE_TICKS) / HIT_TICKS));
 	out.slipping = b.slip !== 0;
-	// Trick: one barrel roll about the direction of travel, render-only (the
-	// sim's up vector is untouched, so the kart always lands upright).
-	const tr =
-		b.trick > 0 ? Math.min(1, (b.trick - 1 + t) / TRICK_ROLL_TICKS) : 0;
-	out.trick = tr;
-	if (tr > 0 && tr < 1) {
-		const ang = tr * tr * (3 - 2 * tr) * TAU;
-		// Axis: the heading projected onto the plane normal to up.
-		let fx = Math.sin(out.yaw);
-		let fy = 0;
-		let fz = Math.cos(out.yaw);
-		const d = fx * out.upX + fz * out.upZ;
-		fx -= d * out.upX;
-		fy -= d * out.upY;
-		fz -= d * out.upZ;
-		const fl = Math.hypot(fx, fy, fz) || 1;
-		fx /= fl;
-		fy /= fl;
-		fz /= fl;
-		// Rotating a vector perpendicular to the axis: u cos + (f x u) sin.
-		const c = Math.cos(ang);
-		const s = Math.sin(ang);
-		const cx = fy * out.upZ - fz * out.upY;
-		const cy = fz * out.upX - fx * out.upZ;
-		const cz = fx * out.upY - fy * out.upX;
-		out.upX = out.upX * c + cx * s;
-		out.upY = out.upY * c + cy * s;
-		out.upZ = out.upZ * c + cz * s;
-	}
+	// Air trick: a flat spin, render-only (KartView.spin). Spin ticks are
+	// interpolated; none once the kart is down.
+	out.spin =
+		b.trick === 0
+			? 0
+			: ((a.trick + (b.trick - a.trick) * t) / TRICK_SPIN_TICKS) * TAU;
 	return out;
 }
 
@@ -94,7 +70,7 @@ export function emptyKartView(): KartView {
 		bump: 0,
 		ghost: false,
 		knock: 0,
-		trick: 0,
+		spin: 0,
 		slipping: false,
 	};
 }

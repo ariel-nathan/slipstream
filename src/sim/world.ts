@@ -14,6 +14,7 @@ import {
 	OIL_STEER,
 	slipYaw,
 	stepSweepers,
+	stepTrick,
 	surfaceAt,
 	touchOil,
 	touchPad,
@@ -53,6 +54,7 @@ import {
 	DRIFT_TURN_EASE,
 	driftTurnFor,
 	driftYawRate,
+	GRAVITY,
 	GRIP,
 	maxYawRate,
 	REVERSE_ACCEL,
@@ -75,7 +77,6 @@ import {
 } from "./types.ts";
 
 /* Tuning that only the physics needs. */
-const GRAVITY = 14;
 /** Fraction of along-slope gravity applied while grounded (arcade: hills matter a bit). */
 const SLOPE_GRAVITY = 0.6;
 /**
@@ -330,8 +331,9 @@ function drive(k: KartState, input: Input, track: Track): void {
 		knockInput.steer = input.steer * authority;
 		slewSteer(k, knockInput);
 	} else slewSteer(k, input);
-	// A Drift press at a jump's lip is a trick (boost on landing).
-	if (pressed & Button.Drift && !spun) tryTrick(track, k);
+	// Drift + steer well into a flight is an air trick, not a buffered drift.
+	const tricked =
+		(pressed & Button.Drift) !== 0 && !spun && tryTrick(k, steerIn);
 
 	sampleTrack(track, k.s, S);
 	const nx = S.nx;
@@ -376,7 +378,7 @@ function drive(k: KartState, input: Input, track: Track): void {
 	} else {
 		k.driftGap = 0;
 		// Re-pressing during a release gap just carries on with the drift.
-		if (pressed & Button.Drift && k.drift === 0) {
+		if (pressed & Button.Drift && k.drift === 0 && !tricked) {
 			k.driftArm = DRIFT_ARM_TICKS;
 			// The hop needs real ground contact: hopping off a crest would only
 			// stretch the flight past CONTROL_AIR (the drift itself still starts).
@@ -708,11 +710,11 @@ function constrain(k: KartState, track: Track): void {
 			k.vy -= S.ny * vn;
 			k.vz -= S.nz * vn;
 		}
-		if (k.trick !== 0) landTrick(k, k.air);
+		if (k.trick !== 0) landTrick(k);
 		k.air = 0;
 	} else {
 		k.air++;
-		if (k.trick > 0 && k.trick < 255) k.trick++;
+		stepTrick(k);
 	}
 
 	const t = k.air === 0 ? 0.3 : 0.04;
@@ -845,7 +847,7 @@ function updatePlaces(world: World): void {
 const KART_FIELDS = Object.keys(newKart(0)) as (keyof KartState)[];
 const PHASES = ["countdown", "racing", "finished"] as const;
 const HEADER_BYTES = 4 + 8 + 8;
-/** v7: per-kart slip (oil) and trick. */
+/** v7: per-kart slip (oil) and trick (signed air-spin ticks). */
 const ENCODE_VERSION = 7;
 /** Phase byte flag: items are on. */
 const ITEMS_FLAG = 0x80;
