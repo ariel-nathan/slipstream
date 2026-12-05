@@ -10,7 +10,7 @@
  *
  * The main thread never steps the authoritative sim, it only predicts.
  */
-import type { Input, Track, World } from "../sim/index.ts";
+import type { Input, ReplayChunk, Track, World } from "../sim/index.ts";
 import { MAX_KARTS } from "../sim/index.ts";
 import { NetClient, type RosterEntry } from "./client.ts";
 import {
@@ -91,6 +91,11 @@ export interface Session {
 	 * authoritative clock; online rooms ignore it and keep racing.
 	 */
 	setPaused?(paused: boolean): void;
+	/**
+	 * Race `raceId`'s replay after tick `from` (the room keeps the current
+	 * race's and the previous one's). Null if it is gone or no answer came.
+	 */
+	fetchReplay?(raceId: number, from: number): Promise<ReplayChunk | null>;
 }
 
 /** A Session with every optional field present. */
@@ -103,6 +108,7 @@ export interface NetSession extends Session {
 	readonly nextRaceIn: number;
 	readonly connected: boolean;
 	setPaused(paused: boolean): void;
+	fetchReplay(raceId: number, from: number): Promise<ReplayChunk | null>;
 }
 
 function wrap(client: NetClient, dispose: () => void): NetSession {
@@ -138,6 +144,7 @@ function wrap(client: NetClient, dispose: () => void): NetSession {
 		update: (now) => client.update(now),
 		restart: (seed, items) => client.restart(seed, items),
 		setPaused: (paused) => client.setPaused(paused),
+		fetchReplay: (raceId, from) => client.fetchReplay(raceId, from),
 		close() {
 			client.close();
 			dispose();
