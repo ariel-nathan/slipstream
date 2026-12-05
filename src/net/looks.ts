@@ -36,8 +36,8 @@ export const LOOKS_RANGES = {
 	accent: PAINTS.length,
 	/** Wheel style: classic, disc, spoke, chunky. */
 	wheel: 4,
-	/** Helmet style: classic, crest, bubble, ears. */
-	helmet: 4,
+	/** Helmet style: classic, crest, bubble, ears, screen. */
+	helmet: 5,
 	/** Helmet paint (PAINTS). */
 	helmetPaint: PAINTS.length,
 	visor: VISORS.length,
@@ -48,6 +48,14 @@ export const LOOKS_RANGES = {
 	/** Race number on the side plates, 0 = no number. */
 	number: 100,
 	trail: TRAILS.length,
+	/** Primary paint finish: matte, gloss, metallic, pearl. */
+	finish: 4,
+	/** Accent paint finish (same choices). */
+	accentFinish: 4,
+	/** Two-tone pattern on the primary paint: none, split, fade, stripe. */
+	pattern: 4,
+	/** The pattern's second colour (PAINTS). */
+	paint2: PAINTS.length,
 } as const;
 
 export type LooksKey = keyof typeof LOOKS_RANGES;
@@ -68,6 +76,10 @@ export const DEFAULT_LOOKS: Readonly<Looks> = {
 	decal: 1,
 	number: 7,
 	trail: 0,
+	finish: 1,
+	accentFinish: 1,
+	pattern: 0,
+	paint2: 11,
 };
 
 /**
@@ -107,6 +119,27 @@ export function decodeLooks(b: Uint8Array): Looks {
 	return cleanLooks(o) as Looks;
 }
 
+/**
+ * Looks as a short URL-safe code (base64url of the wire bytes) for share
+ * links. Codes from older versions decode with the newer keys at defaults.
+ */
+export function looksCode(l: Looks): string {
+	let bin = "";
+	for (const b of encodeLooks(l)) bin += String.fromCharCode(b);
+	return btoa(bin).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+/** A share code back to Looks; null when it isn't one. */
+export function looksFromCode(code: string): Looks | null {
+	if (!/^[A-Za-z0-9_-]{4,64}$/.test(code)) return null;
+	try {
+		const bin = atob(code.replaceAll("-", "+").replaceAll("_", "/"));
+		return decodeLooks(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+	} catch {
+		return null;
+	}
+}
+
 /** Small integer hash (no Math.random: bots must look the same everywhere). */
 function mix(a: number, b: number): number {
 	let h =
@@ -141,6 +174,10 @@ export function botLooks(seed: number, kart: number): Looks {
 		decal: pick(LOOKS_RANGES.decal),
 		number: 1 + pick(99),
 		trail: 0,
+		finish: pick(4),
+		accentFinish: pick(4),
+		pattern: pick(3) === 0 ? 1 + pick(3) : 0,
+		paint2: pick(3) === 0 ? 12 : 11,
 	};
 }
 

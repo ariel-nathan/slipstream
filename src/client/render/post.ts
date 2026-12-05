@@ -94,6 +94,15 @@ function sceneMRT(renderer: THREE.WebGPURenderer, low: boolean): MRT {
 					emissive,
 				},
 	);
+	// By default only `output` blends; the other targets are overwritten, so
+	// an additive sprite or light pool would stamp its quad into the normals
+	// (and the ink pass would outline it). Let them follow each material's
+	// blending: opaque materials still overwrite, additive ones that write 0
+	// leave the normals alone, and a transparent one that wants to overwrite
+	// writes alpha 1 there (see the smoke puffs).
+	const own = new THREE.BlendMode(THREE.MaterialBlending);
+	made.setBlendMode("normal", own);
+	if (!low) made.setBlendMode("emissive", own);
 	m[key] = made;
 	return made;
 }
