@@ -1,4 +1,6 @@
 /** Title, pause, settings, results and error screens. */
+import type { Action } from "../input/bindings.ts";
+import { actionGlyph, keyGlyph, menuGlyph } from "../input/glyphs.ts";
 import type { Device } from "../input/index.ts";
 import { formatGap, formatTime, h, ordinal } from "./dom.ts";
 import { kartColor } from "./minimap.ts";
@@ -48,10 +50,9 @@ function button(
 	);
 }
 
-const kbd = (k: string) => h("kbd", "", k);
-
 export class TitleScreen extends Screen {
 	readonly race = button("Race", "btn btn-primary", true);
+	readonly online = button("Online", "btn btn-ghost");
 	readonly newTrack = button("New track", "btn btn-ghost");
 	readonly settings = button("Settings", "btn btn-ghost");
 	readonly share = h(
@@ -86,6 +87,7 @@ export class TitleScreen extends Screen {
 					"div",
 					{ class: "title-actions", "data-row": "" },
 					this.race,
+					this.online,
 					this.newTrack,
 					this.settings,
 				),
@@ -129,6 +131,7 @@ export class TitleScreen extends Screen {
 
 	setReady(ready: boolean): void {
 		this.race.disabled = !ready;
+		this.online.disabled = !ready;
 		this.newTrack.disabled = !ready;
 		this.el.classList.toggle("loading", !ready);
 	}
@@ -141,37 +144,47 @@ export class TitleScreen extends Screen {
 				sep(),
 				"Hold Drift, release to boost",
 			);
-		else if (d === "gamepad")
+		else {
+			const g = (a: Action) => actionGlyph(a, d);
+			const item = (label: string, ...glyphs: HTMLElement[]) =>
+				h("span", "", ...glyphs, ` ${label}`);
+			const items =
+				d === "gamepad"
+					? [
+							item("race", menuGlyph("confirm", d)),
+							item("go", g("accel")),
+							item("brake", g("brake")),
+							item("drift", g("drift")),
+							item("item", g("item")),
+							item("reset", g("reset")),
+						]
+					: [
+							item("race", menuGlyph("confirm", d)),
+							item("steer", keyGlyph("ArrowLeft"), keyGlyph("ArrowRight")),
+							item("go / brake", g("accel"), g("brake")),
+							item("drift", g("drift")),
+							item("item", g("item")),
+							item("reset", g("reset")),
+							item("pause", menuGlyph("pause", d)),
+						];
 			this.hint.replaceChildren(
-				h("span", "", kbd("A"), " race"),
-				sep(),
-				h("span", "", kbd("RT"), " go"),
-				sep(),
-				h("span", "", kbd("LT"), " brake"),
-				sep(),
-				h("span", "", kbd("RB"), " drift"),
-				sep(),
-				h("span", "", kbd("X"), " item"),
-				sep(),
-				h("span", "", kbd("Y"), " reset"),
+				...items.flatMap((el, i) => (i ? [sep(), el] : [el])),
 			);
-		else
-			this.hint.replaceChildren(
-				h("span", "", kbd("Enter"), " race"),
-				sep(),
-				h("span", "", kbd("←"), kbd("→"), " steer"),
-				sep(),
-				h("span", "", kbd("↑"), kbd("↓"), " go / brake"),
-				sep(),
-				h("span", "", kbd("Space"), " drift"),
-				sep(),
-				h("span", "", kbd("E"), " item"),
-				sep(),
-				h("span", "", kbd("R"), " reset"),
-				sep(),
-				h("span", "", kbd("Esc"), " pause"),
-			);
+		}
 	}
+}
+
+/** "(A) select · (B) back" under a menu, in the active device's glyphs. */
+export function setMenuHint(el: HTMLElement, d: Device, back: string): void {
+	if (d === "touch") {
+		el.replaceChildren();
+		return;
+	}
+	el.replaceChildren(
+		h("span", "", menuGlyph("confirm", d), " select"),
+		h("i", "sep", "·"),
+		h("span", "", menuGlyph(d === "gamepad" ? "back" : "pause", d), ` ${back}`),
+	);
 }
 
 export class PauseScreen extends Screen {
@@ -179,6 +192,7 @@ export class PauseScreen extends Screen {
 	readonly restart = button("Restart race");
 	readonly settings = button("Settings");
 	readonly quit = button("Quit to title");
+	readonly hint = h("div", "menu-hint");
 	constructor() {
 		super("pause modal", "pause");
 		this.el.append(
@@ -187,6 +201,7 @@ export class PauseScreen extends Screen {
 				"panel glass",
 				h("h2", "panel-title", "Paused"),
 				h("div", "stack", this.resume, this.restart, this.settings, this.quit),
+				this.hint,
 			),
 		);
 	}
@@ -194,6 +209,9 @@ export class PauseScreen extends Screen {
 
 export class SettingsScreen extends Screen {
 	readonly done = button("Done", "btn btn-primary", true);
+	readonly hint = h("div", "menu-hint");
+	/** Rebinding rows (ui/controls.ts) mount here, in the Controls section. */
+	readonly controlsSlot = h("div", "controls-slot");
 	onChange: (s: Settings, key: keyof Settings) => void = () => {};
 
 	constructor(private s: Settings) {
@@ -226,6 +244,11 @@ export class SettingsScreen extends Screen {
 				"Pick-ups on the track. Off for pure racing. From the next race.",
 			),
 			this.row(
+				"Ghost",
+				this.toggle("ghost"),
+				"Race your best lap on this track",
+			),
+			this.row(
 				"Touch steering",
 				this.segmented("touchSteer", [
 					["follow", "Follow"],
@@ -233,6 +256,8 @@ export class SettingsScreen extends Screen {
 				]),
 			),
 		);
+		section("Controls");
+		rows.append(this.controlsSlot);
 		section("Sound");
 		rows.append(
 			this.row("Volume", this.slider()),
@@ -254,7 +279,7 @@ export class SettingsScreen extends Screen {
 				"panel panel-wide glass",
 				h("h2", "panel-title", "Settings"),
 				rows,
-				h("div", "panel-foot", this.done),
+				h("div", "panel-foot", this.hint, this.done),
 			),
 		);
 	}
@@ -288,7 +313,7 @@ export class SettingsScreen extends Screen {
 	}
 
 	private toggle(
-		key: "calm" | "showFps" | "autoAccel" | "muted" | "items",
+		key: "calm" | "showFps" | "autoAccel" | "muted" | "items" | "ghost",
 	): HTMLElement {
 		const b = h("button", {
 			class: "switch",
@@ -385,6 +410,9 @@ export class SettingsScreen extends Screen {
 
 	override show(focus = true): void {
 		this.syncTips();
+		// The name can also change in the Online panel.
+		const name = this.el.querySelector<HTMLInputElement>(".text");
+		if (name) name.value = this.s.name;
 		super.show(focus);
 	}
 
@@ -425,6 +453,7 @@ export class ResultsScreen extends Screen {
 	readonly title = button("Title");
 	private heading = h("div", "res-place");
 	private sub = h("div", "res-sub");
+	private note = h("div", "res-note");
 	private table = h("div", "res-table");
 	private sig = "";
 
@@ -434,7 +463,7 @@ export class ResultsScreen extends Screen {
 			h(
 				"div",
 				"panel panel-wide glass",
-				h("div", "res-head", this.heading, this.sub),
+				h("div", "res-head", this.heading, this.sub, this.note),
 				h(
 					"div",
 					"res-cols",
@@ -470,6 +499,11 @@ export class ResultsScreen extends Screen {
 			);
 			this.heading.dataset.place = String(me.place);
 			this.sub.textContent = `${trackName} · ${me.time >= 0 ? formatTime(me.time) : "—"}`;
+		} else {
+			// Spectating (online, joined mid-race): no place of our own.
+			this.heading.replaceChildren(h("span", "res-suf", "Results"));
+			delete this.heading.dataset.place;
+			this.sub.textContent = trackName;
 		}
 		const lead = rows.find((r) => r.time >= 0)?.time ?? 0;
 		this.table.replaceChildren(
@@ -502,6 +536,13 @@ export class ResultsScreen extends Screen {
 				),
 			),
 		);
+	}
+
+	/** Best-lap ghost line (empty hides it); `fresh`: beaten this race. */
+	setNote(text: string, fresh = false): void {
+		this.note.textContent = text;
+		this.note.classList.toggle("on", text !== "");
+		this.note.classList.toggle("fresh", fresh);
 	}
 
 	resetRows(): void {

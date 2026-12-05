@@ -8,7 +8,7 @@
  */
 import { type Input, MAX_KARTS, TICK_RATE } from "../sim/index.ts";
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 3;
 
 /** Server sends a snapshot every this many ticks (60 Hz / 2 = 30 Hz). */
 export const SNAPSHOT_INTERVAL = 2;
@@ -50,6 +50,8 @@ export interface RaceInfo {
 	bots: number;
 	/** Items are on this race (World.items). */
 	items: boolean;
+	/** Names of connected players without a seat (joined mid-race), in join order. */
+	spectators: string[];
 }
 
 export type ClientMsg =
@@ -277,6 +279,9 @@ function writeRace(w: Writer, r: RaceInfo): void {
 	w.u16(r.raceId).u32(r.seed).u8(r.kartCount).i8(r.kartIndex).u16(r.bots);
 	w.u8(r.items ? 1 : 0);
 	for (let i = 0; i < r.kartCount; i++) w.str(r.names[i] ?? "");
+	const spectators = r.spectators.slice(0, 255);
+	w.u8(spectators.length);
+	for (const name of spectators) w.str(name);
 }
 
 function readRace(r: Reader): RaceInfo {
@@ -288,7 +293,9 @@ function readRace(r: Reader): RaceInfo {
 	const items = r.u8() !== 0;
 	const names: string[] = [];
 	for (let i = 0; i < kartCount; i++) names.push(r.str());
-	return { raceId, seed, kartCount, kartIndex, names, bots, items };
+	const spectators: string[] = [];
+	for (let n = r.u8(); n > 0; n--) spectators.push(r.str());
+	return { raceId, seed, kartCount, kartIndex, names, bots, items, spectators };
 }
 
 export function encodeClient(m: ClientMsg): Uint8Array {

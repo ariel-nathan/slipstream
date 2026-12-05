@@ -6,6 +6,7 @@
  *
  * - Up to `karts` (<= MAX_KARTS) seats; bots fill empty seats and take over
  *   for players who disconnect. Finished karts are driven by botInput.
+ * - At most MAX_PLAYERS connected players, racing or spectating.
  * - Players joining during the countdown take a free seat at once; joining
  *   later means spectating until the next race.
  * - After phase 'finished' the room waits INTERMISSION_TICKS, then starts a
@@ -43,7 +44,8 @@ import {
 const TICK_MS = 1000 / TICK_RATE;
 /** Longest wall-clock gap one advance() will catch up on. */
 const MAX_CATCHUP_MS = 250;
-const MAX_CONNECTIONS = 32;
+/** Connected players per room, racing or spectating (one per kart). */
+export const MAX_PLAYERS = MAX_KARTS;
 
 export interface RoomOptions {
 	seed: number;
@@ -51,8 +53,9 @@ export interface RoomOptions {
 	karts?: number;
 	/**
 	 * Who may restart the race via a client Restart message:
-	 * "anyone" (solo worker) or "alone" (only when the requester is the
-	 * only connected player). Default "alone".
+	 * "anyone" (solo worker) or "alone" (only when nobody else is racing:
+	 * players spectating until the next race don't count, and the restart
+	 * seats them at once). Default "alone".
 	 */
 	restart?: "anyone" | "alone";
 	/**
@@ -131,7 +134,7 @@ export class Room {
 
 	/** Hand a new connection to the room; it becomes a player on Join. */
 	join(conn: Connection): void {
-		if (this.closed || this.players.length >= MAX_CONNECTIONS) {
+		if (this.closed || this.players.length >= MAX_PLAYERS) {
 			conn.close();
 			return;
 		}
@@ -140,7 +143,10 @@ export class Room {
 			const m = decodeClient(data);
 			if (!m) return;
 			if (m.type === Msg.Join) {
-				if (!player) player = this.addPlayer(conn, m.name, m.time);
+				if (player) return;
+				// Full: the client sees the connection close before Welcome.
+				if (this.players.length >= MAX_PLAYERS) conn.close();
+				else player = this.addPlayer(conn, m.name, m.time);
 				return;
 			}
 			if (!player) return;
@@ -158,10 +164,15 @@ export class Room {
 						false,
 					);
 					break;
-				case Msg.Restart:
-					if (this.opts.restart === "anyone" || this.players.length === 1)
+				case Msg.Restart: {
+					const me = player;
+					const othersRacing = this.players.some(
+						(o) => o !== me && o.kart >= 0,
+					);
+					if (this.opts.restart === "anyone" || !othersRacing)
 						this.newRace(m.seed ?? undefined, m.items ?? undefined);
 					break;
+				}
 				case Msg.Pause:
 					if (this.opts.pausable) this.paused = m.paused;
 					break;
@@ -215,13 +226,9 @@ export class Room {
 			slackMin: null,
 		};
 		this.players.push(p);
-		let seated = false;
 		if (this.world.phase === "countdown") {
 			const free = this.seats.indexOf(null);
-			if (free >= 0) {
-				this.seat(p, free);
-				seated = true;
-			}
+			if (free >= 0) this.seat(p, free);
 		}
 		conn.send(
 			encodeServer({
@@ -234,7 +241,8 @@ export class Room {
 			}),
 			true,
 		);
-		if (seated) this.broadcastRace(p);
+		// Everyone else learns about the new racer or spectator.
+		this.broadcastRace(p);
 		return p;
 	}
 
@@ -242,11 +250,9 @@ export class Room {
 		const i = this.players.indexOf(p);
 		if (i < 0) return;
 		this.players.splice(i, 1);
-		if (p.kart >= 0 && this.seats[p.kart] === p) {
-			// A bot takes over; it keeps the player's name for the results.
-			this.seats[p.kart] = null;
-			this.broadcastRace();
-		}
+		// A bot takes over a seat; it keeps the player's name for the results.
+		if (p.kart >= 0 && this.seats[p.kart] === p) this.seats[p.kart] = null;
+		this.broadcastRace();
 	}
 
 	private seat(p: Player, kart: number): void {
@@ -318,6 +324,7 @@ export class Room {
 			names: [...this.names],
 			bots: this.botMask(),
 			items: this.world.items,
+			spectators: this.players.filter((o) => o.kart < 0).map((o) => o.name),
 		};
 	}
 

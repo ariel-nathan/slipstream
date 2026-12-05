@@ -1,4 +1,9 @@
 /** Player settings, persisted in localStorage. */
+import {
+	type Bindings,
+	defaultBindings,
+	sanitizeBindings,
+} from "../input/bindings.ts";
 
 export type Quality = "low" | "high";
 export type TouchSteer = "follow" | "halves";
@@ -19,6 +24,12 @@ export interface Settings {
 	items: boolean;
 	/** First-race tips already shown (each is shown once ever). */
 	tips: string[];
+	/** Gamepad rumble (independent of calm mode: it isn't visual). */
+	vibration: boolean;
+	/** Rebound keys and gamepad buttons (see input/bindings.ts). */
+	bindings: Bindings;
+	/** Race against your best lap on this track. */
+	ghost: boolean;
 }
 
 const KEY = "slipstream.settings.v1";
@@ -39,6 +50,9 @@ function defaults(): Settings {
 		touchSteer: "follow",
 		items: true,
 		tips: [],
+		vibration: true,
+		bindings: defaultBindings(),
+		ghost: true,
 	};
 }
 
@@ -59,8 +73,11 @@ export function loadSettings(): Settings {
 		if (p.touchSteer === "follow" || p.touchSteer === "halves")
 			s.touchSteer = p.touchSteer;
 		if (typeof p.items === "boolean") s.items = p.items;
+		if (typeof p.ghost === "boolean") s.ghost = p.ghost;
 		if (Array.isArray(p.tips))
 			s.tips = p.tips.filter((t): t is string => typeof t === "string");
+		if (typeof p.vibration === "boolean") s.vibration = p.vibration;
+		s.bindings = sanitizeBindings(p.bindings);
 	} catch {
 		// Corrupt or blocked storage: fall back to defaults.
 	}

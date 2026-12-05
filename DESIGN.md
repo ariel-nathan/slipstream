@@ -50,11 +50,12 @@ A track is a closed 3D curve that carries width, banking and elevation. It is ge
 
 - Steer, hold to drift and release to boost, and an item button (once items exist).
 - Keyboard, gamepad and touch, with a finger-follow touch option.
+- Rebindable keys and pad buttons, per-pad glyphs (Xbox, PlayStation, Switch Pro, generic), and short one-shot rumble with its own setting.
 - Instant reset. Calm mode turns off flashing and camera shake.
 
 ## Art (locked): toon shading with an ink outline
 
-- Toon shading, a hand-drawn outline with a slight wobble that fades with distance, hard shadows, HDR sun and bloom.
+- Toon shading, a steady ink outline that fades with distance, hard cascaded shadows, HDR sun and bloom.
 - A palette texture (one pixel per colour) so each model is one material and one draw call.
 - One main procedural surface shader with triplanar mapping, so few textures are needed. Any textures that are needed use KTX2.
 - Gradient sky with a sun disc and flat stylized clouds. Trees are instanced and shaped in the vertex shader.
@@ -74,14 +75,13 @@ Desktop first (keyboard and gamepad). Mobile works from day one on the Low prese
 
 ## Milestones
 
-1. Solo time trial on one seeded track: kart feel, drift boost, toon look, 120 fps.
-2. Bots, the full race loop (countdown, laps, results), and ghost racers.
-3. 12-kart online rooms over WebTransport, with invite codes.
+1. ✅ Solo time trial on one seeded track: kart feel, drift boost, toon look, 120 fps.
+2. ✅ Bots, the full race loop (countdown, laps, results), and ghost racers (your best flying lap per track, stored locally, with live splits).
+3. ✅ 12-kart online rooms over WebTransport (WebSocket fallback), with invite codes and links. Runs against a local room server; public hosting is still undecided. No pre-race lobby yet: joiners spectate until the next race.
 4. A small set of original items (projectile, hazard, boost), more tracks, broadcast-camera replays, and maybe a track editor.
 
 ### Later (backlog, not scheduled)
 
-- Gamepad polish: basic support exists (sticks, triggers, menus); add rebinding, rumble and per-pad glyphs.
 - Driver and kart customization.
 - Accounts.
 - Lobbies: casual and ranked.

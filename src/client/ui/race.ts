@@ -89,6 +89,8 @@ export class RaceTracker {
 				};
 				this.records[i] = r;
 			}
+			// r.lap is the furthest lap reached: reversing over the line drops k.lap,
+			// and re-crossing it must not count as a (very short) new lap.
 			if (k.lap > r.lap) {
 				if (k.lap >= 1 && w.phase !== "countdown") {
 					const t = (w.tick - r.lapStart) / TICK_RATE;
@@ -107,7 +109,7 @@ export class RaceTracker {
 						);
 				} else r.lapStart = Math.max(this.raceStartTick, r.lapStart);
 				r.lap = k.lap;
-			} else if (k.lap < r.lap) r.lap = k.lap;
+			}
 
 			if (k.finishTick >= 0 && r.finish < 0) {
 				r.finish = (k.finishTick - this.raceStartTick) / TICK_RATE;

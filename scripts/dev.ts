@@ -3,9 +3,26 @@
 // (see src/server/bundle.ts for why). The audio worklet and its Faust DSP
 // are compiled on demand at /audio/* and rebuilt when game.dsp changes
 // (reload the page to hear an edit).
+//
+// The online room server (scripts/server.ts) runs alongside on ROOM_PORT
+// (default 8787, where the page looks for it), so Online works out of the
+// box. ROOM=0 skips it; a different ROOM_PORT needs ?server=localhost:PORT.
+import type { Subprocess } from "bun";
 import index from "../index.html";
 import { buildWorker } from "../src/server/bundle.ts";
 import { devFaust } from "./faust.ts";
+
+// Started once: --hot re-runs this module on every edit.
+const g = globalThis as { roomServer?: Subprocess };
+if (process.env.ROOM !== "0" && !g.roomServer) {
+	const room = Bun.spawn([process.execPath, "scripts/server.ts"], {
+		env: { ...process.env, PORT: process.env.ROOM_PORT ?? "8787" },
+		stdio: ["ignore", "inherit", "inherit"],
+	});
+	g.roomServer = room;
+	process.on("exit", () => room.kill());
+	process.on("SIGINT", () => process.exit(0));
+}
 
 const noStore = (type: string) => ({
 	"content-type": type,

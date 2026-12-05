@@ -16,6 +16,7 @@
 //   scenery.ts    instanced trees/rocks/bushes + landmarks
 //   karts.ts      instanced karts + per-kart effects
 //   items.ts      instanced item pods, gusts and eddies + their particles
+//   ghost.ts      translucent best-lap ghost kart (visual only)
 //   particles.ts  CPU-simulated instanced glow / puff particles
 //   camera.ts     chase + orbit camera
 //   sky.ts        gradient dome, sun disc, flat clouds
@@ -23,6 +24,7 @@ import * as THREE from "three/webgpu";
 import type { KartView, Track } from "../../sim/index.ts";
 import { ChaseCamera } from "./camera.ts";
 import { asyncPipelines } from "./compile.ts";
+import { createGhost, type GhostView } from "./ghost.ts";
 import { type ImpactKind, Impacts } from "./impact.ts";
 import { createItems, type ItemsFrame } from "./items.ts";
 import { createKarts, type KartEffect } from "./karts.ts";
@@ -70,8 +72,11 @@ export interface RenderFrame {
 	leader?: number;
 	/** Optional: sim worlds to draw item pods, gusts and eddies from. */
 	items?: ItemsFrame;
+	/** Optional: the best-lap ghost to draw this frame (null/absent = none). */
+	ghost?: GhostView | null;
 }
 
+export type { GhostView } from "./ghost.ts";
 export type { ImpactKind } from "./impact.ts";
 export type { KartEffect } from "./karts.ts";
 
@@ -168,6 +173,8 @@ export async function createRenderer(
 	scene.add(karts.group);
 	const items = createItems(mats.paint);
 	scene.add(items.group);
+	const ghost = createGhost(palette, mats.ramp);
+	scene.add(ghost.group);
 
 	let particles = new Particles(1, 1);
 	const makeParticles = () => {
@@ -344,6 +351,7 @@ export async function createRenderer(
 	const warm = async (offscreen: boolean) => {
 		particles.primeForCompile();
 		items.prime(orbitAt.x, orbitAt.y, orbitAt.z);
+		ghost.prime();
 		const culled: THREE.Object3D[] = [];
 		scene.traverse((o) => {
 			if (o.frustumCulled) {
@@ -367,6 +375,7 @@ export async function createRenderer(
 		}
 		for (const o of culled) o.frustumCulled = true;
 		particles.clear();
+		ghost.group.visible = false;
 	};
 	/** Pending warm-up after a world / quality switch (frames hold meanwhile). */
 	let warming: Promise<void> | null = null;
@@ -503,6 +512,7 @@ export async function createRenderer(
 				camera.position.set(px, py, pz);
 				camera.lookAt(lx, ly, lz);
 			}
+			ghost.update(frame.ghost ?? null, k, camera.position, dt);
 			sky.follow(camera);
 			mats.viewPos.value.copy(camera.position);
 			shadows.update(camera);
@@ -560,6 +570,7 @@ export async function createRenderer(
 			post.dispose();
 			karts.dispose();
 			items.dispose();
+			ghost.dispose();
 			particles.dispose();
 			sky.dispose();
 			for (const m of mats.all) m.dispose();

@@ -122,6 +122,8 @@ export class NetClient {
 	/** Own kart index this race, -1 when spectating. */
 	racer = -1;
 	roster: RosterEntry[] = [];
+	/** Players waiting for the next race (joined mid-race), by name. */
+	spectators: string[] = [];
 	/** Smoothed round-trip time in ms (0 until measured). */
 	ping = 0;
 	connected = true;
@@ -380,6 +382,7 @@ export class NetClient {
 	private onRace(race: RaceInfo, serverTick: number): void {
 		this.racer = race.kartIndex;
 		this.bots = race.bots;
+		this.spectators = race.spectators;
 		this.roster = race.names.map((name, i) => ({
 			name,
 			bot: (race.bots & (1 << i)) !== 0,
