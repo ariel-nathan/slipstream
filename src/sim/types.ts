@@ -93,7 +93,17 @@ export interface Track {
 	theme: TrackTheme;
 }
 
+/** Where the track is set: drives the renderer's sky, palette and scenery, and the hills. */
+export type Environment = "meadow" | "canyon" | "alpine" | "coast";
+
+/** Shape family of the layout. */
+export type Layout = "classic" | "speedway" | "technical";
+
 export interface TrackTheme {
+	/** Environment theme (picked from the seed). */
+	env: Environment;
+	/** Layout family (picked from the seed). */
+	layout: Layout;
 	/** 0..1 hue shift the renderer may use to vary palettes per track. */
 	hue: number;
 	/** 0..1 scenery density. */

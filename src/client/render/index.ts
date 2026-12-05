@@ -22,14 +22,16 @@
 //   sky.ts        gradient dome, sun disc, flat clouds
 import * as THREE from "three/webgpu";
 import type { KartView, Track } from "../../sim/index.ts";
+import { trackEnv } from "../theme.ts";
 import { ChaseCamera } from "./camera.ts";
 import { asyncPipelines } from "./compile.ts";
 import { createGhost, type GhostView } from "./ghost.ts";
 import { type ImpactKind, Impacts } from "./impact.ts";
 import { createItems, type ItemsFrame } from "./items.ts";
 import { createKarts, type KartEffect } from "./karts.ts";
+import { LOOKS } from "./looks.ts";
 import { createMaterials } from "./materials.ts";
-import { createPalette, fillPalette, themeFromHue } from "./palette.ts";
+import { createPalette, fillPalette, themeColors } from "./palette.ts";
 import { Particles } from "./particles.ts";
 import { createPost, type Post, type PostUniforms } from "./post.ts";
 import { hash2 } from "./rng.ts";
@@ -210,28 +212,55 @@ export async function createRenderer(
 	let currentTrack = track;
 	const orbitAt = new THREE.Vector3();
 
+	/**
+	 * Environment look: palette, uniforms and lights only (the materials and
+	 * their programs stay the same for every environment).
+	 */
 	const applyTheme = (t: Track) => {
-		const theme = themeFromHue(t.theme.hue);
+		const env = trackEnv(t);
+		const look = LOOKS[env];
+		const meadow = env === "meadow";
+		const theme = themeColors(t.theme.hue, look.palette, meadow);
 		fillPalette(palette, theme);
-		terrainMats.setTheme(theme);
-		// Sky: a gentle swing around a cheerful blue, warmer for autumn.
-		const zen = new THREE.Color().setHSL(
-			0.58 + (t.theme.hue - 0.5) * 0.05,
-			0.75,
-			0.56,
-			THREE.SRGBColorSpace,
-		);
-		const hor = new THREE.Color().setHSL(
-			theme.autumn ? 0.1 : 0.56,
-			theme.autumn ? 0.7 : 0.8,
-			0.88,
-			THREE.SRGBColorSpace,
-		);
-		sky.setColors(zen, hor);
-		(scene.fog as THREE.Fog).color.copy(hor);
-		// Sun direction from the seed: always fairly high, varied azimuth.
+		terrainMats.setTheme(theme, look);
+		roadMat.setLook(look.road);
+		mats.sway.value = look.scenery.sway;
+		sky.setLook(look.sky);
+		const fog = scene.fog as THREE.Fog;
+		if (meadow) {
+			// Sky: a gentle swing around a cheerful blue, warmer for autumn.
+			const zen = new THREE.Color().setHSL(
+				0.58 + (t.theme.hue - 0.5) * 0.05,
+				0.75,
+				0.56,
+				THREE.SRGBColorSpace,
+			);
+			const hor = new THREE.Color().setHSL(
+				theme.autumn ? 0.1 : 0.56,
+				theme.autumn ? 0.7 : 0.8,
+				0.88,
+				THREE.SRGBColorSpace,
+			);
+			sky.setColors(zen, hor);
+			fog.color.copy(hor);
+		} else {
+			sky.setColors(
+				new THREE.Color(look.sky.zenith),
+				new THREE.Color(look.sky.horizon),
+			);
+			fog.color.setHex(look.fog.color);
+		}
+		fog.near = look.fog.near;
+		fog.far = look.fog.far;
+		sun.color.setHex(look.sun.color);
+		sun.intensity = look.sun.intensity;
+		hemi.color.setHex(look.sun.hemiSky);
+		hemi.groundColor.setHex(look.sun.hemiGround);
+		hemi.intensity = look.sun.hemi;
+		// Sun direction from the seed: varied azimuth, height per environment.
 		const az = hash2(t.seed, 7, 3) * Math.PI * 2;
-		const el = 0.6 + hash2(t.seed, 11, 5) * 0.25;
+		const [el0, elSpan] = look.sun.elevation;
+		const el = el0 + hash2(t.seed, 11, 5) * elSpan;
 		sunDir.set(
 			Math.cos(az) * Math.cos(el),
 			Math.sin(el),
@@ -261,8 +290,9 @@ export async function createRenderer(
 		const times = { terrain: 0, track: 0, scenery: 0 };
 		buildTimes = times;
 		const info = new TrackInfo(t);
+		const look = LOOKS[trackEnv(t)];
 		const terrain = yield* timed(
-			buildTerrain(info, terrainMats, options.quality),
+			buildTerrain(info, terrainMats, options.quality, look),
 			(ms) => {
 				times.terrain += ms;
 			},
@@ -274,7 +304,7 @@ export async function createRenderer(
 			},
 		);
 		const scenery = yield* timed(
-			buildScenery(info, terrain, mats, options.quality),
+			buildScenery(info, terrain, mats, options.quality, look),
 			(ms) => {
 				times.scenery += ms;
 			},

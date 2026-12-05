@@ -1,12 +1,14 @@
 // Seeded scenery: instanced trees/rocks/bushes in spatial tiles (so far tiles
 // are frustum culled), plus a few landmarks: grandstand with a bouncing crowd,
-// flag row, windmill and drifting hot-air balloons.
+// flag row, the environment's landmark and drifting hot-air balloons.
 import * as THREE from "three/webgpu";
 import { GeoBuilder, mat } from "./geom.ts";
 import type { Quality } from "./index.ts";
+import type { Look } from "./looks.ts";
 import type { Materials } from "./materials.ts";
 import { type ColorName, KART_PAINTS, palUV } from "./palette.ts";
 import { fbm, hash2, rng } from "./rng.ts";
+import { buildLandmark, scatterShapes } from "./shapes.ts";
 import type { Terrain } from "./terrain.ts";
 import type { TrackInfo } from "./trackinfo.ts";
 
@@ -22,127 +24,15 @@ export interface Scenery {
 }
 
 interface Shapes {
-	/** variant 0 = round tree, 1 = pine. */
-	trees: THREE.BufferGeometry;
-	/** variant 0 = bush, 1 = rock. */
-	small: THREE.BufferGeometry;
 	person: THREE.BufferGeometry;
 	balloon: THREE.BufferGeometry;
 }
 
 let shapes: Shapes | null = null;
 
-function jitter(geo: THREE.BufferGeometry, amt: number, seed: number) {
-	const p = geo.getAttribute("position");
-	const r = rng(seed);
-	const map = new Map<string, [number, number, number]>();
-	for (let i = 0; i < p.count; i++) {
-		const k = `${p.getX(i).toFixed(3)},${p.getY(i).toFixed(3)},${p.getZ(i).toFixed(3)}`;
-		let o = map.get(k);
-		if (!o) {
-			o = [(r() - 0.5) * amt, (r() - 0.5) * amt, (r() - 0.5) * amt];
-			map.set(k, o);
-		}
-		p.setXYZ(i, p.getX(i) + o[0], p.getY(i) + o[1], p.getZ(i) + o[2]);
-	}
-	return geo;
-}
-
 /** Shared base shapes (built once, reused across tracks). */
 function getShapes(): Shapes {
 	if (shapes) return shapes;
-	const round = new GeoBuilder()
-		.add(
-			new THREE.CylinderGeometry(0.22, 0.36, 2.6, 6),
-			mat(0, 1.3, 0),
-			"trunk",
-		)
-		.add(
-			jitter(new THREE.IcosahedronGeometry(2.0, 1), 0.35, 1),
-			mat(0, 3.9, 0, 0, 0, 0, 1, 0.92, 1),
-			"leaf0",
-			{ paint: 2 },
-		)
-		.add(
-			jitter(new THREE.IcosahedronGeometry(1.35, 0), 0.2, 2),
-			mat(1.15, 3.2, 0.35),
-			"leaf0",
-			{ paint: 2 },
-		)
-		.add(
-			jitter(new THREE.IcosahedronGeometry(1.25, 0), 0.2, 3),
-			mat(-0.8, 4.9, -0.5),
-			"leaf0",
-			{ paint: 2 },
-		)
-		.build();
-	const pine = new GeoBuilder()
-		.add(new THREE.CylinderGeometry(0.2, 0.3, 2.2, 6), mat(0, 1.1, 0), "trunk")
-		.add(new THREE.ConeGeometry(2.1, 2.9, 7), mat(0, 2.9, 0), "pine0")
-		.add(
-			new THREE.ConeGeometry(1.65, 2.5, 7),
-			mat(0, 4.4, 0, 0, 0.4, 0),
-			"pine0",
-		)
-		.add(
-			new THREE.ConeGeometry(1.15, 2.1, 7),
-			mat(0, 5.8, 0, 0, 0.8, 0),
-			"pine1",
-		)
-		.build();
-	const rock = new GeoBuilder()
-		.add(
-			jitter(new THREE.IcosahedronGeometry(1, 0), 0.45, 9),
-			mat(0, 0.25, 0, 0, 0, 0, 1, 0.7, 1),
-			"rock",
-		)
-		.add(
-			jitter(new THREE.IcosahedronGeometry(0.55, 0), 0.25, 10),
-			mat(0.85, 0.1, 0.3),
-			"rockDark",
-		)
-		.build();
-	const bush = new GeoBuilder()
-		.add(
-			jitter(new THREE.IcosahedronGeometry(0.85, 0), 0.25, 4),
-			mat(0, 0.5, 0),
-			"leaf0",
-			{
-				paint: 2,
-			},
-		)
-		.add(
-			jitter(new THREE.IcosahedronGeometry(0.6, 0), 0.2, 5),
-			mat(0.7, 0.35, 0.2),
-			"leaf0",
-			{
-				paint: 2,
-			},
-		)
-		.add(
-			jitter(new THREE.IcosahedronGeometry(0.55, 0), 0.2, 6),
-			mat(-0.6, 0.35, -0.25),
-			"leaf0",
-			{
-				paint: 2,
-			},
-		)
-		.add(
-			new THREE.IcosahedronGeometry(0.12, 0),
-			mat(0.3, 1.25, 0.4),
-			"bushFlower",
-		)
-		.add(
-			new THREE.IcosahedronGeometry(0.12, 0),
-			mat(-0.5, 0.95, 0.5),
-			"bushFlower",
-		)
-		.add(
-			new THREE.IcosahedronGeometry(0.12, 0),
-			mat(0.9, 0.8, -0.3),
-			"bushFlower",
-		)
-		.build();
 	const person = new GeoBuilder()
 		.add(
 			new THREE.CylinderGeometry(0.2, 0.26, 0.62, 6),
@@ -193,42 +83,10 @@ function getShapes(): Shapes {
 		);
 	}
 	shapes = {
-		trees: combine([round, pine]),
-		small: combine([bush, rock]),
 		person,
 		balloon: bb.build(),
 	};
 	return shapes;
-}
-
-/** Concatenate geometries, tagging each one's vertices with "variant" = index. */
-function combine(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
-	const names = ["position", "normal", "uv"] as const;
-	const out = new THREE.BufferGeometry();
-	let total = 0;
-	for (const g of geos) total += g.getAttribute("position").count;
-	for (const name of names) {
-		const size = name === "uv" ? 2 : 3;
-		const arr = new Float32Array(total * size);
-		let o = 0;
-		for (const g of geos) {
-			const a = g.getAttribute(name).array as Float32Array;
-			arr.set(a, o);
-			o += a.length;
-		}
-		out.setAttribute(name, new THREE.BufferAttribute(arr, size));
-	}
-	const variant = new Float32Array(total);
-	let o = 0;
-	geos.forEach((g, i) => {
-		const c = g.getAttribute("position").count;
-		variant.fill(i, o, o + c);
-		o += c;
-		g.dispose();
-	});
-	out.setAttribute("variant", new THREE.BufferAttribute(variant, 1));
-	out.computeBoundingSphere();
-	return out;
 }
 
 /**
@@ -252,8 +110,11 @@ export function* buildScenery(
 	terrain: Terrain,
 	mats: Materials,
 	quality: Quality,
+	look: Look,
 ): Generator<void, Scenery, void> {
 	const sh = getShapes();
+	const pair = scatterShapes(look);
+	const sc = look.scenery;
 	const t = info.track;
 	const seed = t.seed;
 	const r = rng(seed * 7 + 3);
@@ -262,8 +123,9 @@ export function* buildScenery(
 	const disposables: THREE.BufferGeometry[] = [];
 	/** Tile geometries that borrow the shared base attributes. */
 	const tileGeos: THREE.BufferGeometry[] = [];
-	const density = 0.35 + t.theme.scenery * 0.9;
+	const density = (0.35 + t.theme.scenery * 0.9) * sc.density;
 	const low = quality === "low";
+	const seaY = terrain.seaY;
 
 	// --- Landmark anchors (start straight) so scatter can keep clear of them.
 	const s0 = t.gates[0] ?? 0;
@@ -289,13 +151,16 @@ export function* buildScenery(
 		{ x: standX, z: standZ, r: 30 },
 	];
 
-	// --- Windmill on a hill, 80-220 m from the road.
+	// --- Landmark (windmill, arch, chalet, lighthouse), 70-180 m from the road.
+	// The lighthouse looks for a spot just above the waterline first.
 	let mill: { x: number; z: number; y: number; face: number } | null = null;
-	for (let k = 0; k < 80 && !mill; k++) {
+	const shoreTries = seaY !== null && sc.landmark === "lighthouse" ? 160 : 0;
+	for (let k = 0; k < 80 + shoreTries && !mill; k++) {
+		const shore = k < shoreTries;
 		const i = Math.floor(r() * n);
 		const f = hframe(i);
 		const side = r() < 0.5 ? -1 : 1;
-		const off = 70 + r() * 110;
+		const off = shore ? 60 + r() * 200 : 70 + r() * 110;
 		const x = info.px(i) + f.rx * side * off;
 		const z = info.pz(i) + f.rz * side * off;
 		const near = info.nearest(x, z, 60);
@@ -305,6 +170,10 @@ export function* buildScenery(
 			Math.hypot(x - terrain.lake.x, z - terrain.lake.z) < terrain.lake.r * 1.6
 		)
 			continue;
+		if (seaY !== null) {
+			const h = terrain.heightAt(x, z);
+			if (h < seaY + 0.8 || (shore && h > seaY + 5)) continue;
+		}
 		mill = {
 			x,
 			z,
@@ -344,13 +213,14 @@ export function* buildScenery(
 
 	// --- Scatter.
 	const TILE = 360;
-	type Kind = "round" | "pine" | "rock" | "bush";
+	// Tree slots 0/1 (round/pine in the meadow) and small slots 0/1 (bush/rock).
+	type Kind = "tree0" | "tree1" | "small0" | "small1";
 	const tiles = new Map<string, Record<Kind, THREE.Matrix4[]>>();
 	const push = (kind: Kind, x: number, z: number, m: THREE.Matrix4) => {
 		const key = `${Math.floor(x / TILE)},${Math.floor(z / TILE)}`;
 		let tl = tiles.get(key);
 		if (!tl) {
-			tl = { round: [], pine: [], rock: [], bush: [] };
+			tl = { tree0: [], tree1: [], small0: [], small1: [] };
 			tiles.set(key, tl);
 		}
 		tl[kind].push(m.clone());
@@ -376,35 +246,40 @@ export function* buildScenery(
 			const lk = terrain.lake;
 			if (lk && Math.hypot(jx - lk.x, jz - lk.z) < lk.r * 1.9) continue;
 			const y = terrain.heightAt(jx, jz);
+			// Nothing under the sea; only rocks right on the shoreline.
+			const wet = seaY !== null && y < seaY + 1.2;
+			if (seaY !== null && y < seaY + 0.3) continue;
 			const rot = pick * Math.PI * 2;
 			let kind: Kind | null = null;
 			let scale = 1;
-			if (grove > 0.53 && edge > 14) {
+			if (grove > sc.grove && edge > 14 && !wet) {
 				const pine =
-					fbm(jx * 0.004, jz * 0.004, seed + 9, 2) + (pineBias - 0.5) * 0.4;
-				kind = pine > 0.52 ? "pine" : "round";
+					fbm(jx * 0.004, jz * 0.004, seed + 9, 2) +
+					(pineBias - 0.5) * 0.4 +
+					sc.treeBias;
+				kind = pine > 0.52 ? "tree1" : "tree0";
 				scale = 0.8 + pick * 0.75;
-			} else if (pick < 0.05 * density + 0.02 && edge > 11) {
-				kind = "round";
+			} else if (pick < 0.05 * density + 0.02 && edge > 11 && !wet) {
+				kind = "tree0";
 				scale = 1 + pick * 4;
-			} else if (pick > 0.94) {
-				kind = "rock";
-				scale = 0.6 + (pick - 0.94) * 30;
-			} else if (pick > 0.86 && edge > 10) {
-				kind = "bush";
-				scale = 0.7 + (pick - 0.86) * 6;
+			} else if (pick > sc.rock) {
+				kind = "small1";
+				scale = 0.6 + ((pick - sc.rock) / (1 - sc.rock)) * 1.8;
+			} else if (pick > sc.bush && edge > 10 && !wet) {
+				kind = "small0";
+				scale = 0.7 + ((pick - sc.bush) / (sc.rock - sc.bush)) * 0.48;
 			}
 			if (!kind) continue;
 			// Fewer objects far out (they are mostly silhouettes on hills).
 			if (edge > 220 && pick > 0.55) continue;
 			_q.setFromAxisAngle(_up, rot);
-			const sy = kind === "rock" ? scale * (0.6 + pick * 0.5) : scale;
+			const sy = kind === "small1" ? scale * (0.6 + pick * 0.5) : scale;
 			_s.set(scale, sy, scale);
 			_p.set(jx, y - 0.15, jz);
 			_m.compose(_p, _q, _s);
 			push(kind, jx, jz, _m);
-			if (kind === "round" || kind === "pine")
-				block(jx, jz, 2.4 * scale + 1, y + 7.2 * scale);
+			if (kind === "tree0" || kind === "tree1")
+				block(jx, jz, 2.4 * scale + 1, y + sc.treeTop * scale);
 		}
 		yield;
 	}
@@ -412,19 +287,19 @@ export function* buildScenery(
 	// base attributes are referenced, not copied; only "kind" is per tile.
 	const groups: [THREE.BufferGeometry, [Kind, number][], boolean, string][] = [
 		[
-			sh.trees,
+			pair.trees,
 			[
-				["round", 0],
-				["pine", 1],
+				["tree0", 0],
+				["tree1", 1],
 			],
 			true,
 			"trees",
 		],
 		[
-			sh.small,
+			pair.small,
 			[
-				["bush", 0],
-				["rock", 1],
+				["small0", 0],
+				["small1", 1],
 			],
 			false,
 			"small",
@@ -682,62 +557,21 @@ export function* buildScenery(
 	poles.length = 0;
 	let blades: THREE.Mesh | null = null;
 	if (mill) {
-		block(mill.x, mill.z, 10, mill.y + 20);
 		const base = new THREE.Matrix4().makeRotationY(mill.face);
 		base.setPosition(mill.x, mill.y - 0.5, mill.z);
-		const L = (
-			g: THREE.BufferGeometry,
-			m: THREE.Matrix4,
-			c: ColorName,
-			flat = true,
-		) => props.add(g, m.premultiply(base), c, { flat });
-		L(new THREE.CylinderGeometry(2.3, 3.4, 12, 8), mat(0, 6, 0), "wall");
-		L(new THREE.CylinderGeometry(3.5, 3.6, 0.6, 8), mat(0, 0.3, 0), "rockDark");
-		L(new THREE.ConeGeometry(3.0, 3.6, 8), mat(0, 13.8, 0), "roof");
-		L(new THREE.BoxGeometry(1.3, 2.2, 0.4), mat(0, 1.1, 3.25), "woodDark");
-		for (const y of [5, 8.5])
-			L(
-				new THREE.BoxGeometry(0.9, 1.1, 0.3),
-				mat(0, y, 2.85 - (y - 5) * 0.1),
-				"glassBlue",
-			);
-		L(
-			new THREE.CylinderGeometry(0.35, 0.35, 2.2, 8),
-			mat(0, 11.6, 2.6, Math.PI / 2, 0, 0),
-			"darkMetal",
-		);
-		const bb = new GeoBuilder();
-		bb.add(
-			new THREE.CylinderGeometry(0.55, 0.55, 0.6, 8),
-			mat(0, 0, 0, Math.PI / 2, 0, 0),
-			"red",
-		);
-		for (let k = 0; k < 4; k++) {
-			const a = (k / 4) * Math.PI * 2;
-			const ca = Math.cos(a);
-			const sa = Math.sin(a);
-			bb.add(
-				new THREE.BoxGeometry(0.22, 7.5, 0.18),
-				mat(-sa * 3.9, ca * 3.9, 0, 0, 0, a),
-				"woodDark",
-			);
-			bb.add(
-				new THREE.BoxGeometry(1.5, 6.2, 0.08),
-				mat(-sa * 4.4 + ca * 0.75, ca * 4.4 + sa * 0.75, 0.05, 0, 0, a),
-				"offWhite",
-			);
+		const parts = buildLandmark(sc.landmark, props, base);
+		block(mill.x, mill.z, parts.radius, mill.y + parts.top);
+		if (parts.blades) {
+			disposables.push(parts.blades.geo);
+			blades = new THREE.Mesh(parts.blades.geo, mats.world);
+			blades.position.copy(parts.blades.hub.applyMatrix4(base));
+			blades.rotation.set(0, mill.face, 0, "YXZ");
+			blades.castShadow = true;
+			// Same shader variant as the other world props (no extra pipeline).
+			blades.receiveShadow = true;
+			blades.name = "windmill-blades";
+			group.add(blades);
 		}
-		const bladeGeo = bb.build();
-		disposables.push(bladeGeo);
-		blades = new THREE.Mesh(bladeGeo, mats.world);
-		const hub = new THREE.Vector3(0, 11.6, 3.7).applyMatrix4(base);
-		blades.position.copy(hub);
-		blades.rotation.set(0, mill.face, 0, "YXZ");
-		blades.castShadow = true;
-		// Same shader variant as the other world props (no extra pipeline).
-		blades.receiveShadow = true;
-		blades.name = "windmill-blades";
-		group.add(blades);
 	}
 	const propGeo = props.build();
 	disposables.push(propGeo);
@@ -749,7 +583,7 @@ export function* buildScenery(
 
 	yield;
 	// --- Hot-air balloons drifting over the course.
-	const BAL = 3;
+	const BAL = sc.balloons;
 	const balGeo = sh.balloon.clone();
 	const paint = new Float32Array(BAL * 3);
 	const c = new THREE.Color();

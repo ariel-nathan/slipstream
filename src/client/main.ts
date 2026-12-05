@@ -37,6 +37,7 @@ import {
 	roomErrorText,
 } from "./online.ts";
 import type { ImpactKind, Renderer } from "./render/index.ts";
+import { trackTitle } from "./theme.ts";
 import { ControlsPanel } from "./ui/controls.ts";
 import { formatTime, ordinal } from "./ui/dom.ts";
 import { Hud, type StartResult } from "./ui/hud.ts";
@@ -324,7 +325,7 @@ function syncTrack() {
 	renderer.setTrack(track);
 	hud.minimap.setTrack(track);
 	seed = track.seed; // a room may change track by itself
-	title.setTrack(track.theme.name, seed);
+	title.setTrack(trackTitle(track), seed);
 }
 
 function setSeed(next: number) {
@@ -762,7 +763,7 @@ function resize() {
 window.addEventListener("resize", resize);
 resize();
 hud.minimap.setTrack(track);
-title.setTrack(track.theme.name, seed);
+title.setTrack(trackTitle(track), seed);
 title.setReady(true);
 const readyAt = performance.now();
 if (document.activeElement === document.body || !document.activeElement)

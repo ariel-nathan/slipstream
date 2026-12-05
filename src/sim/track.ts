@@ -1,15 +1,17 @@
 /**
  * Seeded track generation and track-space queries.
  *
- * A track starts as a seeded radial polygon with hairpin "tongues" and an
- * S-jog; every corner is rounded with a circular fillet (tight for sharp
- * turns, roomy for gentle ones) and lightly blurred so curvature eases in and
- * out. It is then given smooth hills, a couple of jump crests, banking proportional to
- * curvature and a smoothly varying width, then resampled every ~1 m of 3D
- * arc length. Candidates that self-intersect, come too close to themselves or
+ * The seed picks an environment (meadow, canyon, alpine, coast) and a layout
+ * family (classic, speedway, technical). A track starts as a seeded radial
+ * polygon with hairpin "tongues" and an S-jog; every corner is rounded with a
+ * circular fillet (tight for sharp turns, roomy for gentle ones) and lightly
+ * blurred so curvature eases in and out. It is then given smooth hills (taller
+ * in the mountains), a couple of jump crests, banking proportional to
+ * curvature and a smoothly varying width, then resampled every ~1 m of 3D arc
+ * length. Candidates that self-intersect, come too close to themselves or
  * curve too hard for their width are rejected and regenerated from a
- * deterministic sub-seed; candidates lacking hairpins / an S-section / a
- * straight start are scored down.
+ * deterministic sub-seed; candidates that miss their layout's features
+ * (hairpins, an S-section, no hairpins on a speedway...) are scored down.
  */
 import {
 	atan2,
@@ -22,7 +24,13 @@ import {
 	smoothstep,
 	TAU,
 } from "./math.ts";
-import type { Track, TrackProjection, TrackSample } from "./types.ts";
+import type {
+	Environment,
+	Layout,
+	Track,
+	TrackProjection,
+	TrackSample,
+} from "./types.ts";
 
 const GATE_COUNT = 12;
 const MAX_ATTEMPTS = 400;
@@ -33,30 +41,165 @@ const CLEARANCE = 7;
 const START_BACK = 60;
 const START_AHEAD = 45;
 
+export const ENVIRONMENTS: readonly Environment[] = [
+	"meadow",
+	"canyon",
+	"alpine",
+	"coast",
+];
+export const LAYOUTS: readonly Layout[] = ["classic", "speedway", "technical"];
+
+/** The seed's environment and layout (fixed before any candidate is built). */
+export function trackStyle(seed: number): { env: Environment; layout: Layout } {
+	const env = ENVIRONMENTS[
+		hashInt(seed, 0xe417) % ENVIRONMENTS.length
+	] as Environment;
+	// Classic is the most common; the mountains lean technical, the coast fast.
+	const u = (hashInt(seed, 0x1a70) % 1000) / 1000;
+	const fast = env === "coast" ? 0.4 : env === "meadow" ? 0.3 : 0.22;
+	const tech = env === "alpine" || env === "canyon" ? 0.38 : 0.28;
+	const layout: Layout =
+		u < fast ? "speedway" : u < fast + tech ? "technical" : "classic";
+	return { env, layout };
+}
+
 interface Built {
 	track: Track;
 	score: number;
 }
 
-export function generateTrack(seed: number): Track {
-	let best: Built | null = null;
-	for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-		const built = buildCandidate(seed, hashInt(seed, attempt, 0x7ac4));
-		if (!built) continue;
-		if (built.score >= ACCEPT_SCORE) return built.track;
-		if (!best || built.score > best.score) best = built;
-	}
-	return best ? best.track : buildFallback(seed);
+/** Layout features found by scoreFeatures. */
+interface Features {
+	hairpins: number;
+	sSection: boolean;
+	/** Distinct corners (runs of curvature above ~1/45 m). */
+	corners: number;
+	lengthOk: boolean;
 }
 
-/** Score needed to accept a candidate immediately (see scoreFeatures). */
-const ACCEPT_SCORE = 5;
+/** Shape knobs of a layout family. */
+interface Profile {
+	/** Target length: min + span * rng (m). */
+	len: [number, number];
+	/** Polygon points: min + floor(rng * span). */
+	points: [number, number];
+	/** Loop aspect ratio: min + span * rng. */
+	aspect: [number, number];
+	/** Point radius jitter: R * (1 - jitter + jitter * rng). */
+	jitter: number;
+	/** Hairpins: base, plus one with this chance. */
+	hairpins: [number, number];
+	sChance: number;
+	/** Fillet radius multiplier and the floor of the random fillet pick. */
+	fillet: number;
+	pickMin: number;
+	/** Base road width (m) and banking gain (rad per 1/m of curvature). */
+	width: number;
+	bank: number;
+	/** Hill amplitude multiplier. */
+	hills: number;
+	score(f: Features): number;
+	/** Score that accepts a candidate at once. */
+	accept: number;
+}
 
-function buildCandidate(seed: number, sub: number): Built | null {
+const PROFILES: Record<Layout, Profile> = {
+	classic: {
+		len: [1120, 380],
+		points: [8, 4],
+		aspect: [1, 0.5],
+		jitter: 0.32,
+		hairpins: [1, 0.75],
+		sChance: 0.8,
+		fillet: 1,
+		pickMin: 0,
+		width: 15.8,
+		bank: 4.6,
+		hills: 1,
+		score: (f) =>
+			Math.min(f.hairpins, 2) * 1.5 +
+			(f.sSection ? 1 : 0) +
+			(f.lengthOk ? 1 : 0),
+		accept: 5,
+	},
+	// Long sweepers: few points, roomy fillets, no hairpins, wider and banked.
+	speedway: {
+		len: [1300, 170],
+		points: [5, 3],
+		aspect: [1.3, 0.5],
+		jitter: 0.18,
+		hairpins: [0, 0],
+		sChance: 0.55,
+		fillet: 1.9,
+		pickMin: 0.45,
+		width: 16.8,
+		bank: 6.2,
+		hills: 0.75,
+		score: (f) =>
+			(f.hairpins === 0 ? 2 : 0) +
+			(f.sSection ? 0.5 : 0) +
+			(f.lengthOk ? 1 : 0),
+		accept: 3,
+	},
+	// Busy: more corners, tighter fillets, two or three hairpins.
+	technical: {
+		len: [1020, 300],
+		points: [10, 4],
+		aspect: [1, 0.4],
+		jitter: 0.42,
+		hairpins: [2, 0.45],
+		sChance: 0.9,
+		fillet: 0.8,
+		pickMin: 0,
+		width: 15.2,
+		bank: 4.6,
+		hills: 1,
+		score: (f) =>
+			Math.min(f.hairpins, 3) * 1.5 +
+			(f.sSection ? 1 : 0) +
+			(f.lengthOk ? 1 : 0) +
+			(f.corners >= 10 ? 1 : 0),
+		accept: 6,
+	},
+};
+
+/** Hill amplitude (m, +-) by environment: base + span * rng. */
+const HILLS: Record<Environment, [number, number]> = {
+	meadow: [10, 5],
+	canyon: [12, 4],
+	alpine: [13, 4],
+	coast: [6, 5],
+};
+
+export function generateTrack(seed: number): Track {
+	const { env, layout } = trackStyle(seed);
+	const accept = PROFILES[layout].accept;
+	let best: Built | null = null;
+	for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+		const built = buildCandidate(
+			seed,
+			hashInt(seed, attempt, 0x7ac4),
+			env,
+			layout,
+		);
+		if (!built) continue;
+		if (built.score >= accept) return built.track;
+		if (!best || built.score > best.score) best = built;
+	}
+	return best ? best.track : buildFallback(seed, env);
+}
+
+function buildCandidate(
+	seed: number,
+	sub: number,
+	env: Environment,
+	layout: Layout,
+): Built | null {
+	const P = PROFILES[layout];
 	const rng = mulberry32(sub);
-	const targetLen = 1120 + 380 * rng();
-	const n = 8 + Math.floor(rng() * 4);
-	const aspect = 1 + 0.5 * rng();
+	const targetLen = P.len[0] + P.len[1] * rng();
+	const n = P.points[0] + Math.floor(rng() * P.points[1]);
+	const aspect = P.aspect[0] + P.aspect[1] * rng();
 	// Mean radius in metres such that the loop comes out near the target length.
 	const R = targetLen / (TAU * 1.25);
 	const ang: number[] = [];
@@ -67,17 +210,20 @@ function buildCandidate(seed: number, sub: number): Built | null {
 		const ca = cosr(a);
 		const ellipse = 1 / Math.sqrt(sa * sa + ca * ca);
 		ang.push(a);
-		rad.push(R * (0.68 + 0.32 * rng()) * ellipse);
+		rad.push(R * (1 - P.jitter + P.jitter * rng()) * ellipse);
 	}
 	// Hairpins: replace a point by a two-point tongue (pointing in or out)
 	// whose tip points sit ~32-42 m apart, giving a U-turn of radius ~16-21 m.
+	// They are spread around the loop, never on neighbouring points.
 	const tongue = new Int8Array(n);
-	const hairpins = 1 + (rng() < 0.75 ? 1 : 0);
+	const hairpins = P.hairpins[0] + (rng() < P.hairpins[1] ? 1 : 0);
 	const firstT = Math.floor(rng() * n);
-	tongue[firstT] = rng() < 0.6 ? -1 : 1;
-	if (hairpins > 1) {
-		const secondT = (firstT + 2 + Math.floor(rng() * (n - 3))) % n;
-		tongue[secondT] = rng() < 0.6 ? -1 : 1;
+	for (let h = 0; h < hairpins; h++) {
+		const gap = Math.floor((h * n) / hairpins);
+		const at = (firstT + gap + (h > 0 ? Math.floor(rng() * 2) : 0)) % n;
+		if (tongue[at] || tongue[(at + 1) % n] || tongue[(at + n - 1) % n])
+			continue;
+		tongue[at] = rng() < 0.6 ? -1 : 1;
 	}
 	const px: number[] = [];
 	const pz: number[] = [];
@@ -104,7 +250,7 @@ function buildCandidate(seed: number, sub: number): Built | null {
 		push(a + shoulderHalf, r);
 	}
 	// S-section: on the longest edge, insert two points offset to opposite sides.
-	if (rng() < 0.8) {
+	if (rng() < P.sChance) {
 		let e = 0;
 		let eLen = 0;
 		for (let i = 0; i < px.length; i++) {
@@ -135,8 +281,9 @@ function buildCandidate(seed: number, sub: number): Built | null {
 	}
 	// Fillet radius per polygon vertex: tight for sharp turns, roomy for gentle ones.
 	const radii: number[] = [];
-	for (let i = 0; i < px.length; i++) radii.push(rng());
-	return buildFromPolygon(seed, rng, px, pz, radii, targetLen, true);
+	for (let i = 0; i < px.length; i++)
+		radii.push(P.pickMin + (1 - P.pickMin) * rng());
+	return buildFromPolygon(seed, rng, px, pz, radii, targetLen, env, layout);
 }
 
 function cosr(a: number): number {
@@ -144,7 +291,7 @@ function cosr(a: number): number {
 }
 
 /** A rounded-rectangle oval; always valid. Only used if every candidate failed. */
-function buildFallback(seed: number): Track {
+function buildFallback(seed: number, env: Environment): Track {
 	const built = buildFromPolygon(
 		seed,
 		mulberry32(seed ^ 0x5eed),
@@ -152,6 +299,8 @@ function buildFallback(seed: number): Track {
 		[-70, -70, 70, 70],
 		[1, 1, 1, 1],
 		1000,
+		env,
+		"classic",
 		false,
 	);
 	if (!built) throw new Error("fallback track failed");
@@ -170,6 +319,7 @@ function filletLoop(
 	px: number[],
 	pz: number[],
 	picks: number[],
+	scale: number,
 ): { x: Float64Array; z: Float64Array } | null {
 	const n = px.length;
 	const turn: number[] = [];
@@ -186,7 +336,11 @@ function filletLoop(
 		if (Math.abs(th) > 2.75) return null;
 		const at = Math.abs(th);
 		const p = picks[i] as number;
-		const r = at > 1.25 ? 14 + 9 * p : 16 + (1 - at / 1.25) * (30 + 110 * p);
+		// `scale` only ever widens the hairpin-class turns (they are at the limit).
+		const r =
+			at > 1.25
+				? (14 + 9 * p) * Math.max(1, scale)
+				: (16 + (1 - at / 1.25) * (30 + 110 * p)) * scale;
 		turn.push(th);
 		rad.push(r);
 		const h = at / 2;
@@ -293,16 +447,19 @@ function buildFromPolygon(
 	cz: number[],
 	picks: number[],
 	targetLen: number,
-	validate: boolean,
+	env: Environment,
+	layout: Layout,
+	validate = true,
 ): Built | null {
+	const P = PROFILES[layout];
 	// 1. Filleted loop, polygon rescaled once so the length lands near the target.
-	let dense = filletLoop(cx, cz, picks);
+	let dense = filletLoop(cx, cz, picks, P.fillet);
 	if (!dense) return null;
 	const firstLen = polyLength(dense.x, dense.z);
 	const f = targetLen / firstLen;
 	const sx = cx.map((v) => v * f);
 	const sz = cz.map((v) => v * f);
-	dense = filletLoop(sx, sz, picks);
+	dense = filletLoop(sx, sz, picks, P.fillet);
 	if (!dense) return null;
 	const dx = dense.x;
 	const dz = dense.z;
@@ -343,7 +500,8 @@ function buildFromPolygon(
 	// 4. Elevation as a function of planar arc length: smooth hills + crests.
 	const hillA = [3 + 4 * rng(), 2 + 3 * rng(), 0.6 + 1.6 * rng()];
 	const hillP = [rng() * TAU, rng() * TAU, rng() * TAU];
-	const amp = 10 + 5 * rng();
+	const [hBase, hSpan] = HILLS[env];
+	const amp = (hBase + hSpan * rng()) * P.hills;
 	const hill = (s: number): number => {
 		const u = (s - startS2) / L2;
 		let h = 0;
@@ -455,7 +613,7 @@ function buildFromPolygon(
 	for (let i = 0; i < count; i++) {
 		const s = i * spacing;
 		const u = s / length;
-		let w = 15.8;
+		let w = P.width;
 		for (let k = 0; k < 2; k++)
 			w +=
 				(wA[k] as number) *
@@ -492,7 +650,7 @@ function buildFromPolygon(
 		const tx = tangent[o] as number;
 		const ty = tangent[o + 1] as number;
 		const tz = tangent[o + 2] as number;
-		const bank = clamp((kBank[i] as number) * 4.6, -MAX_BANK, MAX_BANK);
+		const bank = clamp((kBank[i] as number) * P.bank, -MAX_BANK, MAX_BANK);
 		const cb = cosr(bank);
 		const sb = sin(bank);
 		// Rodrigues: up*cos + (t x up)*sin + t*(t.up)*(1-cos), t x up = (-tz, 0, tx)
@@ -526,7 +684,7 @@ function buildFromPolygon(
 	const gates: number[] = [];
 	for (let g = 0; g < GATE_COUNT; g++) gates.push((g * length) / GATE_COUNT);
 
-	const score = scoreFeatures(curvature, count, spacing, length);
+	const score = P.score(scoreFeatures(curvature, count, spacing, length));
 	const track: Track = {
 		seed,
 		length,
@@ -540,21 +698,23 @@ function buildFromPolygon(
 		curvature,
 		gates,
 		theme: {
+			env,
+			layout,
 			hue: rng(),
 			scenery: 0.35 + 0.65 * rng(),
-			name: trackName(rng),
+			name: trackName(rng, env, layout),
 		},
 	};
 	return { track, score };
 }
 
-/** Rate the layout: hairpins, an S-section, and length in range. */
+/** Find the layout's features: hairpins, an S-section, corners, length in range. */
 function scoreFeatures(
 	curvature: Float64Array,
 	count: number,
 	spacing: number,
 	length: number,
-): number {
+): Features {
 	const k = smooth(curvature, 5);
 	// Find the calmest sample to start the scan, so corners don't straddle the seam.
 	let origin = 0;
@@ -616,10 +776,12 @@ function scoreFeatures(
 		)
 			sSection = true;
 	}
-	let score = Math.min(hairpins, 2) * 1.5;
-	if (sSection) score += 1;
-	if (length >= 900 && length <= 1500) score += 1;
-	return score;
+	return {
+		hairpins,
+		sSection,
+		corners: corners.filter((c) => Math.abs(c.angle) > 0.3).length,
+		lengthOk: length >= 900 && length <= 1500,
+	};
 }
 
 /** True if no two non-neighbouring parts of the road come within width + clearance. */
@@ -844,53 +1006,119 @@ const NAME_B = [
 	"",
 	"",
 ];
-const NAME_C = [
-	"line",
-	"crest",
-	"ford",
-	"mere",
-	"wick",
-	"holm",
-	"stone",
-	"vale",
-	"glow",
-	"reach",
-	"fall",
-	"haven",
-	"spire",
-	"moor",
-	"gate",
-	"brook",
-	"wood",
-	"field",
-];
-const NAME_D = [
-	"Ridge",
-	"Loop",
-	"Circuit",
-	"Run",
-	"Raceway",
-	"Pass",
-	"Speedway",
-	"Ring",
-	"Heights",
-	"Canyon",
-	"Coast",
-	"Hollow",
-	"Switchbacks",
-	"Sprint",
-	"Downs",
-	"Bends",
-	"Summit",
-	"Esses",
-];
+/** Name endings, flavoured by environment. */
+const NAME_C: Record<Environment, readonly string[]> = {
+	meadow: [
+		"ford",
+		"mere",
+		"wick",
+		"holm",
+		"vale",
+		"brook",
+		"wood",
+		"field",
+		"moor",
+		"haven",
+	],
+	canyon: [
+		"stone",
+		"rock",
+		"dust",
+		"flat",
+		"spire",
+		"crest",
+		"glow",
+		"reach",
+		"fall",
+		"gate",
+	],
+	alpine: [
+		"fell",
+		"crest",
+		"spire",
+		"fall",
+		"frost",
+		"holm",
+		"pine",
+		"vale",
+		"gate",
+		"reach",
+	],
+	coast: [
+		"haven",
+		"mouth",
+		"sand",
+		"port",
+		"wick",
+		"shell",
+		"line",
+		"ness",
+		"cliff",
+		"mere",
+	],
+};
+/** Suffixes: the environment's own, and a few that describe the layout. */
+const NAME_D: Record<Environment, readonly string[]> = {
+	meadow: [
+		"Downs",
+		"Meadows",
+		"Raceway",
+		"Hollow",
+		"Ridge",
+		"Run",
+		"Circuit",
+		"Park",
+	],
+	canyon: [
+		"Canyon",
+		"Mesa",
+		"Gulch",
+		"Buttes",
+		"Rim",
+		"Badlands",
+		"Draw",
+		"Arches",
+	],
+	alpine: [
+		"Pass",
+		"Summit",
+		"Peaks",
+		"Glacier",
+		"Heights",
+		"Col",
+		"Ridge",
+		"Ascent",
+	],
+	coast: [
+		"Coast",
+		"Bay",
+		"Cove",
+		"Shores",
+		"Point",
+		"Headland",
+		"Strand",
+		"Lagoon",
+	],
+};
+const LAYOUT_D: Record<Layout, readonly string[]> = {
+	classic: ["Circuit", "Loop", "Raceway"],
+	speedway: ["Speedway", "Ring", "Sprint"],
+	technical: ["Switchbacks", "Esses", "Bends"],
+};
 
 function pick<T>(rng: () => number, arr: readonly T[]): T {
 	return arr[Math.floor(rng() * arr.length)] as T;
 }
 
-function trackName(rng: () => number): string {
-	return `${pick(rng, NAME_A)}${pick(rng, NAME_B)}${pick(rng, NAME_C)} ${pick(rng, NAME_D)}`;
+function trackName(
+	rng: () => number,
+	env: Environment,
+	layout: Layout,
+): string {
+	const stem = `${pick(rng, NAME_A)}${pick(rng, NAME_B)}${pick(rng, NAME_C[env])}`;
+	const suffix =
+		rng() < 0.3 ? pick(rng, LAYOUT_D[layout]) : pick(rng, NAME_D[env]);
+	return `${stem} ${suffix}`;
 }
 
 /* ------------------------------------------------------------------------ */
