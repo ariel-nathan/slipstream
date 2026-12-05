@@ -304,8 +304,10 @@ export function createTrackMeshes(
 			);
 			put(new THREE.BoxGeometry(0.8, 0.25, 0.8), sx * pillarX, 7.1, 0, "red");
 		}
-		const span = pillarX * 2;
-		put(new THREE.BoxGeometry(span + 0.7, 1.5, 0.5), 0, 6.2, 0, "darkMetal");
+		// The beam ends are buried in the pillars (never coplanar with a pillar
+		// face) and the checker banner fills only the clear span between them.
+		put(new THREE.BoxGeometry(pillarX * 2, 1.5, 0.5), 0, 6.2, 0, "darkMetal");
+		const span = (pillarX - 0.35) * 2 - 0.04;
 		const cells = Math.max(8, Math.round(span / 1.0));
 		const cw = span / cells;
 		for (let k = 0; k < cells; k++) {
