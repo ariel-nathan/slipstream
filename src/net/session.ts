@@ -166,14 +166,16 @@ async function startWorker(
 		channel.port2,
 	]);
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	let onError: ((e: ErrorEvent) => void) | undefined;
 	try {
 		await Promise.race([
 			client.ready,
 			new Promise((_, reject) => {
-				worker.addEventListener("error", (e) => {
+				onError = (e) => {
 					e.preventDefault();
 					reject(new Error(`worker failed: ${e.message ?? "load error"}`));
-				});
+				};
+				worker.addEventListener("error", onError);
 				timer = setTimeout(
 					() => reject(new Error("worker timed out")),
 					WORKER_TIMEOUT_MS,
@@ -186,6 +188,8 @@ async function startWorker(
 		throw e;
 	} finally {
 		clearTimeout(timer);
+		// Startup is over: later worker errors should reach the console.
+		if (onError) worker.removeEventListener("error", onError);
 	}
 	return wrap(client, () => worker.terminate());
 }

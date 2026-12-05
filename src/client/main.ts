@@ -35,7 +35,6 @@ import { loadSettings, type Settings, saveSettings } from "./ui/settings.ts";
 
 /** Optional fields a richer Session may expose (feature-detected). */
 interface SessionExtras {
-	names?: readonly string[];
 	spectating?: boolean;
 	ping?: number;
 }
@@ -195,10 +194,13 @@ const tracker = new RaceTracker({
 function refreshNames() {
 	const n = lastWorld?.karts.length ?? KARTS;
 	names = driverNames(seed, n, session.localKart, settings.name);
-	const remote = extras.names;
-	if (remote)
-		for (let i = 0; i < n; i++)
-			if (i !== session.localKart && remote[i]) names[i] = remote[i] as string;
+	// Humans (online) keep the name they chose; bots keep generated names.
+	const roster = session.roster;
+	if (roster)
+		for (let i = 0; i < n; i++) {
+			const r = roster[i];
+			if (i !== session.localKart && r && !r.bot && r.name) names[i] = r.name;
+		}
 }
 
 function syncTrack() {
@@ -591,7 +593,11 @@ function frame(now: number) {
 		});
 		hud.minimap.draw(views, local);
 		let status = spectating ? "Spectating · you join the next race" : "";
-		if (typeof extras.ping === "number")
+		// Ping only means something when another human is racing.
+		const others = session.roster?.some(
+			(r, i) => !r.bot && i !== session.localKart,
+		);
+		if (others && typeof extras.ping === "number")
 			status += `${status ? " · " : ""}${Math.round(extras.ping)} ms`;
 		hud.status(status);
 
