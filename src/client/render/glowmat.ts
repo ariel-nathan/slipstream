@@ -13,6 +13,8 @@ import {
 	length,
 	mix,
 	mrt,
+	normalView,
+	packNormalToRGB,
 	smoothstep,
 	uv,
 	vec2,
@@ -56,7 +58,10 @@ export function createGlowMaterials(): GlowMaterials {
 	pool.colorNode = vec4(pc.rgb.mul(pc.w).mul(fall), fall);
 	pool.mrtNode = mrt({
 		emissive: vec4(pc.rgb.mul(pc.w).mul(fall).mul(0.25), fall),
-		normal: vec4(0, 0, 0, 0),
+		// The normal target is overwritten, not blended: write the pool's own
+		// (up-facing) normal, which matches the road / ground under it, so the
+		// ink pass draws no ring at the disc's rim.
+		normal: vec4(packNormalToRGB(normalView), 1),
 	});
 
 	return {
