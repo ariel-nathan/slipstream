@@ -23,6 +23,8 @@ export interface CameraInput {
 	heightAt: (x: number, z: number) => number;
 	/** Pulls a camera position back between the barriers (never look through walls). */
 	keepInside?: (p: THREE.Vector3) => void;
+	/** Tallest scenery near (x, z) (world Y, or -Infinity): the orbit stays above it. */
+	skyline?: (x: number, z: number) => number;
 }
 
 export class ChaseCamera {
@@ -150,6 +152,23 @@ export class ChaseCamera {
 		);
 		const g = inp.heightAt(desired.x, desired.z) + 2;
 		if (desired.y < g) desired.y = g;
+		// Keep the line of sight to the pack above any scenery on the way
+		// (grandstand roof, trees, gantry, windmill), not just the camera spot.
+		const sl = inp.skyline;
+		if (sl) {
+			const lookY = c.y + 1;
+			for (let k = 0; k < 6; k++) {
+				const t = k * 0.12;
+				const top =
+					sl(
+						desired.x + (c.x - desired.x) * t,
+						desired.z + (c.z - desired.z) * t,
+					) + 1.2;
+				if (top === -Infinity) continue;
+				const need = (top - lookY * t) / (1 - t);
+				if (desired.y < need) desired.y = need;
+			}
+		}
 		if (first) {
 			this.pos.copy(desired);
 			this.look.copy(c);
@@ -157,10 +176,28 @@ export class ChaseCamera {
 			this.pos.lerp(desired, damp(2, dt));
 			this.look.lerp(c, damp(2, dt));
 		}
+		// Hard clearance at the camera itself (the smoothing must never sink it
+		// into a roof or canopy).
+		if (sl) {
+			const top = Math.max(
+				sl(this.pos.x, this.pos.z),
+				inp.heightAt(this.pos.x, this.pos.z) + 1,
+			);
+			if (this.pos.y < top + 1) this.pos.y = top + 1;
+		}
 		this.boostAmount += (0 - this.boostAmount) * damp(3, dt);
 		cam.position.copy(this.pos);
 		cam.up.set(0, 1, 0);
-		cam.lookAt(this.look.x, this.look.y + 1, this.look.z);
+		// Aim a little left of the pack so it sits right of centre, clear of
+		// the title panel on the left of the screen.
+		const dx = this.look.x - this.pos.x;
+		const dz = this.look.z - this.pos.z;
+		const bias = 0.17;
+		cam.lookAt(
+			this.look.x + dz * bias,
+			this.look.y + 1,
+			this.look.z - dx * bias,
+		);
 		if (Math.abs(cam.fov - 55) > 0.01) {
 			cam.fov = 55;
 			this.fov = 55;

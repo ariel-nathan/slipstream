@@ -355,7 +355,8 @@ export async function createRenderer(
 				const lead =
 					frame.leader !== undefined ? frame.karts[frame.leader] : undefined;
 				if (lead) orbitAt.set(lead.x, lead.y, lead.z);
-				else ChaseCamera.startOf(currentTrack, orbitAt);
+				else if (!packCentre(frame.karts, orbitAt))
+					ChaseCamera.startOf(currentTrack, orbitAt);
 			}
 			chase.update({
 				kart: k,
@@ -365,6 +366,7 @@ export async function createRenderer(
 				calm: options.calm,
 				heightAt: w.terrain.heightAt,
 				keepInside,
+				skyline: w.scenery.skyline,
 			});
 			if (k) focusPos.set(k.x, k.y, k.z);
 			else focusPos.copy(orbitAt);
@@ -435,5 +437,47 @@ export async function createRenderer(
 	};
 }
 
+/**
+ * Centre of the biggest bunch of karts (the kart with the most neighbours
+ * within 22 m, averaged with them), so the title orbit frames the pack on the
+ * grid and keeps following the main group once the attract race spreads out.
+ */
+function packCentre(karts: readonly KartView[], out: THREE.Vector3): boolean {
+	let best = -1;
+	let bestN = -1;
+	let prevN = -1;
+	for (let i = 0; i < karts.length; i++) {
+		const a = karts[i] as KartView;
+		let cnt = 0;
+		for (const b of karts) {
+			const dx = a.x - b.x;
+			const dz = a.z - b.z;
+			if (dx * dx + dz * dz < 22 * 22) cnt++;
+		}
+		if (i === packPrev) prevN = cnt;
+		if (cnt > bestN) {
+			bestN = cnt;
+			best = i;
+		}
+	}
+	// Hysteresis: only switch groups for a clearly bigger one (no ping-pong).
+	if (prevN >= 0 && prevN >= bestN - 1) {
+		best = packPrev;
+		bestN = prevN;
+	}
+	packPrev = best;
+	const c = karts[best];
+	if (!c) return false;
+	out.set(0, 0, 0);
+	for (const b of karts) {
+		const dx = c.x - b.x;
+		const dz = c.z - b.z;
+		if (dx * dx + dz * dz < 22 * 22) out.add(_pk.set(b.x, b.y, b.z));
+	}
+	out.multiplyScalar(1 / bestN);
+	return true;
+}
+let packPrev = -1;
+const _pk = new THREE.Vector3();
 const _zero = new THREE.Vector3();
 const _yUp = new THREE.Vector3(0, 1, 0);
