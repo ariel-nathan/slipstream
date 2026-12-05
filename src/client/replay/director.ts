@@ -451,8 +451,8 @@ export class Director {
 			if (Math.abs(curv[i] as number) > STRAIGHT) continue;
 			const s = i * t.spacing;
 			if (near(s, LOW_CLEAR) || near(s, SPOT_GAP, "low")) continue;
-			let spot = this.place(i, side, 3.5, "low", 1.6);
-			if (spot === null) spot = this.place(i, -side, 3.5, "low", 1.6);
+			let spot = this.place(i, side, 3.5, "low", 2.3);
+			if (spot === null) spot = this.place(i, -side, 3.5, "low", 2.3);
 			if (spot === undefined) return null;
 			if (spot) {
 				spots.push(spot);

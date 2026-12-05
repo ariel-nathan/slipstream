@@ -37,6 +37,8 @@ Rebind keys and buttons in Settings → Controls (Esc and Start always pause; st
 
 Drift through corners to charge cyan → amber → magenta boosts. Drive through the floating pods for an item: a **Gust** (a ball of air that bowls over the kart it hits), an **Eddy** (a whirl left on the road) or a **Tailwind** (a short, strong boost). Settings → Items turns them off for pure racing.
 
+**Watch replay** on the results screen replays the last race with broadcast cameras: trackside poles and low cameras, the odd chase or helicopter shot, following the leader, the closest battle, or you when you're near it. Keys: Space / K play–pause, ← → (J L) skip 10 s, 1 / 2 / 4 speed, F switches between Director and Follow me, Home / End, Esc back to results. On a pad: A presses the focused button (play/pause to start with), LB / RB (or d-pad left/right) skip, X speed, Y camera, B back. On touch, use the bar.
+
 ## Scripts
 
 | Command                          | What it does                                                             |
