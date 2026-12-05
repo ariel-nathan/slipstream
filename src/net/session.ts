@@ -19,6 +19,7 @@ import {
 	webSocketConnection,
 } from "./connections.ts";
 import type { Looks } from "./looks.ts";
+import type { LobbyState, RoomSettings } from "./protocol.ts";
 import type { Connection } from "./transport.ts";
 import {
 	webTransportConnection,
@@ -99,6 +100,21 @@ export interface Session {
 	 * race's and the previous one's). Null if it is gone or no answer came.
 	 */
 	fetchReplay?(raceId: number, from: number): Promise<ReplayChunk | null>;
+
+	// ---- lobby rooms (online); `lobby` stays null in rooms without one ----
+
+	/** This client's id in the room (LobbyMember.id). */
+	readonly playerId?: number;
+	/** The room's lobby: members, ready states, host, settings. */
+	readonly lobby?: LobbyState | null;
+	/** Seconds until the lobby countdown starts the race, -1 if none. */
+	readonly lobbyCountdown?: number;
+	/** Ready (or not) for the next race, or sit it out and watch. */
+	setReady?(ready: boolean, watch?: boolean): void;
+	/** Host only: set up the next race. */
+	setRoomSettings?(settings: RoomSettings): void;
+	/** Start now (the host, or a player alone in the room). */
+	startNow?(): void;
 }
 
 /** A Session with every optional field present. */
@@ -112,6 +128,12 @@ export interface NetSession extends Session {
 	readonly connected: boolean;
 	setPaused(paused: boolean): void;
 	fetchReplay(raceId: number, from: number): Promise<ReplayChunk | null>;
+	readonly playerId: number;
+	readonly lobby: LobbyState | null;
+	readonly lobbyCountdown: number;
+	setReady(ready: boolean, watch?: boolean): void;
+	setRoomSettings(settings: RoomSettings): void;
+	startNow(): void;
 }
 
 function wrap(client: NetClient, dispose: () => void): NetSession {
@@ -143,6 +165,18 @@ function wrap(client: NetClient, dispose: () => void): NetSession {
 		get connected() {
 			return client.connected;
 		},
+		get playerId() {
+			return client.playerId;
+		},
+		get lobby() {
+			return client.lobby;
+		},
+		get lobbyCountdown() {
+			return client.lobbyCountdown;
+		},
+		setReady: (ready, watch) => client.setReady(ready, watch),
+		setRoomSettings: (s) => client.setRoomSettings(s),
+		startNow: () => client.startNow(),
 		setInput: (input) => client.setInput(input),
 		update: (now) => client.update(now),
 		restart: (seed, items) => client.restart(seed, items),
