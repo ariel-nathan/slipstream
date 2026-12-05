@@ -236,6 +236,46 @@ test("predicting clients track the authoritative room through lag, jitter and lo
 	}
 }, 60_000);
 
+test("a slow boot (room start-up, long first frame) and a restart run smoothly", () => {
+	const net = new LossyNet(mulberry32(9));
+	const room = new Room({ seed: 3, karts: 8, restart: "anyone" });
+	const [clientEnd, serverEnd] = net.link(0, 0, 0);
+	const client = new NetClient(clientEnd, { now: () => net.now });
+	let lastVisual = -1;
+	let still = 0;
+	let worstStill = 0;
+	let worstAdvance = 0;
+	let race = -1;
+	let firstFrameLead = Infinity;
+	for (let t = 0; t <= 5000; t++) {
+		if (t === 300) room.join(serverEnd); // the worker takes 300 ms to boot
+		if (t >= 300) {
+			net.deliver(t);
+			room.advance(t);
+		}
+		if (t === 3500) client.restart();
+		// The renderer takes 1.5 s before the first frame, then 60 fps.
+		if (t < 1800 || (t - 1800) % 17 !== 0) continue;
+		const before = client.tick;
+		const { alpha } = client.update(t);
+		const visual = client.tick + alpha;
+		if (t === 1800) firstFrameLead = client.tick - room.tick;
+		else if (client.raceId === race) {
+			worstAdvance = Math.max(worstAdvance, client.tick - before);
+			still = visual > lastVisual ? 0 : still + 1;
+			worstStill = Math.max(worstStill, still);
+		}
+		race = client.raceId;
+		lastVisual = visual;
+	}
+	expect(client.raceId).toBe(1);
+	// The first frame lands just ahead of the server, not a second ahead...
+	expect(firstFrameLead).toBeLessThanOrEqual(4);
+	// ...and later frames neither freeze nor burst.
+	expect(worstStill).toBeLessThanOrEqual(1);
+	expect(worstAdvance).toBeLessThanOrEqual(2);
+});
+
 test("pausing a solo room freezes the authoritative race; online rooms ignore it", () => {
 	/** Ticks the room advances during 2.5 s of pause, and in 0.5 s after resuming. */
 	const run = (pausable: boolean): [number, number] => {
