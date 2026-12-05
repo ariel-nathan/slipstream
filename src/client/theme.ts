@@ -32,7 +32,11 @@ export function trackEnv(track: Track): Environment {
 	return override ?? track.theme.env;
 }
 
-/** Title line: "Quiltabrook Raceway · Meadow". */
+/** Title line: "Quiltabrook Raceway · Meadow" (no repeat for "Sorrstone Canyon"). */
 export function trackTitle(track: Track): string {
-	return `${track.theme.name} · ${ENV_LABEL[trackEnv(track)]}`;
+	const name = track.theme.name;
+	const label = ENV_LABEL[trackEnv(track)];
+	return name.toLowerCase().includes(label.toLowerCase())
+		? name
+		: `${name} · ${label}`;
 }
