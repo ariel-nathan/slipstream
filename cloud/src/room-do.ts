@@ -105,6 +105,8 @@ export class RoomDO extends DurableObject<Env> {
 	private init: RoomInit | null = null;
 	private room: Room | null = null;
 	private timer: ReturnType<typeof setTimeout> | undefined;
+	/** When the pending timer fires (Date.now() ms). */
+	private timerAt = 0;
 	private emptySince = 0;
 	private lastReport = "";
 	private lastHeartbeat = 0;
@@ -218,7 +220,7 @@ export class RoomDO extends DurableObject<Env> {
 		server.accept();
 		// Ranked players wait in `pending`: hold their messages until the race
 		// exists and everyone is in it (see maybeStartRanked).
-		const conn = socketConnection(server, ranked && !this.room);
+		const conn = socketConnection(server, ranked && !this.room, this.kick);
 		if (identity) {
 			// One connection per account: the newer one wins (a reconnect).
 			this.byIdentity.get(identity.id)?.closeWith(4000, "replaced");
@@ -316,7 +318,7 @@ export class RoomDO extends DurableObject<Env> {
 
 	private schedule(): void {
 		if (this.timer !== undefined || this.closing) return;
-		this.timer = setTimeout(this.loop, 1);
+		this.arm(1);
 	}
 
 	private readonly loop = (): void => {
@@ -333,6 +335,17 @@ export class RoomDO extends DurableObject<Env> {
 			// The race may have closed the room (ranked, after its one race).
 			if (this.closing || !this.room) return;
 			const room = this.room;
+			// Ranked: back in the lobby after its race (e.g. the last racer
+			// left and the result is in): the match is over, close it now
+			// rather than let a watcher keep it open.
+			if (
+				this.init?.kind === "ranked" &&
+				this.raced &&
+				room.lobby.phase === "lobby"
+			) {
+				this.shutdown();
+				return;
+			}
 			if (room.playerCount > 0) this.emptySince = now;
 			// Ranked: nobody holds the match hostage by not readying up.
 			if (
@@ -380,7 +393,26 @@ export class RoomDO extends DurableObject<Env> {
 		// Idle rooms only need a slow check until they expire.
 		const wait =
 			empty && !unfinished ? 1000 : (this.room?.msUntilNextTick() ?? 250);
-		this.timer = setTimeout(this.loop, Math.max(1, wait));
+		this.arm(wait);
+	};
+
+	private arm(ms: number): void {
+		const wait = Math.max(1, ms);
+		this.timerAt = Date.now() + wait;
+		this.timer = setTimeout(this.loop, wait);
+	}
+
+	/**
+	 * A message reached the room: it may have work sooner than the loop is
+	 * due (a coalesced lobby change, settings, a throttled replay answer), so
+	 * bring the next run forward if needed.
+	 */
+	private readonly kick = (): void => {
+		if (this.closing || !this.room || this.timer === undefined) return;
+		const ms = this.room.msUntilNextTick();
+		if (Date.now() + ms >= this.timerAt) return;
+		clearTimeout(this.timer);
+		this.arm(ms);
 	};
 
 	/** Casual rooms keep the matchmaker's room list current. */
@@ -456,28 +488,36 @@ interface SocketConnection extends Connection {
  * Server-side WebSocket as a Connection. Messages that arrive before a
  * handler is set, or while `held` (a ranked player waiting for the others),
  * are kept and delivered on release. Close listeners add up (the DO and the
- * Room both listen).
+ * Room both listen). `onDelivered` runs after each message reaches the
+ * handler (the DO brings its loop forward).
  */
-function socketConnection(ws: WebSocket, held = false): SocketConnection {
+function socketConnection(
+	ws: WebSocket,
+	held = false,
+	onDelivered: () => void = () => {},
+): SocketConnection {
 	let handler: ((data: Uint8Array, reliable: boolean) => void) | null = null;
 	const early: Uint8Array[] = [];
 	const onClose: (() => void)[] = [];
 	let open = true;
 	const flush = (joinOnly: boolean) => {
-		if (!handler) return;
+		if (!handler || early.length === 0) return;
 		while (early.length > 0) {
 			const d = early.shift() as Uint8Array;
 			handler(d, true);
-			if (joinOnly && decodeClient(d)?.type === Msg.Join) return;
+			if (joinOnly && decodeClient(d)?.type === Msg.Join) break;
 		}
+		onDelivered();
 	};
 	// Newer compatibility dates deliver binary frames as Blob by default.
 	ws.binaryType = "arraybuffer";
 	ws.addEventListener("message", (e) => {
 		if (typeof e.data === "string") return;
 		const data = new Uint8Array(e.data as ArrayBuffer);
-		if (handler && !held) handler(data, true);
-		else if (early.length < 64) early.push(data);
+		if (handler && !held) {
+			handler(data, true);
+			onDelivered();
+		} else if (early.length < 64) early.push(data);
 	});
 	const fire = () => {
 		if (!open) return;
