@@ -30,6 +30,7 @@ import { Particles } from "./particles.ts";
 import { createPost, type Post, type PostUniforms } from "./post.ts";
 import { hash2 } from "./rng.ts";
 import { buildScenery, type Scenery } from "./scenery.ts";
+import { createSunShadows } from "./shadows.ts";
 import { createSky, SKY_RADIUS } from "./sky.ts";
 import {
 	buildTerrain,
@@ -141,9 +142,8 @@ export async function createRenderer(
 	sun.castShadow = true;
 	sun.shadow.bias = -0.0006;
 	sun.shadow.normalBias = 0.04;
-	const sunTarget = new THREE.Object3D();
-	sun.target = sunTarget;
-	scene.add(sun, sunTarget);
+	scene.add(sun, sun.target);
+	const shadows = createSunShadows(sun);
 	const hemi = new THREE.HemisphereLight(0xcfe3ff, 0x8fae6a, 1.0);
 	scene.add(hemi);
 	const sunDir = new THREE.Vector3(0.4, 0.75, 0.3).normalize();
@@ -222,6 +222,8 @@ export async function createRenderer(
 			Math.sin(az) * Math.cos(el),
 		);
 		sky.sunDir.copy(sunDir);
+		// Only the direction matters: the shadow cascades place themselves.
+		sun.position.copy(sunDir).multiplyScalar(200);
 	};
 
 	/**
@@ -297,22 +299,7 @@ export async function createRenderer(
 	};
 
 	const applyShadowQuality = () => {
-		const high = options.quality === "high";
-		const size = high ? 2048 : 1024;
-		const half = high ? 60 : 42;
-		if (sun.shadow.mapSize.x !== size) {
-			sun.shadow.mapSize.set(size, size);
-			sun.shadow.map?.dispose();
-			sun.shadow.map = null;
-		}
-		const c = sun.shadow.camera;
-		c.left = -half;
-		c.right = half;
-		c.top = half;
-		c.bottom = -half;
-		c.near = 1;
-		c.far = 500;
-		c.updateProjectionMatrix();
+		shadows.setQuality(options.quality === "high");
 	};
 	applyShadowQuality();
 	// Boot: build between macrotasks so the title screen stays responsive.
@@ -325,24 +312,6 @@ export async function createRenderer(
 		}
 		await yieldTask();
 	}
-
-	// Shadow texel snapping: keeps shadows from shimmering as the camera moves.
-	const lightBasis = new THREE.Matrix4();
-	const lightInv = new THREE.Matrix4();
-	const tmpV = new THREE.Vector3();
-	const placeSun = (focus: THREE.Vector3) => {
-		const half = sun.shadow.camera.right;
-		const texel = (half * 2) / sun.shadow.mapSize.x;
-		lightBasis.lookAt(sunDir, _zero, _yUp);
-		lightInv.copy(lightBasis).invert();
-		tmpV.copy(focus).applyMatrix4(lightInv);
-		tmpV.x = Math.round(tmpV.x / texel) * texel;
-		tmpV.y = Math.round(tmpV.y / texel) * texel;
-		tmpV.applyMatrix4(lightBasis);
-		sunTarget.position.copy(tmpV);
-		sun.position.copy(tmpV).addScaledVector(sunDir, 200);
-		sunTarget.updateMatrixWorld();
-	};
 
 	let width = 1;
 	let height = 1;
@@ -412,7 +381,6 @@ export async function createRenderer(
 	karts.update([], 0, 0, null);
 	camera.position.set(orbitAt.x + 30, orbitAt.y + 12, orbitAt.z + 30);
 	camera.lookAt(orbitAt);
-	placeSun(orbitAt);
 	await warm(false);
 
 	// Dev-only inspection hook (?rdebug): renderer.info, scene, a camera
@@ -472,7 +440,6 @@ export async function createRenderer(
 	let time = 0;
 	/** Visual animation clock (slows during hitstop; never drives poses). */
 	let animTime = 0;
-	const focusPos = new THREE.Vector3();
 	return {
 		capabilities: { orbit: true },
 		render(frame) {
@@ -519,23 +486,15 @@ export async function createRenderer(
 				skyline: w.scenery.skyline,
 			});
 			if (k) impacts.applyCamera(camera, k);
-			if (k) focusPos.set(k.x, k.y, k.z);
-			else focusPos.copy(orbitAt);
 			if (debug?.cam) {
 				const [px = 0, py = 0, pz = 0] = debug.cam.pos;
 				const [lx = 0, ly = 0, lz = 0] = debug.cam.look;
 				camera.position.set(px, py, pz);
 				camera.lookAt(lx, ly, lz);
-				focusPos.set(lx, ly, lz);
 			}
 			sky.follow(camera);
 			mats.viewPos.value.copy(camera.position);
-			// Centre the shadow box a little ahead of the camera.
-			tmpV.set(0, 0, -1).applyQuaternion(camera.quaternion);
-			tmpV.y = 0;
-			if (tmpV.lengthSq() > 1e-6) tmpV.normalize();
-			focusPos.addScaledVector(tmpV, sun.shadow.camera.right * 0.45);
-			placeSun(focusPos);
+			shadows.update(camera);
 			w.scenery.update(time);
 			uniforms.speedLines.value = options.calm ? 0 : chase.boostAmount;
 			uniforms.boil.value = options.calm ? 0 : 1;
@@ -645,8 +604,6 @@ function packCentre(karts: readonly KartView[], out: THREE.Vector3): boolean {
 }
 let packPrev = -1;
 const _pk = new THREE.Vector3();
-const _zero = new THREE.Vector3();
-const _yUp = new THREE.Vector3(0, 1, 0);
 
 /** Passes a generator through, adding up the time spent in each step. */
 function* timed<T>(
