@@ -4,24 +4,30 @@
 	"type": "module",
 	"scripts": {
 		"dev": "bun --hot scripts/dev.ts",
+		"dev:cloud": "bun scripts/dev-cloud.ts",
+		"cloud:migrate": "bun scripts/wrangler.ts d1 migrations apply slipstream --local",
+		"cloud:typecheck": "tsc --noEmit -p cloud",
 		"build": "bun scripts/build.ts",
-		"check": "biome check . && tsc --noEmit",
+		"check": "biome check . && tsc --noEmit && tsc --noEmit -p cloud",
 		"fix": "biome check --write .",
 		"typecheck": "tsc --noEmit",
 		"test": "bun test",
 		"prepare": "lefthook install"
 	},
 	"dependencies": {
+		"@simplewebauthn/server": "^14.1.0",
 		"three": "0.187.0"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.10",
+		"@cloudflare/workers-types": "^5.20261203.1",
 		"@grame/faustwasm": "^0.23.2",
 		"@types/bun": "^1.4.5",
 		"@types/three": "0.187.0",
 		"@webgpu/types": "^0.1.74",
 		"lefthook": "^2.3.1",
-		"typescript": "^7.0.2"
+		"typescript": "^7.0.2",
+		"wrangler": "^4.171.0"
 	},
 	"trustedDependencies": [
 		"@fails-components/webtransport-transport-http3-quiche"

@@ -1,0 +1,87 @@
+/**
+ * JSON shapes of the cloud API (cloud/, a Cloudflare Worker): accounts,
+ * profiles, quick play, the public room browser and the ranked queue.
+ * Types only, shared by the worker and the page.
+ */
+
+export type RoomKind = "private" | "casual" | "ranked";
+
+export interface MatchSummary {
+	id: string;
+	kind: RoomKind;
+	/** Unix ms. */
+	at: number;
+	place: number;
+	/** Karts in the race (casual: bots included). */
+	karts: number;
+	/** Ranked only: displayed rating before and after. */
+	ratingBefore: number | null;
+	ratingAfter: number | null;
+	/** Ranked only: left before the finish (scored last). */
+	left: boolean;
+}
+
+export interface Profile {
+	id: string;
+	name: string;
+	/** Kart looks, validated as a small JSON value. */
+	looks: unknown;
+	/** At least one passkey guards this account. */
+	secured: boolean;
+	rating: number;
+	tier: string;
+	mu: number;
+	sigma: number;
+	ranked: { races: number; wins: number };
+	stats: { races: number; wins: number; podiums: number };
+	recent: MatchSummary[];
+}
+
+/** POST /api/guest. Keep `secret`: it signs this device in again. */
+export interface GuestResponse {
+	id: string;
+	secret: string;
+	token: string;
+	profile: Profile;
+}
+
+/** POST /api/session, /api/session/refresh, /api/passkey/login/verify. */
+export interface SessionResponse {
+	id: string;
+	token: string;
+	profile: Profile;
+}
+
+/** POST /api/ticket and /api/quickplay: a short-lived pass into one room. */
+export interface TicketResponse {
+	code: string;
+	ticket: string;
+}
+
+/** GET /api/rooms entry. */
+export interface PublicRoom {
+	code: string;
+	players: number;
+	capacity: number;
+	seed: number;
+	/** "countdown" | "racing" | "finished" (or "lobby" once rooms have one). */
+	phase: string;
+}
+
+/** Messages on the ranked queue WebSocket (GET /api/ranked?ticket=…). */
+export type QueueMessage =
+	| {
+			type: "queue";
+			/** Players searching right now (you included). */
+			size: number;
+			/** Players needed to start. */
+			min: number;
+	  }
+	| { type: "matched"; code: string; ticket: string }
+	| { type: "error"; message: string };
+
+/** Options for navigator.credentials, plus a signed challenge to send back. */
+export interface PasskeyOptions<T> {
+	options: T;
+	challenge: string;
+}

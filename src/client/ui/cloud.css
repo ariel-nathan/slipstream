@@ -1,0 +1,241 @@
+/* Cloud mode: quick play, ranked, room browser, profile. See cloud/ui.ts. */
+
+/* ---- Online panel additions ------------------------------------------------ */
+
+.online .panel.cloud-on {
+	overflow-y: auto;
+}
+.online .panel.cloud-on .btn-primary {
+	margin-bottom: 10px;
+}
+.cloud-row {
+	display: flex;
+	gap: 10px;
+}
+.cloud-row .btn {
+	flex: 1;
+	min-width: 0;
+	padding: 0 14px;
+}
+.online .panel.cloud-on .online-or {
+	margin-top: 20px;
+}
+.online .panel.cloud-on > .btn:not(.btn-primary) {
+	width: 100%;
+}
+
+/* ---- Profile chip ------------------------------------------------------------ */
+
+.cloud-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	height: 34px;
+	max-width: 100%;
+	padding: 0 14px 0 11px;
+	border-radius: 999px;
+	border: 1px solid var(--line);
+	background: var(--glass-2);
+	color: var(--text);
+	font-size: 13px;
+	font-weight: 650;
+	white-space: nowrap;
+	cursor: pointer;
+	transition:
+		border-color 0.2s,
+		background 0.2s;
+}
+.cloud-chip:hover {
+	border-color: var(--line-2);
+	background: rgba(255, 255, 255, 0.1);
+}
+.cloud-chip-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--faint);
+}
+.cloud-chip.secured .cloud-chip-dot {
+	background: var(--cyan);
+}
+.cloud-chip-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.cloud-chip-rating {
+	color: var(--dim);
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+.cloud-chip-online {
+	align-self: flex-start;
+	margin: -6px 0 18px;
+}
+.cloud-chip-title {
+	position: absolute;
+	top: calc(var(--st) + 20px);
+	right: calc(var(--sr) + 20px);
+	backdrop-filter: blur(14px);
+	-webkit-backdrop-filter: blur(14px);
+	background: var(--glass);
+}
+
+/* ---- Sub views (rooms, profile) ------------------------------------------- */
+
+.cloud-sub {
+	overflow-y: auto;
+}
+.cloud-sub .panel-foot {
+	margin-top: 20px;
+}
+.cloud-empty {
+	margin: 8px 0;
+	color: var(--dim);
+	font-size: 14px;
+	line-height: 1.5;
+}
+.cloud-note {
+	margin: 12px 0 0;
+	min-height: 1em;
+	color: var(--dim);
+	font-size: 13px;
+	line-height: 1.45;
+}
+
+.cloud-rooms-head {
+	display: flex;
+	justify-content: flex-end;
+	margin: -6px 0 8px;
+}
+.cloud-rooms {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.cloud-room {
+	display: grid;
+	grid-template-columns: auto 1fr auto auto;
+	align-items: center;
+	gap: 10px;
+	padding: 9px 10px 9px 14px;
+	border-radius: 14px;
+	border: 1px solid var(--line);
+	background: var(--glass-2);
+	font-size: 13px;
+}
+.cloud-room-code {
+	font: 750 15px var(--mono);
+	letter-spacing: 0.12em;
+}
+.cloud-room-meta {
+	color: var(--dim);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.cloud-room-count {
+	font-variant-numeric: tabular-nums;
+	color: var(--dim);
+}
+
+.cloud-id {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	margin: -8px 0 16px;
+}
+.cloud-id-name {
+	font-size: 20px;
+	font-weight: 750;
+}
+.cloud-id-tag {
+	font-size: 12px;
+	color: var(--faint);
+}
+.cloud-rating {
+	display: flex;
+	align-items: baseline;
+	gap: 12px;
+	margin-bottom: 16px;
+}
+.cloud-rating-value {
+	font: 800 44px var(--mono);
+	letter-spacing: -0.02em;
+	color: transparent;
+	background: var(--accent);
+	-webkit-background-clip: text;
+	background-clip: text;
+}
+.cloud-rating-tier {
+	font-size: 14px;
+	font-weight: 650;
+	color: var(--dim);
+}
+.cloud-stats {
+	display: grid;
+	grid-template-columns: repeat(5, 1fr);
+	gap: 6px;
+	margin-bottom: 18px;
+}
+.cloud-stat {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 2px;
+	padding: 8px 4px;
+	border-radius: 12px;
+	background: var(--glass-2);
+}
+.cloud-stat-value {
+	font-size: 18px;
+	font-weight: 750;
+	font-variant-numeric: tabular-nums;
+}
+.cloud-stat-label {
+	font-size: 10px;
+	color: var(--faint);
+	text-align: center;
+}
+.cloud-recent-label {
+	display: block;
+	margin-bottom: 8px;
+}
+.cloud-recent {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	margin-bottom: 18px;
+}
+.cloud-match {
+	display: grid;
+	grid-template-columns: 62px 1fr auto auto;
+	gap: 10px;
+	align-items: center;
+	padding: 6px 10px;
+	border-radius: 10px;
+	background: var(--glass-2);
+	font-size: 13px;
+}
+.cloud-match-kind {
+	font-size: 11px;
+	font-weight: 700;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--faint);
+}
+.cloud-match.ranked .cloud-match-kind {
+	color: var(--violet);
+}
+.cloud-match-delta {
+	font-variant-numeric: tabular-nums;
+	color: var(--dim);
+}
+.cloud-match-when {
+	font-size: 12px;
+	color: var(--faint);
+}
+@media (max-width: 420px) {
+	.cloud-stats {
+		grid-template-columns: repeat(3, 1fr);
+	}
+}
