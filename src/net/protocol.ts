@@ -30,8 +30,9 @@ import { decodeLooks, encodeLooks, LOOKS_BYTES, type Looks } from "./looks.ts";
  * v8: race rules (speed class, time of day, mechanic toggles) in RoomSettings,
  *     RaceInfo and Restart; world encoding v7.
  * v9: both of the above together (world encoding v8).
+ * v10: Looks gain finish, accentFinish, pattern and paint2 (LOOKS_BYTES 11 -> 15).
  */
-export const PROTOCOL_VERSION = 9;
+export const PROTOCOL_VERSION = 10;
 
 /** Server sends a snapshot every this many ticks (60 Hz / 2 = 30 Hz). */
 export const SNAPSHOT_INTERVAL = 2;

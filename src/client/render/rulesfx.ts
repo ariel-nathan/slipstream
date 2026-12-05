@@ -28,7 +28,7 @@ import {
 	wakeOf,
 } from "../../sim/index.ts";
 import { createGlowMaterials, glowInstances } from "./glowmat.ts";
-import { createKartLights } from "./kartlights.ts";
+import { type BodyFrameOf, createKartLights } from "./kartlights.ts";
 import type { Particles } from "./particles.ts";
 import { createTrackLights } from "./tracklights.ts";
 
@@ -50,6 +50,8 @@ export interface RuleFx {
 		karts: readonly KartView[],
 		time: number,
 		fx: Particles | null,
+		/** The drawn kart bodies, so night lamps sit on each body's shape. */
+		frameOf?: BodyFrameOf,
 	): void;
 	/**
 	 * Item visibility for the focused kart under the headlights rule, for the
@@ -294,7 +296,7 @@ export function createRuleFx(): RuleFx {
 			buildLanes(track);
 			hideSparks();
 		},
-		update(frame, track, karts, time, fx) {
+		update(frame, track, karts, time, fx, frameOf) {
 			updateRings(frame?.world, karts, time);
 			const level = frame?.night ?? 0;
 			lights.update(level);
@@ -306,7 +308,7 @@ export function createRuleFx(): RuleFx {
 					const ahead = k.draft > 0 ? wakeOf(w, k) : -1;
 					if (ahead >= 0) drafted[ahead] = true;
 				}
-			kartLights.update(karts, level, drafted);
+			kartLights.update(karts, level, drafted, frameOf);
 			if (w?.rules.sparks && w.sparks.length)
 				updateSparks(w, track, time, fx, see(frame, track));
 			else hideSparks();

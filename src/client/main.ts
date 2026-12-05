@@ -2,7 +2,7 @@
  * App shell: boot, title over a live attract race, race → results loop,
  * pause and settings. Talks to the sim only through Session and Renderer.
  */
-import { type Looks, PAINTS, raceLooks } from "../net/looks.ts";
+import { type Looks, looksFromCode, PAINTS, raceLooks } from "../net/looks.ts";
 import type { NetSession, Session } from "../net/session.ts";
 import { TIME_ATTACK_RULES } from "../net/time-attack.ts";
 import {
@@ -122,6 +122,19 @@ root.classList.toggle("calm", settings.calm);
 const playerLooks: Looks = loadLooks();
 /** Bumped whenever playerLooks changes (invalidates the race looks cache). */
 let looksVersion = 0;
+/** A shared kart link (?k=CODE, from the garage's Copy look): wear it. */
+const sharedLooks = (() => {
+	const u = new URL(location.href);
+	const code = u.searchParams.get("k");
+	if (code === null) return null;
+	u.searchParams.delete("k");
+	history.replaceState(null, "", u);
+	return looksFromCode(code);
+})();
+if (sharedLooks) {
+	Object.assign(playerLooks, sharedLooks);
+	saveLooks(playerLooks);
+}
 lockGestures();
 linkWebApp();
 const graphics = new Graphics(
@@ -1495,6 +1508,7 @@ if (document.activeElement === document.body || !document.activeElement)
 	title.focusPrimary();
 root.classList.add("ready");
 if (inviteCode) joinLink(inviteCode);
+else if (sharedLooks) openGarage();
 
 function wrongWayScore(k: KartState, t: Track): number {
 	const L = t.length;
@@ -1632,6 +1646,8 @@ function leaderIndex(w: World): number {
 }
 
 const views: KartView[] = [];
+/** Karts that crossed the line (their drivers celebrate). */
+const cheers: boolean[] = [];
 let lastNow = performance.now();
 let simClock = lastNow;
 let fpsFrames = 0;
@@ -1799,6 +1815,10 @@ function frame(now: number) {
 	const inGarage = overlay === "garage";
 	let shown = rf ? rf.views : views;
 	const shownLooks = rf ? resultsLooks : currentLooks(n);
+	const cheerWorld = rf ? rf.curr : curr;
+	cheers.length = cheerWorld.karts.length;
+	for (let i = 0; i < cheers.length; i++)
+		cheers[i] = (cheerWorld.karts[i]?.finishTick ?? -1) >= 0;
 	if (mode === "race") {
 		raceNames = names;
 		raceLooksShown = shownLooks;
@@ -1855,6 +1875,7 @@ function frame(now: number) {
 				: { prev, curr, alpha },
 			camera: rf?.shot?.pose ?? null,
 			looks: shownLooks,
+			cheer: cheers,
 		});
 	}
 
