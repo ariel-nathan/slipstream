@@ -665,9 +665,8 @@ export function* buildScenery(
 					g.deleteAttribute(a);
 				g.dispose();
 			}
-			group.traverse((o) => {
-				if (o instanceof THREE.InstancedMesh) o.dispose();
-			});
+			// The meshes themselves (InstancedMesh included) are disposed by the
+			// renderer's disposeWorld, which walks the whole world group.
 		},
 	};
 }
