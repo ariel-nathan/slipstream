@@ -11,27 +11,27 @@ Press **Race**. Every track is a seed: `?t=1234` shares one.
 
 ## Controls
 
-| | Keyboard | Gamepad | Touch |
-|---|---|---|---|
-| Steer | ← → / A D | Left stick / D-pad | Finger-follow or halves |
-| Accelerate | ↑ / W | RT / A | Automatic |
-| Brake / reverse | ↓ / S | LT / B | Brake button |
-| Drift (hold, release to boost) | Space / Shift | RB / X | Drift button |
-| Reset to track | R | Y | — |
-| Pause | Esc / P | Start | Pause button |
+|                                | Keyboard      | Gamepad            | Touch                   |
+| ------------------------------ | ------------- | ------------------ | ----------------------- |
+| Steer                          | ← → / A D     | Left stick / D-pad | Finger-follow or halves |
+| Accelerate                     | ↑ / W         | RT / A             | Automatic               |
+| Brake / reverse                | ↓ / S         | LT / B             | Brake button            |
+| Drift (hold, release to boost) | Space / Shift | RB / X             | Drift button            |
+| Reset to track                 | R             | Y                  | —                       |
+| Pause                          | Esc / P       | Start              | Pause button            |
 
 Drift through corners to charge cyan → amber → magenta boosts. Tuck in behind a kart to fill your slipstream and slingshot past.
 
 ## Scripts
 
-| Command | What it does |
-|---|---|
-| `bun dev` | Dev server with hot reload |
-| `bun run build` | Static production build in `dist/` |
-| `bun scripts/server.ts` | Online race server (WebSocket, and WebTransport when available) on :8787 |
-| `bun scripts/sim-race.ts [seed]` | Headless 12-bot race: results, lap times, µs per tick |
-| `bun test` | Sim determinism and robustness, plus the rollback netcode test |
-| `bun run check` | Biome + TypeScript |
+| Command                          | What it does                                                             |
+| -------------------------------- | ------------------------------------------------------------------------ |
+| `bun dev`                        | Dev server with hot reload                                               |
+| `bun run build`                  | Static production build in `dist/`                                       |
+| `bun scripts/server.ts`          | Online race server (WebSocket, and WebTransport when available) on :8787 |
+| `bun scripts/sim-race.ts [seed]` | Headless 12-bot race: results, lap times, µs per tick                    |
+| `bun test`                       | Sim determinism and robustness, plus the rollback netcode test           |
+| `bun run check`                  | Biome + TypeScript                                                       |
 
 ## How it works
 
