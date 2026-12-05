@@ -7,7 +7,7 @@ bun install
 bun dev          # http://localhost:5173 (and the online room server on :8787)
 ```
 
-Press **Race**. Every track is a seed: `?t=1234` shares one.
+Press **Race**. Every track is a seed: `?t=1234` shares one. **Today's track** (or `?t=daily`) is the same for everyone on a given UTC day.
 
 ## Online
 

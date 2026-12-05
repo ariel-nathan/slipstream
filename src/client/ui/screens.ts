@@ -60,6 +60,12 @@ export class TitleScreen extends Screen {
 		{ class: "chip-btn", type: "button" },
 		"Copy link",
 	);
+	/** Jump to today's shared track (hidden while it's already showing). */
+	readonly daily = h(
+		"button",
+		{ class: "chip-btn", type: "button" },
+		"Today's track",
+	);
 	private trackName = h("div", "track-name", "…");
 	private seed = h("span", "track-seed", "");
 	private hint = h("div", "hint");
@@ -81,7 +87,7 @@ export class TitleScreen extends Screen {
 					"track-card glass",
 					h("div", "track-label", h("span", "", "Track"), this.seed),
 					this.trackName,
-					h("div", "track-actions", this.share),
+					h("div", "track-actions", this.share, this.daily),
 				),
 				h(
 					"div",
@@ -111,9 +117,11 @@ export class TitleScreen extends Screen {
 		}, 1400);
 	}
 
-	setTrack(name: string, seed: number): void {
+	/** `daily` is the day's label ("5 Dec") when this is today's track. */
+	setTrack(name: string, seed: number, daily: string | null = null): void {
 		this.trackName.textContent = name;
-		this.seed.textContent = `#${seed}`;
+		this.seed.textContent = daily ? `Daily · ${daily}` : `#${seed}`;
+		this.daily.hidden = daily !== null;
 		this.trackName.animate(
 			[
 				{ opacity: 0, transform: "translateY(6px)" },
