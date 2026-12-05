@@ -98,6 +98,16 @@ Three original items, all in the deterministic sim (src/sim/items.ts), encoded i
 - **Bots**: they steer for pods and around eddies, fire gusts at karts lined up ahead (backward at a chaser), drop eddies in front of a close chaser, and use tailwinds on straights. Higher skill reacts faster and aims tighter.
 - **Setting**: Settings → Items (on by default) reaches the room for solo and new online rooms from the next race. The flag rides in race info (protocol v3).
 
+## Track features
+
+Jumps, pads, mud, oil and sweeper gates, all in the deterministic sim (src/sim/features.ts) and placed from the seed. The numbers and the research behind them are in docs/track-design-research.md.
+
+- **Placement**: `placeFeatures(track, rng)` returns plain pins (`FeaturePin`: kind, s, lat, param) and `expandFeatures` turns them into track-space zones. `Track.features` can carry explicit pins (for track codes); otherwise the seed's pins are used. Features keep 35 m apart and stay off the start straight, jump landings and item pod rows.
+- **Jumps**: the generator adds a full-width ramp (most seeds) to its crests (`Track.jumps`). After 0.2 s in the air, Drift + steer spins the kart (22 ticks a turn, hold to chain). A square landing pays 0.5 s of boost per spin (up to 3); landing mid-spin keeps 85% of the speed. The spin is render-only (`KartView.spin`).
+- **Pads** at corner exits (2 to 3 a lap): 0.8 s of boost. **Mud** on the inside of a medium corner: slow unless boosting, so the cut is a shortcut that costs a boost. **Oil** on gentle road: a 0.9 s fishtail. **Sweeper gate**: two drums swinging across a straight on a 4 s clock (a function of the tick); a hit knocks the kart aside.
+- **Telegraphing**: a warning sign 40 m ahead of every hazard, bright decals, pad chevrons, and flags and a hazard band at ramp lips. Static parts are one merged mesh per track; chevrons and drums are instanced.
+- **Snapshot**: per-kart `slip` (oil or knock slide) and `trick` (signed spin ticks); world encoding v7, protocol v8.
+
 ## Art (locked): toon shading with an ink outline
 
 - Toon shading, a steady ink outline that fades with distance, hard cascaded shadows, HDR sun and bloom.

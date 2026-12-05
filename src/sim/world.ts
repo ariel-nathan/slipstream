@@ -6,6 +6,21 @@
  */
 import { COUNTDOWN_TICKS, DT, LAPS, MAX_LAPS, TICK_RATE } from "./constants.ts";
 import {
+	Feature,
+	landTrick,
+	MUD_ACCEL,
+	mudSpeed,
+	OIL_GRIP,
+	OIL_STEER,
+	slipYaw,
+	stepSweepers,
+	stepTrick,
+	surfaceAt,
+	touchOil,
+	touchPad,
+	tryTrick,
+} from "./features.ts";
+import {
 	emptyThing,
 	HIT_KEEP,
 	HIT_STEER,
@@ -39,6 +54,7 @@ import {
 	DRIFT_TURN_EASE,
 	driftTurnFor,
 	driftYawRate,
+	GRAVITY,
 	GRIP,
 	maxYawRate,
 	REVERSE_ACCEL,
@@ -61,7 +77,6 @@ import {
 } from "./types.ts";
 
 /* Tuning that only the physics needs. */
-const GRAVITY = 14;
 /** Fraction of along-slope gravity applied while grounded (arcade: hills matter a bit). */
 const SLOPE_GRAVITY = 0.6;
 /**
@@ -150,6 +165,8 @@ function newKart(id: number): KartState {
 		item: 0,
 		itemRoll: 0,
 		hit: 0,
+		slip: 0,
+		trick: 0,
 	};
 }
 
@@ -251,6 +268,7 @@ export function stepWorld(
 		drive(k, input, track);
 	}
 	interact(karts);
+	stepSweepers(world, track);
 	const racing = world.phase === "racing";
 	for (let i = 0; i < n; i++) {
 		const k = karts[i] as KartState;
@@ -304,11 +322,18 @@ function drive(k: KartState, input: Input, track: Track): void {
 	k.brakeHold = brake ? Math.min(k.brakeHold + 1, 255) : 0;
 	const driftHeld = !spun && (b & Button.Drift) !== 0;
 	let steerIn = clamp(input.steer, -127, 127) / 127;
-	if (spun) {
-		steerIn *= HIT_STEER;
-		knockInput.steer = input.steer * HIT_STEER;
+	// Sliding on oil: light steering, no drift (features.ts).
+	const sliding = k.slip !== 0;
+	if (sliding && k.drift !== 0) cancelDrift(k);
+	const authority = spun ? HIT_STEER : sliding ? OIL_STEER : 1;
+	if (authority < 1) {
+		steerIn *= authority;
+		knockInput.steer = input.steer * authority;
 		slewSteer(k, knockInput);
 	} else slewSteer(k, input);
+	// Drift + steer well into a flight is an air trick, not a buffered drift.
+	const tricked =
+		(pressed & Button.Drift) !== 0 && !spun && tryTrick(k, steerIn);
 
 	sampleTrack(track, k.s, S);
 	const nx = S.nx;
@@ -353,7 +378,7 @@ function drive(k: KartState, input: Input, track: Track): void {
 	} else {
 		k.driftGap = 0;
 		// Re-pressing during a release gap just carries on with the drift.
-		if (pressed & Button.Drift && k.drift === 0) {
+		if (pressed & Button.Drift && k.drift === 0 && !tricked) {
 			k.driftArm = DRIFT_ARM_TICKS;
 			// The hop needs real ground contact: hopping off a crest would only
 			// stretch the flight past CONTROL_AIR (the drift itself still starts).
@@ -410,6 +435,7 @@ function drive(k: KartState, input: Input, track: Track): void {
 	} else {
 		omega = k.steer * AIR_YAW;
 	}
+	if (sliding && contact) omega += slipYaw(k);
 	if (omega !== 0) {
 		const a = omega * DT;
 		k.yaw = wrapAngle(k.yaw - a);
@@ -432,10 +458,14 @@ function drive(k: KartState, input: Input, track: Track): void {
 
 	let hold = false;
 	if (contact) {
-		// Grip: rotate the velocity toward the heading (magnitude kept), then scrub.
-		const g = k.drift !== 0 ? DRIFT_GRIP : GRIP;
+		// Surface features under the wheels (pads, oil; mud below).
 		const sp2 = vf * vf + vs * vs;
 		const spd = Math.sqrt(sp2);
+		const surf = surfaceAt(track, k.s, k.lateral);
+		if (surf === Feature.Pad) vf += touchPad(k);
+		else if (surf === Feature.Oil) touchOil(k, spd);
+		// Grip: rotate the velocity toward the heading (magnitude kept), then scrub.
+		const g = k.slip !== 0 ? OIL_GRIP : k.drift !== 0 ? DRIFT_GRIP : GRIP;
 		const vsN = vs * (1 - Math.min(1, g * DT));
 		const vfN = Math.sqrt(Math.max(0, sp2 - vsN * vsN)) * (vf >= 0 ? 1 : -1);
 		const slip = spd > 0.5 ? Math.abs(vs) / spd : 0;
@@ -468,7 +498,9 @@ function drive(k: KartState, input: Input, track: Track): void {
 			a = vf > 0 ? -drag : vf < 0 ? drag : 0;
 			if (Math.abs(a * DT) > Math.abs(vf)) a = -vf / DT;
 		}
-		vf += a * DT;
+		const mud = surf === Feature.Mud && !boosting;
+		vf += (mud && a > 0 ? a * MUD_ACCEL : a) * DT;
+		if (mud) vf = mudSpeed(vf);
 		// Parked: static friction holds the kart against the slope.
 		const pull =
 			GRAVITY * SLOPE_GRAVITY * ny * Math.sqrt(Math.max(0, 1 - ny * ny));
@@ -484,6 +516,8 @@ function drive(k: KartState, input: Input, track: Track): void {
 		}
 	}
 	if (k.boost > 0) k.boost--;
+	if (k.slip > 0) k.slip--;
+	else if (k.slip < 0) k.slip++;
 
 	// Recompose and apply gravity.
 	k.vx = fx * vf + rx * vs + nx * vn;
@@ -676,9 +710,11 @@ function constrain(k: KartState, track: Track): void {
 			k.vy -= S.ny * vn;
 			k.vz -= S.nz * vn;
 		}
+		if (k.trick !== 0) landTrick(k);
 		k.air = 0;
 	} else {
 		k.air++;
+		stepTrick(k);
 	}
 
 	const t = k.air === 0 ? 0.3 : 0.04;
@@ -776,6 +812,8 @@ function respawn(k: KartState, track: Track, driftHeld: boolean): void {
 	k.air = 0;
 	k.stuck = 0;
 	k.hit = 0;
+	k.slip = 0;
+	k.trick = 0;
 	k.grace = GRACE_TICKS;
 }
 
@@ -809,7 +847,8 @@ function updatePlaces(world: World): void {
 const KART_FIELDS = Object.keys(newKart(0)) as (keyof KartState)[];
 const PHASES = ["countdown", "racing", "finished"] as const;
 const HEADER_BYTES = 4 + 8 + 8;
-const ENCODE_VERSION = 6;
+/** v7: per-kart slip (oil) and trick (signed air-spin ticks). */
+const ENCODE_VERSION = 7;
 /** Phase byte flag: items are on. */
 const ITEMS_FLAG = 0x80;
 /** Encoded live item: u8 slot, kind, owner, bounces; u16 age; f64 s, lat, vs, vl. */

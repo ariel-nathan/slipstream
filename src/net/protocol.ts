@@ -20,8 +20,10 @@ import { decodeLooks, encodeLooks, LOOKS_BYTES, type Looks } from "./looks.ts";
  * v5: pre-race lobby (Lobby, Ready, Settings, Start), laps in RaceInfo, RTT in Ping.
  * v6: Join carries the player's Looks; RaceInfo and Lobby carry looks.
  * v7: world encoding v6 (per-kart lapTick and gateTick).
+ * v8: world encoding v7 (per-kart slip and trick) and track features (pads, mud,
+ *     oil, sweepers, ramps) that change the race, so older peers must not mix in.
  */
-export const PROTOCOL_VERSION = 7;
+export const PROTOCOL_VERSION = 8;
 
 /** Server sends a snapshot every this many ticks (60 Hz / 2 = 30 Hz). */
 export const SNAPSHOT_INTERVAL = 2;
