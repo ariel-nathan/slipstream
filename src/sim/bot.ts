@@ -7,9 +7,11 @@ import { COUNTDOWN_TICKS } from "./constants.ts";
 import { atan2, clamp, cos, hash01, mod, sin, valueNoise } from "./math.ts";
 import { deltaS, emptyTrackSample, sampleTrack } from "./track.ts";
 import {
-	DRIFT_BASE,
+	DRIFT_BRAKE_TAP_TICKS,
+	DRIFT_FULL_SPEED,
 	DRIFT_MIN_SPEED,
-	DRIFT_MOD,
+	driftTurnFor,
+	driftYawRate,
 	GRIP_DROP,
 	GRIP_LAT,
 	maxYawRate,
@@ -56,6 +58,12 @@ const TUCK_CLOSING = 2.5;
 const TUCK_OVERSPEED = 2;
 /** Lateral offset (m) from a kart being passed. */
 const PASS_OFFSET = 3.2;
+/** Drift arc (driftTurn) bots plan corners for, leaving room to tighten. */
+const PLAN_DRIFT_TURN = 0.8;
+/** Bots end a charged drift once the line needs a driftTurn below this (-2: the line runs straight). */
+const DRIFT_EXIT_TURN = -2;
+/** Bots drift a corner only if its drift speed is at least this fraction of its grip speed. */
+const DRIFT_WORTH = 0.75;
 
 function getBotTrack(track: Track): BotTrack {
 	let bt = cache.get(track);
@@ -191,11 +199,19 @@ function buildBotTrack(track: Track): BotTrack {
 	}
 	const keepDir: number[] = [];
 	const zoneEnd: number[] = [];
+	const drop = GRIP_DROP / (VMAX * VMAX);
+	const planRate = driftYawRate(PLAN_DRIFT_TURN, VMAX);
 	for (let z = 0; z < zoneDir.length; z++) {
 		// Start the drift a little early, release a little before the exit.
 		const s0 = (zoneStartQ[z] as number) - Math.round(6 / sp);
 		const s1 = (zoneEndQ[z] as number) - Math.round(4 / sp);
 		if ((s1 - s0) * sp < ZONE_MIN_LENGTH) continue;
+		// Skip corners so tight that drifting them is much slower than gripping.
+		let peak = 0;
+		for (let q = s0; q < s1; q++)
+			peak = Math.max(peak, Math.abs(kap[(origin + q + n) % n] as number));
+		if (planRate / peak < DRIFT_WORTH * Math.sqrt(GRIP_LAT / (peak + drop)))
+			continue;
 		const id = keepDir.length;
 		keepDir.push(zoneDir[z] as number);
 		zoneEnd.push(((origin + s1) % n) * sp);
@@ -205,16 +221,14 @@ function buildBotTrack(track: Track): BotTrack {
 	// Target speeds.
 	const vGrip = new Float64Array(n);
 	const vDrift = new Float64Array(n);
-	const drop = GRIP_DROP / (VMAX * VMAX);
 	for (let i = 0; i < n; i++) {
 		const ak = Math.abs(kap[i] as number);
 		const g = Math.sqrt(GRIP_LAT / (ak + drop));
 		vGrip[i] = Math.min(VMAX + 2, g);
-		const d = ak > 1e-4 ? (DRIFT_BASE + DRIFT_MOD * 0.55) / ak : VMAX + 2;
+		// Drifting turns at a set rate, so the corner fixes the speed.
+		const d = ak > 1e-4 ? planRate / ak : VMAX;
 		vDrift[i] =
-			(zone[i] as number) >= 0
-				? Math.min(VMAX + 2, Math.max(g, d))
-				: (vGrip[i] as number);
+			(zone[i] as number) >= 0 ? Math.min(VMAX + 2, d) : (vGrip[i] as number);
 	}
 	propagateBraking(vGrip, sp);
 	propagateBraking(vDrift, sp);
@@ -390,8 +404,9 @@ export function botInput(
 
 	let steer: number;
 	if (k.drift !== 0) {
-		const m = (omegaD * k.drift - DRIFT_BASE) / DRIFT_MOD;
-		if (m < -2.4 && k.driftCharge > 0.5) wantDrift = false;
+		const ramp = Math.min(1, Math.max(fwd, 1) / DRIFT_FULL_SPEED);
+		const m = driftTurnFor((omegaD * k.drift) / ramp);
+		if (m < DRIFT_EXIT_TURN && k.driftCharge > 0.5) wantDrift = false;
 		steer = k.drift * clamp(m, -1, 1);
 	} else {
 		const mr = maxYawRate(fwd);
@@ -408,6 +423,13 @@ export function botInput(
 	// Tucked in, stay on the power to use the slipstream's extra top speed.
 	if (fwd < vt + (tucked ? TUCK_OVERSPEED : 0)) buttons |= Button.Accel;
 	else if (fwd > vt + 2.5 && k.drift === 0) buttons |= Button.Brake;
+	// Too hot into a drift: brake in taps short enough to keep it.
+	else if (
+		fwd > vt + 3.5 &&
+		k.drift !== 0 &&
+		k.brakeHold < DRIFT_BRAKE_TAP_TICKS
+	)
+		buttons |= Button.Brake;
 	if (wantDrift && k.driftLock === 0) {
 		// A new drift needs a fresh press: release for a tick if still held.
 		if (k.drift !== 0 || (k.buttons & Button.Drift) === 0)

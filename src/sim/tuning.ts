@@ -26,12 +26,49 @@ export const GRIP_DROP = 5;
 /** How fast velocity re-aligns with the heading, 1/s. */
 export const GRIP = 14;
 export const DRIFT_GRIP = 2.8;
-/** Drift yaw rate = dir * (BASE + MOD * m), m in [-1, 1] (+1 = steering into the drift). */
-export const DRIFT_BASE = 1.2;
-export const DRIFT_MOD = 0.6;
+/*
+ * Drift handling (see docs/handling.md). The drift direction is locked when
+ * it starts; steering then only shapes the arc. driftTurn in [-1, 1] follows
+ * the stick (+1 = steering into the drift) at DRIFT_TURN_EASE per second, so
+ * keyboard taps act like an analog stick. The yaw rate (rad/s, see
+ * driftYawRate) goes from DRIFT_WIDE (full counter-steer: a wide sweep that
+ * still turns in) through DRIFT_NEUTRAL (hands off) to DRIFT_TIGHT (steering
+ * in). Like the genre, it is not tapered with speed (normal steering is, see
+ * maxYawRate), so drifting out-turns gripping at racing speed and the arc
+ * widens on a boost. It eases in linearly below DRIFT_FULL_SPEED.
+ */
+export const DRIFT_WIDE = 0.4;
+export const DRIFT_NEUTRAL = 0.8;
+export const DRIFT_TIGHT = 1.4;
+/** driftTurn slew per second: neutral -> tight in 0.25 s, wide -> tight in 0.5 s. */
+export const DRIFT_TURN_EASE = 4;
+export const DRIFT_FULL_SPEED = 12;
+
+/** Drift yaw rate (rad/s, toward the drift) for arc m in [-1, 1] at forward speed v. */
+export function driftYawRate(m: number, v: number): number {
+	const r =
+		m >= 0
+			? DRIFT_NEUTRAL + (DRIFT_TIGHT - DRIFT_NEUTRAL) * m
+			: DRIFT_NEUTRAL + (DRIFT_NEUTRAL - DRIFT_WIDE) * m;
+	return r * Math.min(1, v / DRIFT_FULL_SPEED);
+}
+
+/** The arc m (unclamped) that gives yaw rate `rate` at full speed: driftYawRate's inverse. */
+export function driftTurnFor(rate: number): number {
+	const d = rate - DRIFT_NEUTRAL;
+	return d >= 0
+		? d / (DRIFT_TIGHT - DRIFT_NEUTRAL)
+		: d / (DRIFT_NEUTRAL - DRIFT_WIDE);
+}
+
 export const DRIFT_MIN_SPEED = 10;
-/** Seconds of drifting (at neutral steer) to charge each boost tier. */
+/**
+ * Seconds of grounded drifting at neutral steer to charge each boost tier.
+ * Charge rate is 1 + DRIFT_CHARGE_IN * driftTurn: steering in charges 1.5x
+ * as fast (0.4 / 0.87 / 1.47 s), counter-steering half as fast.
+ */
 export const DRIFT_TIERS = [0.6, 1.3, 2.2] as const;
+export const DRIFT_CHARGE_IN = 0.5;
 /** Boost ticks granted on release, by tier 0..3. */
 export const DRIFT_BOOST_TICKS = [
 	0,

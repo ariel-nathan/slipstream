@@ -112,6 +112,31 @@ describe("drift forgiveness", () => {
 	});
 });
 
+describe("drift arc", () => {
+	test("steering shapes the arc: counter-steer still turns in, steering in turns tightest", () => {
+		const turned = (steer: number): number => {
+			const { w, t } = cruising(5);
+			let k = kart(w);
+			const dir = k.lateral > 0 ? -1 : 1;
+			const yaw0 = k.yaw;
+			k = tick(w, t, 100 * dir, A | D);
+			for (let i = 0; i < 40; i++) {
+				k = tick(w, t, steer * dir, A | D);
+				expect(k.drift).toBe(dir);
+			}
+			// Heading change toward the drift (positive yaw is to the left).
+			const d = Math.atan2(Math.sin(yaw0 - k.yaw), Math.cos(yaw0 - k.yaw));
+			return d * dir;
+		};
+		const wide = turned(-127);
+		const neutral = turned(0);
+		const tight = turned(127);
+		expect(wide).toBeGreaterThan(0.1);
+		expect(neutral).toBeGreaterThan(wide * 1.3);
+		expect(tight).toBeGreaterThan(neutral * 1.2);
+	});
+});
+
 describe("start boost", () => {
 	test("tiers by how long Accel is held at GO", () => {
 		const t = generateTrack(11);

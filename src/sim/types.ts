@@ -151,7 +151,7 @@ export interface KartState {
 	/* ---- Sim-internal bookkeeping (part of the state for rollback; renderers may ignore). ---- */
 	/** Input buttons seen last tick (edge detection: hop, drift, reset). */
 	buttons: number;
-	/** Seconds of drift charge accumulated (driftLevel thresholds: 0.6 / 1.3 / 2.2). */
+	/** Drift charge accumulated, in neutral-steer seconds (driftLevel thresholds: DRIFT_TIERS). */
 	driftCharge: number;
 	/**
 	 * Ticks left in which steering will turn a Drift press into a drift. Only
@@ -173,6 +173,11 @@ export interface KartState {
 	startHold: number;
 	/** Engine stall ticks left after jumping the start (Accel does nothing while > 0). */
 	stall: number;
+	/**
+	 * Drift arc while drifting, -1..1: -1 wide (counter-steer), 0 neutral, +1
+	 * tight (steering in). Eases toward the stick (DRIFT_TURN_EASE); 0 when not drifting.
+	 */
+	driftTurn: number;
 }
 
 /**

@@ -16,16 +16,19 @@ import {
 	COYOTE_AIR_TICKS,
 	DRAG2,
 	DRIFT_ARM_TICKS,
-	DRIFT_BASE,
 	DRIFT_BOOST_TICKS,
 	DRIFT_BRAKE_TAP_TICKS,
 	DRIFT_BUFFER_TICKS,
 	DRIFT_CANCEL_IMPACT,
+	DRIFT_CHARGE_IN,
+	DRIFT_FULL_SPEED,
 	DRIFT_GRIP,
 	DRIFT_MIN_SPEED,
-	DRIFT_MOD,
 	DRIFT_RELEASE_COYOTE_TICKS,
 	DRIFT_TIERS,
+	DRIFT_TURN_EASE,
+	driftTurnFor,
+	driftYawRate,
 	GRIP,
 	maxYawRate,
 	REVERSE_ACCEL,
@@ -132,6 +135,7 @@ function newKart(id: number): KartState {
 		stuck: 0,
 		startHold: 0,
 		stall: 0,
+		driftTurn: 0,
 	};
 }
 
@@ -320,6 +324,11 @@ function drive(k: KartState, input: Input, track: Track): void {
 				k.driftCharge = 0;
 				k.driftLevel = 0;
 				k.driftArm = 0;
+				// Smooth entry: the arc starts at the yaw rate the kart already
+				// had (wide if it was barely turning) and eases toward the stick.
+				const was = k.steer * k.drift * maxYawRate(vf);
+				const ramp = Math.min(1, vf / DRIFT_FULL_SPEED);
+				k.driftTurn = clamp(driftTurnFor(was / ramp), -1, 1);
 			} else {
 				k.driftArm--;
 			}
@@ -335,9 +344,13 @@ function drive(k: KartState, input: Input, track: Track): void {
 	let omega: number; // positive = turning right
 	if (steerable) {
 		if (k.drift !== 0) {
-			const m = clamp(k.steer * k.drift, -1, 1);
-			omega = k.drift * (DRIFT_BASE + DRIFT_MOD * m) * Math.min(1, vf / 12);
-			k.driftCharge += DT * (1 + 0.35 * m);
+			const want = clamp(steerIn * k.drift, -1, 1);
+			const ease = DRIFT_TURN_EASE * DT;
+			k.driftTurn += clamp(want - k.driftTurn, -ease, ease);
+			const m = k.driftTurn;
+			omega = k.drift * driftYawRate(m, vf);
+			// Charges on the ground only (not during the hop or over jumps).
+			if (contact) k.driftCharge += DT * (1 + DRIFT_CHARGE_IN * m);
 			const c = k.driftCharge;
 			k.driftLevel =
 				c >= DRIFT_TIERS[2]
@@ -441,6 +454,7 @@ function releaseDrift(k: KartState): void {
 	k.driftLevel = 0;
 	k.driftCharge = 0;
 	k.driftGap = 0;
+	k.driftTurn = 0;
 }
 
 /** Drop the drift without a boost; Drift must be released before the next one. */
@@ -449,6 +463,7 @@ function cancelDrift(k: KartState): void {
 	k.driftLevel = 0;
 	k.driftCharge = 0;
 	k.driftGap = 0;
+	k.driftTurn = 0;
 	k.driftLock = 1;
 }
 
@@ -721,6 +736,7 @@ function respawn(k: KartState, track: Track, driftHeld: boolean): void {
 	k.driftArm = 0;
 	k.driftLock = driftHeld ? 1 : 0;
 	k.driftGap = 0;
+	k.driftTurn = 0;
 	k.stall = 0;
 	k.boost = 0;
 	k.draft = 0;
@@ -759,7 +775,7 @@ function updatePlaces(world: World): void {
 const KART_FIELDS = Object.keys(newKart(0)) as (keyof KartState)[];
 const PHASES = ["countdown", "racing", "finished"] as const;
 const HEADER_BYTES = 4 + 8 + 8;
-const ENCODE_VERSION = 2;
+const ENCODE_VERSION = 3;
 
 export function cloneWorld(world: World): World {
 	const karts: KartState[] = new Array(world.karts.length);
