@@ -35,6 +35,8 @@ export function interpolateKart(
 	out.driftLevel = b.driftLevel;
 	out.boosting = b.boost > 0;
 	out.air = b.air > 3;
+	out.draft = b.draft;
+	out.bump = b.bump;
 	return out;
 }
 
@@ -54,5 +56,7 @@ export function emptyKartView(): KartView {
 		driftLevel: 0,
 		boosting: false,
 		air: false,
+		draft: 0,
+		bump: 0,
 	};
 }

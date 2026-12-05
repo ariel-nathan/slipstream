@@ -42,6 +42,8 @@ export function createWorld(track: Track, kartCount: number): World {
 			place: i + 1,
 			finishTick: -1,
 			air: 0,
+			draft: 0,
+			bump: 0,
 		});
 	}
 	return { tick: 0, phase: "countdown", phaseTick: 0, laps: LAPS, karts };

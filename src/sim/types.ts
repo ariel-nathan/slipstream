@@ -12,6 +12,8 @@ export const Button = {
 	Brake: 2,
 	Drift: 4,
 	Item: 8,
+	/** Respawn on the track centreline (instant reset). */
+	Reset: 16,
 } as const;
 
 /**
@@ -126,6 +128,10 @@ export interface KartState {
 	finishTick: number;
 	/** Ticks since this kart last touched the ground (0 = grounded). */
 	air: number;
+	/** Slipstream charge 0..1 while drafting behind another kart. */
+	draft: number;
+	/** Impact speed (m/s) of a collision this tick, 0 if none. For audio/camera. */
+	bump: number;
 }
 
 export type Phase = "countdown" | "racing" | "finished";
@@ -156,4 +162,6 @@ export interface KartView {
 	driftLevel: number;
 	boosting: boolean;
 	air: boolean;
+	draft: number;
+	bump: number;
 }
