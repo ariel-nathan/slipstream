@@ -308,7 +308,7 @@ export function createRuleFx(): RuleFx {
 					const ahead = k.draft > 0 ? wakeOf(w, k) : -1;
 					if (ahead >= 0) drafted[ahead] = true;
 				}
-			kartLights.update(karts, level, drafted, frameOf);
+			kartLights.update(karts, level, drafted, time, frameOf);
 			if (w?.rules.sparks && w.sparks.length)
 				updateSparks(w, track, time, fx, see(frame, track));
 			else hideSparks();

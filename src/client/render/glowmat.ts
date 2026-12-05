@@ -28,6 +28,11 @@ export interface GlowMaterials {
 	pool: THREE.MeshBasicNodeMaterial;
 	/** `pool` that also fades in from its near end (headlight cones). */
 	cone: THREE.MeshBasicNodeMaterial;
+	/**
+	 * Additive light ribbons (tail-light trails): per-vertex lcol, w is the
+	 * brightness and fades the ribbon out (0 = nothing drawn there).
+	 */
+	trail: THREE.MeshBasicNodeMaterial;
 	dispose(): void;
 }
 
@@ -46,14 +51,33 @@ export function createGlowMaterials(): GlowMaterials {
 	const pool = poolMaterial("rules-pool", false);
 	const cone = poolMaterial("rules-cone", true);
 
+	const trail = new THREE.MeshBasicNodeMaterial({
+		transparent: true,
+		depthWrite: false,
+		blending: THREE.AdditiveBlending,
+		fog: true,
+		side: THREE.DoubleSide,
+	});
+	trail.name = "rules-trail";
+	const tc = attribute("lcol", "vec4");
+	const tl = tc.rgb.mul(tc.w);
+	trail.colorNode = vec4(tl, 1);
+	// Adds to the glow; adds nothing to the normals (no ink, see post.ts).
+	trail.mrtNode = mrt({
+		emissive: vec4(tl, 1),
+		normal: vec4(0, 0, 0, 0),
+	});
+
 	return {
 		solid,
 		pool,
 		cone,
+		trail,
 		dispose() {
 			solid.dispose();
 			pool.dispose();
 			cone.dispose();
+			trail.dispose();
 		},
 	};
 }
