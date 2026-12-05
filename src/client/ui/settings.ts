@@ -28,6 +28,8 @@ export interface Settings {
 	autoAccel: boolean;
 	/** 0..1 */
 	volume: number;
+	/** Music level 0..1, under the master volume (0 = no music at all). */
+	musicVolume: number;
 	muted: boolean;
 	name: string;
 	showFps: boolean;
@@ -68,6 +70,7 @@ function defaults(): Settings {
 		calm: matchMedia("(prefers-reduced-motion: reduce)").matches,
 		autoAccel: false,
 		volume: 0.7,
+		musicVolume: 0.6,
 		muted: false,
 		name: "You",
 		showFps: false,
@@ -103,6 +106,12 @@ export function loadSettings(): Settings {
 		if (typeof p.autoAccel === "boolean") s.autoAccel = p.autoAccel;
 		if (typeof p.volume === "number" && p.volume >= 0 && p.volume <= 1)
 			s.volume = p.volume;
+		if (
+			typeof p.musicVolume === "number" &&
+			p.musicVolume >= 0 &&
+			p.musicVolume <= 1
+		)
+			s.musicVolume = p.musicVolume;
 		if (typeof p.muted === "boolean") s.muted = p.muted;
 		if (typeof p.name === "string") s.name = cleanName(p.name);
 		if (typeof p.showFps === "boolean") s.showFps = p.showFps;
