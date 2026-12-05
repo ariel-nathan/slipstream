@@ -12,6 +12,7 @@
 import { CSMShadowNode } from "three/addons/csm/CSMShadowNode.js";
 import { mix, positionView, smoothstep, uniform, vec4 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import type { Tier } from "../quality.ts";
 
 /**
  * Cascade boxes are sized for this field of view, a little over the chase
@@ -20,6 +21,12 @@ import * as THREE from "three/webgpu";
 const BOUNDS_FOV = 82;
 /** Cascade ends as fractions of `far`: sharp near the kart, coarse far away. */
 const BREAKS = [0.1, 0.35, 1];
+/** Shadow map size and shadow distance (m) per quality tier. */
+const TIERS: Record<Tier, [number, number]> = {
+	low: [1024, 200],
+	medium: [1024, 260],
+	high: [2048, 300],
+};
 
 const bounds = new THREE.PerspectiveCamera();
 
@@ -53,8 +60,8 @@ class SunCascades extends CSMShadowNode {
 }
 
 export interface SunShadows {
-	/** Shadow map size and distance for a quality level. */
-	setQuality(high: boolean): void;
+	/** Shadow map size and distance for a quality tier. */
+	setQuality(tier: Tier): void;
 	/** Call each frame before rendering: re-fits cascades if the aspect changed. */
 	update(camera: THREE.PerspectiveCamera): void;
 }
@@ -77,12 +84,12 @@ export function createSunShadows(sun: THREE.DirectionalLight): SunShadows {
 	};
 
 	return {
-		setQuality(high) {
-			const size = high ? 2048 : 1024;
+		setQuality(tier) {
+			const [size, far] = TIERS[tier];
 			sun.shadow.mapSize.set(size, size);
 			// Cascade lights clone sun.shadow when the first frame builds them.
 			for (const l of csm.lights) l.shadow?.mapSize.set(size, size);
-			csm.maxFar = high ? 300 : 200;
+			csm.maxFar = far;
 			csm.farU.value = csm.maxFar;
 			refit();
 		},

@@ -50,10 +50,16 @@ body {
 	font-family: var(--font);
 	font-synthesis: none;
 	-webkit-font-smoothing: antialiased;
+	/* No pinch / double-tap zoom, pull-to-refresh, rubber-banding, long-press
+	   callouts or text selection (see also mobile.ts). */
 	touch-action: none;
+	overscroll-behavior: none;
 	user-select: none;
 	-webkit-user-select: none;
+	-webkit-touch-callout: none;
 	-webkit-tap-highlight-color: transparent;
+	-webkit-text-size-adjust: 100%;
+	text-size-adjust: 100%;
 }
 
 #view {
@@ -162,9 +168,12 @@ kbd {
 	backdrop-filter: blur(14px);
 	-webkit-backdrop-filter: blur(14px);
 }
-.btn:hover {
-	background: rgba(255, 255, 255, 0.12);
-	border-color: var(--line-2);
+/* Hover only where there is a real pointer (a tap would leave it stuck on). */
+@media (hover: hover) {
+	.btn:hover {
+		background: rgba(255, 255, 255, 0.12);
+		border-color: var(--line-2);
+	}
 }
 .btn:active {
 	transform: scale(0.97);
@@ -209,12 +218,16 @@ kbd {
 	border-bottom: 7px solid transparent;
 	transition: transform 0.25s var(--ease);
 }
-.btn-primary:hover {
-	background: var(--accent);
-	background-size: 160% 100%;
-	background-position: 100% 0;
+@media (hover: hover) {
+	.btn-primary:hover {
+		background: var(--accent);
+		background-size: 160% 100%;
+		background-position: 100% 0;
+	}
+	.btn-primary:hover::after {
+		transform: translateX(3px);
+	}
 }
-.btn-primary:hover::after,
 .btn-primary:focus-visible::after {
 	transform: translateX(3px);
 }
@@ -238,10 +251,12 @@ kbd {
 		border-color 0.2s,
 		background 0.2s;
 }
-.chip-btn:hover {
-	color: var(--text);
-	border-color: var(--line-2);
-	background: var(--glass-2);
+@media (hover: hover) {
+	.chip-btn:hover {
+		color: var(--text);
+		border-color: var(--line-2);
+		background: var(--glass-2);
+	}
 }
 
 /* ---- Title ------------------------------------------------------------- */
@@ -1053,7 +1068,7 @@ html.paused .hud {
 	visibility: visible;
 	transition: opacity 0.3s ease;
 }
-.islot.touch {
+.islot.tap {
 	pointer-events: auto;
 	cursor: pointer;
 }
@@ -1139,7 +1154,7 @@ html.paused .hud {
 .islot.ready .islot-key {
 	opacity: 1;
 }
-.islot.touch .islot-key {
+.islot.tap .islot-key {
 	display: none;
 }
 .islot-cap {
@@ -1458,26 +1473,54 @@ html.paused .hud {
 	transform: scale(0.94);
 	background: rgba(77, 232, 255, 0.35);
 }
+/*
+ * Right-thumb cluster (mirrored with html[data-hand="left"]): Drift in the
+ * corner, Brake beside it, the item slot above Drift and the speed gauge
+ * above Brake. Sizes follow Settings → Touch → Button size (--touch-scale),
+ * opacity follows --touch-alpha. Positions are offsets from the safe area.
+ */
+:root {
+	--touch-scale: 1;
+	--touch-alpha: 0.8;
+	--t-edge: 22px;
+	--t-drift: calc(100px * var(--touch-scale));
+	--t-brake: calc(74px * var(--touch-scale));
+	--t-item: calc(78px * var(--touch-scale));
+	--t-gap: calc(14px * var(--touch-scale));
+}
+.touch-btn,
+.touch-pause {
+	opacity: var(--touch-alpha);
+}
 .touch-drift {
-	right: calc(var(--sr) + 28px);
-	bottom: calc(var(--sb) + 200px);
-	width: 96px;
-	height: 96px;
+	right: calc(var(--sr) + var(--t-edge));
+	bottom: calc(var(--sb) + var(--t-edge));
+	width: var(--t-drift);
+	height: var(--t-drift);
+	font-size: calc(13px * var(--touch-scale));
 }
 .touch-brake {
-	right: calc(var(--sr) + 136px);
-	bottom: calc(var(--sb) + 196px);
-	width: 72px;
-	height: 72px;
-	font-size: 11px;
+	right: calc(var(--sr) + var(--t-edge) + var(--t-drift) + var(--t-gap));
+	bottom: calc(var(--sb) + var(--t-edge) - 4px);
+	width: var(--t-brake);
+	height: var(--t-brake);
+	font-size: calc(11px * var(--touch-scale));
 }
 .touch-brake.down {
 	background: rgba(255, 77, 106, 0.4);
 }
+html[data-hand="left"] .touch-drift {
+	right: auto;
+	left: calc(var(--sl) + var(--t-edge));
+}
+html[data-hand="left"] .touch-brake {
+	right: auto;
+	left: calc(var(--sl) + var(--t-edge) + var(--t-drift) + var(--t-gap));
+}
 .touch-pause {
 	position: absolute;
-	top: calc(var(--st) + 120px);
-	right: calc(var(--sr) + 20px);
+	top: calc(var(--st) + 14px);
+	right: calc(var(--sr) + 18px);
 	width: 44px;
 	height: 44px;
 	display: flex;
@@ -1624,15 +1667,6 @@ html.paused .hud {
 	.wordmark {
 		font-size: clamp(48px, 9vw, 96px);
 		margin-bottom: 14px;
-	}
-	.touch-drift {
-		bottom: calc(var(--sb) + 40px);
-	}
-	.touch-brake {
-		bottom: calc(var(--sb) + 36px);
-	}
-	.hud-br {
-		right: calc(var(--sr) + 150px);
 	}
 }
 
@@ -1795,9 +1829,11 @@ kbd.pad.stick svg {
 		background 0.2s ease,
 		border-color 0.2s ease;
 }
-button.bind:hover {
-	background: rgba(255, 255, 255, 0.11);
-	border-color: var(--line-2);
+@media (hover: hover) {
+	button.bind:hover {
+		background: rgba(255, 255, 255, 0.11);
+		border-color: var(--line-2);
+	}
 }
 .bind kbd {
 	margin: 0;
@@ -1898,4 +1934,287 @@ html.calm .bind.flash {
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
+}
+
+/* ---- Touch HUD and phones (see mobile.ts) ------------------------------------ */
+
+/* Bigger hit areas than the drawn controls where those are small. */
+.touch-pause::before,
+.switch::before {
+	content: "";
+	position: absolute;
+	inset: -8px;
+}
+
+/* The HUD makes room for the thumb cluster (touch.ts) while driving by touch. */
+html[data-device="touch"] .hud-tr {
+	right: calc(var(--sr) + 80px);
+	top: calc(var(--st) + 14px);
+}
+html[data-device="touch"] .hud-br {
+	right: calc(
+		var(--sr) +
+		var(--t-edge) +
+		var(--t-drift) +
+		var(--t-gap) +
+		var(--t-brake) /
+		2 -
+		52px
+	);
+	bottom: calc(var(--sb) + var(--t-edge) + var(--t-brake) + 2px);
+}
+html[data-device="touch"] .speedo {
+	width: 104px;
+	height: 104px;
+}
+html[data-device="touch"] .speedo .kmh-v {
+	font-size: 30px;
+}
+html[data-device="touch"] .pips {
+	bottom: 8px;
+}
+/* The item slot is a button above Drift, in reach of the same thumb. */
+html[data-device="touch"] .islot {
+	position: fixed;
+	right: calc(var(--sr) + var(--t-edge) + (var(--t-drift) - var(--t-item)) / 2);
+	bottom: calc(var(--sb) + var(--t-edge) + var(--t-drift) + var(--t-gap));
+	width: var(--t-item);
+	height: var(--t-item);
+}
+html[data-device="touch"] .islot .islot-ic {
+	width: 48px;
+	height: 48px;
+}
+html[data-device="touch"][data-hand="left"] .islot {
+	right: auto;
+	left: calc(var(--sl) + var(--t-edge) + (var(--t-drift) - var(--t-item)) / 2);
+}
+html[data-device="touch"][data-hand="left"] .hud-br {
+	right: auto;
+	left: calc(
+		var(--sl) +
+		var(--t-edge) +
+		var(--t-drift) +
+		var(--t-gap) +
+		var(--t-brake) /
+		2 -
+		52px
+	);
+}
+html[data-device="touch"][data-hand="left"] .hud-bl {
+	left: auto;
+	right: calc(var(--sr) + 20px);
+}
+
+/* Phones in landscape: little height. The minimap moves up out from under
+   the steering thumb (it sits under the place), everything a bit smaller. */
+@media (max-height: 520px) {
+	html[data-device="touch"] .hud-bl {
+		bottom: auto;
+		top: calc(var(--st) + 112px);
+		left: calc(var(--sl) + 18px);
+	}
+	/* Left-handed: the buttons climb the left side, so the map goes right. */
+	html[data-device="touch"][data-hand="left"] .hud-bl {
+		left: auto;
+		right: calc(var(--sr) + 18px);
+	}
+	html[data-device="touch"] .minimap {
+		width: 92px;
+		height: 92px;
+		border-radius: 16px;
+	}
+	.hud-tl {
+		top: calc(var(--st) + 8px);
+		left: calc(var(--sl) + 18px);
+	}
+	.place-n {
+		font-size: 50px;
+	}
+	.chip {
+		margin-top: 4px;
+		padding: 4px 12px;
+	}
+	.chip .v {
+		font-size: 16px;
+	}
+	.countdown {
+		font-size: clamp(96px, 30vh, 200px);
+	}
+	.wrongway {
+		top: 18%;
+		font-size: 18px;
+		padding: 9px 20px;
+	}
+	/* Menus: shorter chrome, so the scrolling part keeps most of the height. */
+	.panel {
+		position: relative;
+		padding: 16px 22px;
+		border-radius: 20px;
+		/* Panels without their own scrolling list scroll as a whole. */
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		touch-action: pan-y;
+		scrollbar-width: thin;
+	}
+	.panel > :not(.rows, .res-table) {
+		flex-shrink: 0;
+	}
+	.panel-title {
+		margin-bottom: 8px;
+		font-size: 22px;
+	}
+	.panel-foot {
+		margin-top: 10px;
+	}
+	/* Settings: Done moves up beside the title. */
+	.settings .panel-foot {
+		position: absolute;
+		top: 10px;
+		right: 22px;
+		margin: 0;
+	}
+	.settings .panel-foot .menu-hint {
+		display: none;
+	}
+	.panel .btn-primary {
+		height: 46px;
+		font-size: 16px;
+	}
+	.stack {
+		gap: 6px;
+	}
+	.stack .btn {
+		height: 44px;
+	}
+	.panel-wide {
+		width: min(680px, 100%);
+	}
+	.res-head {
+		margin-bottom: 8px;
+	}
+	/* Results: the four buttons on one compact row, the table gets the rest. */
+	.results .panel-foot {
+		flex-wrap: nowrap;
+		gap: 8px;
+	}
+	.results .panel-foot .btn {
+		height: 44px;
+		min-width: 0;
+		padding: 0 16px;
+		font-size: 15px;
+		white-space: nowrap;
+	}
+	.res-n {
+		font-size: 48px;
+	}
+	.res-suf {
+		font-size: 22px;
+	}
+	.res-row {
+		height: 30px;
+	}
+}
+
+/* Panels that overflow scroll with a finger (the page itself never does). */
+.rows,
+.res-table,
+.modal {
+	touch-action: pan-y;
+	overscroll-behavior: contain;
+}
+
+/* Fingers need room: 44 px targets for the small controls. */
+@media (pointer: coarse) {
+	.seg button {
+		height: 40px;
+		min-width: 44px;
+		padding: 0 14px;
+	}
+	.chip-btn {
+		position: relative;
+		height: 36px;
+		padding: 0 14px;
+	}
+	.chip-btn::before {
+		content: "";
+		position: absolute;
+		inset: -4px 0;
+	}
+	.row {
+		min-height: 56px;
+	}
+}
+/* Narrow phones in portrait: four-way choices (Graphics) still fit a row. */
+@media (max-width: 420px) {
+	.row {
+		gap: 10px;
+	}
+	.seg button {
+		min-width: 40px;
+		padding: 0 10px;
+	}
+	input[type="range"] {
+		height: 8px;
+		margin: 18px 0;
+	}
+	input[type="range"]::-webkit-slider-thumb {
+		width: 28px;
+		height: 28px;
+	}
+	input[type="range"]::-moz-range-thumb {
+		width: 28px;
+		height: 28px;
+	}
+}
+
+/* A race in portrait on a phone: ask for landscape (menus work either way). */
+.rotate {
+	position: fixed;
+	inset: 0;
+	z-index: 10;
+	display: none;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 22px;
+	padding: calc(var(--st) + 24px) 24px calc(var(--sb) + 24px);
+	background: rgba(7, 9, 20, 0.92);
+	backdrop-filter: blur(12px);
+	-webkit-backdrop-filter: blur(12px);
+	pointer-events: auto;
+	text-align: center;
+}
+.rotate.on {
+	display: flex;
+}
+.rotate-phone {
+	width: 46px;
+	height: 80px;
+	border: 3px solid var(--text);
+	border-radius: 10px;
+	box-shadow: inset 0 -8px 0 -5px var(--text);
+	animation: turn 2.4s var(--ease) infinite;
+}
+.rotate-text {
+	font-size: 20px;
+	font-weight: 800;
+	letter-spacing: -0.01em;
+}
+@keyframes turn {
+	0%,
+	20% {
+		transform: rotate(0);
+	}
+	50%,
+	80% {
+		transform: rotate(-90deg);
+	}
+	100% {
+		transform: rotate(0);
+	}
+}
+html.calm .rotate-phone {
+	animation: none;
+	transform: rotate(-90deg);
 }

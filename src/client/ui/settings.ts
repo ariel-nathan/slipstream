@@ -5,11 +5,18 @@ import {
 	sanitizeBindings,
 } from "../input/bindings.ts";
 
-export type Quality = "low" | "high";
+import type { QualitySetting } from "../quality.ts";
+
 export type TouchSteer = "follow" | "halves";
+export type TouchSize = "s" | "m" | "l";
 
 export interface Settings {
-	quality: Quality;
+	/**
+	 * Graphics quality. Auto picks a tier from the device and adapts the
+	 * resolution to the frame rate (see quality.ts). Replaces the old stored
+	 * "quality" (low/high), which was almost always just the default.
+	 */
+	graphics: QualitySetting;
 	/** Reduce flashing, shake and big motion. */
 	calm: boolean;
 	/** Hold the throttle for keyboard and gamepad (touch always accelerates). */
@@ -20,6 +27,12 @@ export interface Settings {
 	name: string;
 	showFps: boolean;
 	touchSteer: TouchSteer;
+	/** On-screen touch button size. */
+	touchSize: TouchSize;
+	/** On-screen touch button opacity, 0.3..1. */
+	touchOpacity: number;
+	/** Touch buttons on the left, steering on the right. */
+	touchLeft: boolean;
 	/** Item pods and items in races (off = pure racing). */
 	items: boolean;
 	/** First-race tips already shown (each is shown once ever). */
@@ -34,13 +47,14 @@ export interface Settings {
 
 const KEY = "slipstream.settings.v1";
 
-export const isMobile = /Android|iPhone|iPad|iPod|Mobile|Silk|Kindle/i.test(
-	navigator.userAgent,
-);
+/** Phone or tablet (iPadOS Safari reports a desktop Mac, but with touch). */
+export const isMobile =
+	/Android|iPhone|iPad|iPod|Mobile|Silk|Kindle/i.test(navigator.userAgent) ||
+	(/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
 function defaults(): Settings {
 	return {
-		quality: isMobile ? "low" : "high",
+		graphics: "auto",
 		calm: matchMedia("(prefers-reduced-motion: reduce)").matches,
 		autoAccel: false,
 		volume: 0.7,
@@ -48,6 +62,9 @@ function defaults(): Settings {
 		name: "You",
 		showFps: false,
 		touchSteer: "follow",
+		touchSize: "m",
+		touchOpacity: 0.8,
+		touchLeft: false,
 		items: true,
 		tips: [],
 		vibration: true,
@@ -62,7 +79,13 @@ export function loadSettings(): Settings {
 		const raw = localStorage.getItem(KEY);
 		if (!raw) return s;
 		const p = JSON.parse(raw) as Partial<Settings>;
-		if (p.quality === "low" || p.quality === "high") s.quality = p.quality;
+		if (
+			p.graphics === "auto" ||
+			p.graphics === "low" ||
+			p.graphics === "medium" ||
+			p.graphics === "high"
+		)
+			s.graphics = p.graphics;
 		if (typeof p.calm === "boolean") s.calm = p.calm;
 		if (typeof p.autoAccel === "boolean") s.autoAccel = p.autoAccel;
 		if (typeof p.volume === "number" && p.volume >= 0 && p.volume <= 1)
@@ -72,6 +95,15 @@ export function loadSettings(): Settings {
 		if (typeof p.showFps === "boolean") s.showFps = p.showFps;
 		if (p.touchSteer === "follow" || p.touchSteer === "halves")
 			s.touchSteer = p.touchSteer;
+		if (p.touchSize === "s" || p.touchSize === "m" || p.touchSize === "l")
+			s.touchSize = p.touchSize;
+		if (
+			typeof p.touchOpacity === "number" &&
+			p.touchOpacity >= 0.3 &&
+			p.touchOpacity <= 1
+		)
+			s.touchOpacity = p.touchOpacity;
+		if (typeof p.touchLeft === "boolean") s.touchLeft = p.touchLeft;
 		if (typeof p.items === "boolean") s.items = p.items;
 		if (typeof p.ghost === "boolean") s.ghost = p.ghost;
 		if (Array.isArray(p.tips))

@@ -205,6 +205,13 @@ function naturalHeight(
 	return base + (hills + bumps) * nearCalm + peaks;
 }
 
+/** Terrain grid per tier: margin around the track (m), cell size (m), cap. */
+const TERRAIN_GRID: Record<Quality, [number, number, number]> = {
+	low: [380, 8, 220],
+	medium: [450, 6, 320],
+	high: [520, 4.5, 420],
+};
+
 /**
  * Builds the terrain in small steps (a generator: every `yield` is a point
  * where the caller may hand the main thread back), so a new track never
@@ -218,15 +225,14 @@ export function* buildTerrain(
 ): Generator<void, Terrain, void> {
 	const seed = info.track.seed;
 	const tp = look.terrain;
-	const margin = quality === "high" ? 520 : 380;
+	// Grid margin (draw distance), cell size and cell cap per quality tier.
+	const [margin, res, cap] = TERRAIN_GRID[quality];
 	const minX = info.minX - margin;
 	const maxX = info.maxX + margin;
 	const minZ = info.minZ - margin;
 	const maxZ = info.maxZ + margin;
 	const sx = maxX - minX;
 	const sz = maxZ - minZ;
-	const res = quality === "high" ? 4.5 : 8;
-	const cap = quality === "high" ? 420 : 220;
 	const nx = clamp(Math.round(sx / res), 32, cap);
 	const nz = clamp(Math.round(sz / res), 32, cap);
 	// The coast sits a little higher so inland hollows stay dry.

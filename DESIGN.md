@@ -79,12 +79,12 @@ Three original items, all in the deterministic sim (src/sim/items.ts), encoded i
 - Watch for duplicate shader modules caused by generated identifiers in instanced meshes.
 - Per-instance data lives in storage buffers that upload only on change.
 - Shadow passes use simple stand-in geometry.
-- Phones start on the Low quality preset (no auto-detection). Players can change quality at any time, with a resolution scale and a 30/60/Max frame cap.
+- Graphics quality is Auto by default (`src/client/quality.ts`, `graphics.ts`). Desktops start on High; phones and tablets start on Medium (WebGPU, 6+ cores, 6+ GB) or Low. Auto then lowers the resolution, down to 60%, until it holds 50+ fps. It raises the resolution again when there is headroom, and steps down one tier between races if resolution alone isn't enough. A tier Auto settled on is remembered for a week. Low, Medium and High are fixed choices; High is the desktop look, unchanged.
 - Code is split into modules that load on demand.
 
 ## Platforms
 
-Desktop first (keyboard and gamepad). Mobile works from day one on the Low preset and gets polish later.
+Desktop first (keyboard and gamepad). Phones and tablets are supported in landscape: a touch HUD that respects safe areas, a rotate prompt in portrait (it pauses the race), fullscreen and landscape lock on Android, and installing to the Home Screen (web app manifest, icons generated in `scripts/pwa.ts`; no service worker).
 
 ## Milestones
 
@@ -99,7 +99,6 @@ Desktop first (keyboard and gamepad). Mobile works from day one on the Low prese
 - Accounts.
 - Lobbies: casual and ranked.
 - Matchmaking.
-- Full mobile optimization and support (performance, touch controls and UI polish, iOS and Android).
 - More to come.
 
 ## Testing
