@@ -234,6 +234,11 @@ export class SettingsScreen extends Screen {
 				"Keyboard and gamepad. Touch always accelerates.",
 			),
 			this.row(
+				"Ghost",
+				this.toggle("ghost"),
+				"Race your best lap on this track",
+			),
+			this.row(
 				"Touch steering",
 				this.segmented("touchSteer", [
 					["follow", "Follow"],
@@ -297,7 +302,9 @@ export class SettingsScreen extends Screen {
 		);
 	}
 
-	private toggle(key: "calm" | "showFps" | "autoAccel" | "muted"): HTMLElement {
+	private toggle(
+		key: "calm" | "showFps" | "autoAccel" | "muted" | "ghost",
+	): HTMLElement {
 		const b = h("button", {
 			class: "switch",
 			type: "button",
@@ -433,6 +440,7 @@ export class ResultsScreen extends Screen {
 	readonly title = button("Title");
 	private heading = h("div", "res-place");
 	private sub = h("div", "res-sub");
+	private note = h("div", "res-note");
 	private table = h("div", "res-table");
 	private sig = "";
 
@@ -442,7 +450,7 @@ export class ResultsScreen extends Screen {
 			h(
 				"div",
 				"panel panel-wide glass",
-				h("div", "res-head", this.heading, this.sub),
+				h("div", "res-head", this.heading, this.sub, this.note),
 				h(
 					"div",
 					"res-cols",
@@ -510,6 +518,13 @@ export class ResultsScreen extends Screen {
 				),
 			),
 		);
+	}
+
+	/** Best-lap ghost line (empty hides it); `fresh`: beaten this race. */
+	setNote(text: string, fresh = false): void {
+		this.note.textContent = text;
+		this.note.classList.toggle("on", text !== "");
+		this.note.classList.toggle("fresh", fresh);
 	}
 
 	resetRows(): void {

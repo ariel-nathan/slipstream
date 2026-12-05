@@ -18,6 +18,7 @@ import {
 	type World,
 } from "../sim/index.ts";
 import { GameAudio } from "./audio/index.ts";
+import { GhostRacer } from "./ghost/index.ts";
 import {
 	loadKeyboardLayout,
 	onGlyphsChange,
@@ -95,6 +96,8 @@ const hud = new Hud(ui);
 hud.calm = settings.calm;
 const tips = new Tips(settings.tips);
 hud.el.append(tips.el);
+const ghost = new GhostRacer();
+hud.el.querySelector(".hud-tr")?.append(ghost.el);
 tips.onLearn = (seen) => {
 	settings.tips = seen;
 	saveSettings(settings);
@@ -294,6 +297,7 @@ function startRace(newSeed?: number) {
 	syncTrack();
 	tracker.reset();
 	tips.reset();
+	ghost.reset();
 	feelTick = -1;
 	startJudged = false;
 	markRestart();
@@ -322,6 +326,7 @@ function goTitle(newSeed?: number) {
 	syncTrack();
 	tracker.reset();
 	tips.reset();
+	ghost.reset();
 	markRestart();
 	hud.clearTransient();
 	setPaused(false);
@@ -390,6 +395,13 @@ function showResults() {
 	controls.setDriving(false);
 	audio.setEngineMix(0.5);
 	updateResults();
+	const g = settings.ghost ? ghost.summary() : null;
+	results.setNote(
+		g
+			? `${g.improved ? "New ghost lap" : "Ghost lap"} · ${formatTime(g.best)}`
+			: "",
+		g?.improved,
+	);
 	results.show();
 }
 
@@ -726,7 +738,11 @@ function frame(now: number) {
 		}
 		focus = mode === "title" && orbit ? -1 : attractFocus;
 	}
-	renderer.render({ karts: views, focus, dt });
+	const ghostView =
+		fresh && mode === "race" && !spectating
+			? ghost.frame(curr, track, local, alpha, settings.ghost)
+			: null;
+	renderer.render({ karts: views, focus, dt, ghost: ghostView });
 
 	// Attract mode loops forever.
 	if (mode === "title") {

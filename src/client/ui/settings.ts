@@ -26,6 +26,8 @@ export interface Settings {
 	vibration: boolean;
 	/** Rebound keys and gamepad buttons (see input/bindings.ts). */
 	bindings: Bindings;
+	/** Race against your best lap on this track. */
+	ghost: boolean;
 }
 
 const KEY = "slipstream.settings.v1";
@@ -47,6 +49,7 @@ function defaults(): Settings {
 		tips: [],
 		vibration: true,
 		bindings: defaultBindings(),
+		ghost: true,
 	};
 }
 
@@ -66,6 +69,7 @@ export function loadSettings(): Settings {
 		if (typeof p.showFps === "boolean") s.showFps = p.showFps;
 		if (p.touchSteer === "follow" || p.touchSteer === "halves")
 			s.touchSteer = p.touchSteer;
+		if (typeof p.ghost === "boolean") s.ghost = p.ghost;
 		if (Array.isArray(p.tips))
 			s.tips = p.tips.filter((t): t is string => typeof t === "string");
 		if (typeof p.vibration === "boolean") s.vibration = p.vibration;
