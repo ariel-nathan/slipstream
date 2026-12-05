@@ -68,8 +68,8 @@ export const F_IDLE = 34;
 export const F_TOP = 84;
 /** Virtual gears: speed fraction where each gear starts. */
 export const GEARS = [0, 0.3, 0.62] as const;
-/** Squeal centre per drift charge level (none, cyan, amber, magenta). */
-export const SQUEAL = [610, 760, 940, 1170] as const;
+/** Squeal centre per drift charge level: nearly steady, a gentle colour step only (no climbing whine). */
+export const SQUEAL = [640, 655, 672, 692] as const;
 /** Boost hit strength per drift level released. */
 export const DRIFT_HIT = [0.5, 0.55, 0.78, 1] as const;
 

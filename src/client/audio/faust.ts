@@ -371,7 +371,7 @@ export class FaustAudio implements Backend, Synth {
 	}
 
 	chime(level: number): void {
-		if (this.ready) score.chime(this, level);
+		if (this.ready) score.chime(this, level, this.calm);
 	}
 
 	thunk(bump: number): void {

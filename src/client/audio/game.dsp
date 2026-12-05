@@ -129,19 +129,19 @@ rough = nz(2) : fi.lowpass(1, 200) : *(4);
 // A tread block's modes (inharmonic) driven by the friction force of the road
 // sliding past it. Friction falls with relative speed above 1/b, a negative
 // resistance that makes the modes self-oscillate: the squeal. Its pitch is
-// the mode frequency, which rises with the drift charge level.
+// the mode frequency, kept nearly steady across charge levels.
 squeal = loop ~ lim(-4, 4) : fi.svf.lp(2800, 0.5)
 with {
 	vb = (0.12 + 0.55 * (slip : min(1))) * (1 + 0.12 * rough);
 	fric(d) = d * 20 / (1 + 25 * d * d);
 	vib = 1 + 0.012 * os.osc(6.3);
-	q = 9 + 3 * sqlvl;
+	q = 9 + 0.5 * sqlvl;
 	f = sqf * vib;
 	modes(x) = tbp(f, q, x) + 0.3 * tbp(f * 2.31, q * 0.8, x) + 0.12 * tbp(f * 3.93, q * 0.6, x);
 	loop(v) = fric(vb - v) : modes;
 };
 scrub = nz(3) : fi.svf.bp(260 + 9 * spd, 0.8) : fi.svf.lp(1400, 0.5) : *(1 + 0.4 * rough);
-tyres = squeal * (0.15 + 0.03 * sqlvl) + scrub * 0.75 : *(slip);
+tyres = squeal * (0.17 + 0.01 * sqlvl) + scrub * 0.75 : *(slip);
 
 // ---- Air -------------------------------------------------------------------
 draftv = hslider("draft", 0, 0, 1, 0.0001);

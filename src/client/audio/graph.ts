@@ -239,8 +239,8 @@ export class GraphAudio implements Backend, Synth {
 		this.eNoiseG = gain(0);
 		noiseSrc.connect(this.eNoiseF).connect(this.eNoiseG).connect(this.duck);
 
-		// ---- Tyres: rubber scrub + a soft resonant squeal that climbs with
-		// the drift charge level.
+		// ---- Tyres: rubber scrub + a soft resonant squeal, nearly steady across
+		// drift charge levels.
 		this.driftG = gain(0);
 		const sqSoft = filter("lowpass", 2800, 0.5);
 		sqSoft.connect(this.driftG).connect(this.duck);
@@ -373,10 +373,10 @@ export class GraphAudio implements Backend, Synth {
 		const sq = (SQUEAL[level] as number) * (1 + this.sqJit) + speed * 3;
 		this.sqOsc.frequency.setTargetAtTime(sq, t, 0.04);
 		this.sqNF.frequency.setTargetAtTime(sq, t, 0.04);
-		this.sqNF.Q.setTargetAtTime(4 + level * 2.5, t, 0.1);
+		this.sqNF.Q.setTargetAtTime(4 + level * 0.4, t, 0.1);
 		this.sqLfoG.gain.setTargetAtTime(sq * 0.012, t, 0.1);
-		this.sqToneG.gain.setTargetAtTime(0.05 + level * 0.017, t, 0.06);
-		this.sqNoiseG.gain.setTargetAtTime(1.0 + level * 0.3, t, 0.06);
+		this.sqToneG.gain.setTargetAtTime(0.055 + level * 0.005, t, 0.06);
+		this.sqNoiseG.gain.setTargetAtTime(1.1 + level * 0.1, t, 0.06);
 		this.scrubF.frequency.setTargetAtTime(260 + speed * 9, t, 0.1);
 		const amt = drifting ? 0.75 * Math.min(1, 0.45 + speed / 40) : 0;
 		this.driftG.gain.setTargetAtTime(
@@ -599,7 +599,7 @@ export class GraphAudio implements Backend, Synth {
 	}
 
 	chime(level: number): void {
-		if (this.ready) score.chime(this, level);
+		if (this.ready) score.chime(this, level, this.calm);
 	}
 
 	thunk(bump: number): void {
