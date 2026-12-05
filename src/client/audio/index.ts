@@ -1,13 +1,70 @@
 /**
  * Fully synthesized Web Audio: no sample files. One shared looping noise
- * buffer feeds every noisy layer; a handful of oscillators make the engines.
+ * buffer feeds every noisy layer; a few oscillators per engine voice.
  * Created lazily on the first user gesture (autoplay policy).
+ *
+ * Graph:
+ *   engine, bots, tyres, wind, air ─► duck ─┐
+ *   boost roar, world one-shots ────────────┼─► world (engine mix) ─┐
+ *   UI one-shots ───────────────────────────────────────────────────┼─► glue comp ─► limiter ─► volume ─► out
  */
 import type { KartView } from "../../sim/index.ts";
 
+/**
+ * Mix knobs (linear gain multipliers, 1 = as designed). Tweak by ear.
+ * bots and sfx are read when the audio graph is built; the rest every frame.
+ */
+export const MIX = {
+	/** Player engine. */
+	engine: 1,
+	/** Other karts' engines (only the nearest BOT_VOICES are voiced). */
+	bots: 1,
+	/** Tyre scrub + squeal while drifting. */
+	drift: 1,
+	/** Boost hit + sustained roar. */
+	boost: 1,
+	/** World level at the bottom of the boost duck (lower = punchier). */
+	duck: 0.35,
+	/** Slipstream wind. */
+	wind: 1,
+	/** Speed air rush. */
+	air: 1,
+	/** UI and race-event one-shots. */
+	sfx: 1,
+};
+
 const BOT_VOICES = 3;
 const BOT_RANGE = 70;
-const DRIFT_PITCH = [1500, 1900, 2450, 3100];
+/** Speed that maps to the top of the rev range (sim VMAX). */
+const TOP_SPEED = 30;
+/** Firing frequency (Hz) at idle and at the top of a gear. Narrow and low on purpose. */
+const F_IDLE = 34;
+const F_TOP = 84;
+/** Virtual gears: speed fraction where each gear starts. */
+const GEARS = [0, 0.3, 0.62] as const;
+/** Squeal band centre per drift charge level (none, cyan, amber, magenta). */
+const SQUEAL = [610, 760, 940, 1170] as const;
+/** Boost hit strength per drift level released. */
+const DRIFT_HIT = [0.5, 0.55, 0.78, 1] as const;
+
+const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
+
+/** Engine "rpm" 0..~1.15 for a speed fraction in a gear (top gear soft-caps). */
+function gearRpm(s: number, gear: number): number {
+	const lo = GEARS[gear] ?? 0;
+	const hi = GEARS[gear + 1] ?? 1;
+	const x = (s - lo) / (hi - lo);
+	if (gear === 0) return clamp01(x) * 0.95;
+	if (x <= 1) return 0.5 + 0.5 * Math.max(0, x);
+	return 1 + 0.15 * (1 - Math.exp(-(x - 1) * 1.6));
+}
+
+/** Gear for a speed fraction without hysteresis (bots). */
+function gearFor(s: number): number {
+	let g = 0;
+	for (let i = 1; i < GEARS.length; i++) if (s >= (GEARS[i] as number)) g = i;
+	return g;
+}
 
 interface BotVoice {
 	osc: OscillatorNode;
@@ -15,6 +72,7 @@ interface BotVoice {
 	gain: GainNode;
 	pan: StereoPannerNode;
 	kart: number;
+	dist: number;
 }
 
 export interface AudioFrame {
@@ -22,7 +80,7 @@ export interface AudioFrame {
 	listener: KartView | null;
 	/** Local player's kart when driving, else null (engine idles out). */
 	player: KartView | null;
-	/** 0..1 throttle from input. */
+	/** 0..1 throttle from input (0.15 = off the gas). */
 	throttle: number;
 	karts: readonly KartView[];
 	/** Index of `player`/`listener` in karts to skip for bot voices. */
@@ -30,9 +88,14 @@ export interface AudioFrame {
 }
 
 export class GameAudio {
+	/** Calm mode: keep every sound but take the edge off transients and ducking. */
+	calm = false;
+
 	private ctx: AudioContext | null = null;
-	private master!: GainNode;
-	private engineBus!: GainNode;
+	private out!: GainNode;
+	private world!: GainNode;
+	private duck!: GainNode;
+	private worldSfx!: GainNode;
 	private sfx!: GainNode;
 	private noise!: AudioBuffer;
 	private volume = 0.7;
@@ -40,26 +103,54 @@ export class GameAudio {
 	private engineMix = 1;
 
 	// Player engine
-	private eOscA!: OscillatorNode;
-	private eOscB!: OscillatorNode;
+	private eMain!: OscillatorNode;
+	private eDet!: OscillatorNode;
+	private eSub!: OscillatorNode;
+	private eSubG!: GainNode;
 	private eLfo!: OscillatorNode;
-	private eFilter!: BiquadFilterNode;
+	private eLfoG!: GainNode;
+	private eAm!: GainNode;
+	private eDrive!: GainNode;
+	private eLP!: BiquadFilterNode;
+	private eLP2!: BiquadFilterNode;
+	private eShift!: GainNode;
 	private eGain!: GainNode;
-	private eHiss!: GainNode;
-	private bOsc!: OscillatorNode;
-	private bGain!: GainNode;
-	private bNoise!: GainNode;
-	// Tyres and air
-	private screechF!: BiquadFilterNode;
-	private screechG!: GainNode;
+	private eNoiseF!: BiquadFilterNode;
+	private eNoiseG!: GainNode;
+	// Tyres
+	private scrubF!: BiquadFilterNode;
+	private scrubG!: GainNode;
+	private sqOsc!: OscillatorNode;
+	private sqLfoG!: GainNode;
+	private sqToneG!: GainNode;
+	private sqNF!: BiquadFilterNode;
+	private sqNoiseG!: GainNode;
+	private driftG!: GainNode;
+	// Air
+	private windF!: BiquadFilterNode;
 	private windG!: GainNode;
+	private airG!: GainNode;
+	// Boost roar
+	private roarF!: BiquadFilterNode;
+	private roarG!: GainNode;
+	private rumbleG!: GainNode;
 	private bots: BotVoice[] = [];
 
+	private lastT = 0;
+	private engineOn = 0;
+	private gear = 0;
+	private surge = 0;
+	private jit = 0;
+	private sqJit = 0;
 	private prevLevel = 0;
+	private lastLevel = 0;
+	private prevDrift = 0;
+	private prevDraft = 0;
 	private prevBoost = false;
 	private prevBump = 0;
-	private lastBumpAt = 0;
-	private engineOn = 0;
+	private lastBumpAt = -1;
+	private pendingStart: { result: "perfect" | "good"; at: number } | null =
+		null;
 
 	/** Call from a user gesture. Safe to call repeatedly. */
 	unlock(): void {
@@ -87,36 +178,55 @@ export class GameAudio {
 		this.volume = volume;
 		this.muted = muted;
 		if (this.ctx)
-			this.master.gain.setTargetAtTime(
+			this.out.gain.setTargetAtTime(
 				muted ? 0 : volume * volume,
 				this.ctx.currentTime,
 				0.03,
 			);
 	}
 
-	/** Engine/tyre loudness: 1 racing, ~0.3 on the title, 0 when paused. */
+	/** World loudness (engines, tyres, boosts): 1 racing, ~0.3 on the title, 0 when paused. */
 	setEngineMix(mix: number): void {
 		this.engineMix = mix;
 		if (this.ctx)
-			this.engineBus.gain.setTargetAtTime(mix, this.ctx.currentTime, 0.12);
+			this.world.gain.setTargetAtTime(mix, this.ctx.currentTime, 0.12);
 	}
 
 	private build(ctx: AudioContext) {
-		const comp = ctx.createDynamicsCompressor();
-		comp.threshold.value = -14;
-		comp.ratio.value = 4;
-		comp.attack.value = 0.004;
-		comp.release.value = 0.2;
-		comp.connect(ctx.destination);
-		this.master = ctx.createGain();
-		this.master.gain.value = this.muted ? 0 : this.volume * this.volume;
-		this.master.connect(comp);
-		this.engineBus = ctx.createGain();
-		this.engineBus.gain.value = this.engineMix;
-		this.engineBus.connect(this.master);
+		// Master: gentle glue compression, then a brickwall-ish limiter so
+		// stacked events never clip, then the user volume.
+		this.out = ctx.createGain();
+		this.out.gain.value = this.muted ? 0 : this.volume * this.volume;
+		this.out.connect(ctx.destination);
+		const limiter = ctx.createDynamicsCompressor();
+		limiter.threshold.value = -4;
+		limiter.knee.value = 0;
+		limiter.ratio.value = 20;
+		limiter.attack.value = 0.001;
+		limiter.release.value = 0.08;
+		limiter.connect(this.out);
+		const glue = ctx.createDynamicsCompressor();
+		glue.threshold.value = -20;
+		glue.knee.value = 8;
+		glue.ratio.value = 2.5;
+		glue.attack.value = 0.008;
+		glue.release.value = 0.22;
+		glue.connect(limiter);
+		const mix = ctx.createGain();
+		mix.gain.value = 0.5;
+		mix.connect(glue);
+
+		this.world = ctx.createGain();
+		this.world.gain.value = this.engineMix;
+		this.world.connect(mix);
+		this.duck = ctx.createGain();
+		this.duck.connect(this.world);
+		this.worldSfx = ctx.createGain();
+		this.worldSfx.gain.value = MIX.sfx;
+		this.worldSfx.connect(this.world);
 		this.sfx = ctx.createGain();
-		this.sfx.gain.value = 0.8;
-		this.sfx.connect(this.master);
+		this.sfx.gain.value = MIX.sfx;
+		this.sfx.connect(mix);
 
 		const len = ctx.sampleRate * 2;
 		this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
@@ -127,98 +237,122 @@ export class GameAudio {
 		noiseSrc.loop = true;
 		noiseSrc.start();
 
-		// Player engine: buzzy saw + square sub, AM "putter", resonant lowpass.
-		this.eFilter = ctx.createBiquadFilter();
-		this.eFilter.type = "lowpass";
-		this.eFilter.Q.value = 4;
-		this.eFilter.frequency.value = 600;
-		this.eGain = ctx.createGain();
-		this.eGain.gain.value = 0;
-		this.eGain.connect(this.engineBus);
-		this.eOscA = ctx.createOscillator();
-		this.eOscA.type = "sawtooth";
-		this.eOscB = ctx.createOscillator();
-		this.eOscB.type = "square";
-		const bMix = ctx.createGain();
-		bMix.gain.value = 0.45;
-		this.eOscA.connect(this.eFilter);
-		this.eOscB.connect(bMix).connect(this.eFilter);
-		const am = ctx.createGain();
-		am.gain.value = 0.7;
-		this.eLfo = ctx.createOscillator();
-		this.eLfo.type = "sine";
-		const lfoDepth = ctx.createGain();
-		lfoDepth.gain.value = 0.3;
-		this.eLfo.connect(lfoDepth).connect(am.gain);
-		// Route filter → am → gain for the putter.
-		this.eFilter.disconnect();
-		this.eFilter.connect(am).connect(this.eGain);
-		// Intake hiss.
-		const hissF = ctx.createBiquadFilter();
-		hissF.type = "bandpass";
-		hissF.frequency.value = 1100;
-		hissF.Q.value = 0.8;
-		this.eHiss = ctx.createGain();
-		this.eHiss.gain.value = 0;
-		noiseSrc.connect(hissF).connect(this.eHiss).connect(this.engineBus);
-
-		// Boost roar: bright saw an octave up plus airy noise.
-		const bF = ctx.createBiquadFilter();
-		bF.type = "bandpass";
-		bF.frequency.value = 900;
-		bF.Q.value = 1.2;
-		this.bOsc = ctx.createOscillator();
-		this.bOsc.type = "sawtooth";
-		this.bGain = ctx.createGain();
-		this.bGain.gain.value = 0;
-		this.bOsc.connect(bF).connect(this.bGain).connect(this.engineBus);
-		const bnF = ctx.createBiquadFilter();
-		bnF.type = "highpass";
-		bnF.frequency.value = 1800;
-		this.bNoise = ctx.createGain();
-		this.bNoise.gain.value = 0;
-		noiseSrc.connect(bnF).connect(this.bNoise).connect(this.engineBus);
-
-		// Drift screech.
-		this.screechF = ctx.createBiquadFilter();
-		this.screechF.type = "bandpass";
-		this.screechF.Q.value = 9;
-		this.screechF.frequency.value = DRIFT_PITCH[0] as number;
-		this.screechG = ctx.createGain();
-		this.screechG.gain.value = 0;
-		noiseSrc
-			.connect(this.screechF)
-			.connect(this.screechG)
-			.connect(this.engineBus);
-
-		// Slipstream wind.
-		const wF = ctx.createBiquadFilter();
-		wF.type = "bandpass";
-		wF.frequency.value = 700;
-		wF.Q.value = 0.5;
-		this.windG = ctx.createGain();
-		this.windG.gain.value = 0;
-		noiseSrc.connect(wF).connect(this.windG).connect(this.engineBus);
-
-		for (const o of [this.eOscA, this.eOscB, this.eLfo, this.bOsc]) {
-			o.frequency.value = 60;
+		const wave = engineWave(ctx);
+		const osc = (type: OscillatorType | PeriodicWave, f: number) => {
+			const o = ctx.createOscillator();
+			if (type instanceof PeriodicWave) o.setPeriodicWave(type);
+			else o.type = type;
+			o.frequency.value = f;
 			o.start();
-		}
+			return o;
+		};
+		const gain = (v: number) => {
+			const g = ctx.createGain();
+			g.gain.value = v;
+			return g;
+		};
+		const filter = (type: BiquadFilterType, f: number, q: number) => {
+			const b = ctx.createBiquadFilter();
+			b.type = type;
+			b.frequency.value = f;
+			b.Q.value = q;
+			return b;
+		};
 
+		// ---- Player engine -------------------------------------------------
+		// A few warm harmonics of the firing frequency (custom wave), a slow
+		// detuned twin for body, a half-order sub and AM for the low-rev
+		// "putter", soft saturation that grows with load, and a two-stage
+		// lowpass that opens with throttle. No resonance, no raw saw.
+		this.eMain = osc(wave, F_IDLE);
+		this.eDet = osc(wave, F_IDLE);
+		this.eSub = osc("sine", F_IDLE / 2);
+		this.eSubG = gain(0.3);
+		this.eDrive = gain(0.3);
+		const detG = gain(0.4);
+		this.eMain.connect(this.eDrive);
+		this.eDet.connect(detG).connect(this.eDrive);
+		this.eSub.connect(this.eSubG).connect(this.eDrive);
+		const shaper = ctx.createWaveShaper();
+		shaper.curve = softClip();
+		shaper.oversample = "2x";
+		this.eLP = filter("lowpass", 400, 0.6);
+		this.eLP2 = filter("lowpass", 700, 0.5);
+		this.eAm = gain(0.8);
+		this.eLfo = osc("sine", F_IDLE / 2);
+		this.eLfoG = gain(0.2);
+		this.eLfo.connect(this.eLfoG).connect(this.eAm.gain);
+		this.eShift = gain(1);
+		this.eGain = gain(0);
+		this.eDrive
+			.connect(shaper)
+			.connect(this.eLP)
+			.connect(this.eLP2)
+			.connect(this.eAm)
+			.connect(this.eShift)
+			.connect(this.eGain)
+			.connect(this.duck);
+		// Breathy intake under load.
+		this.eNoiseF = filter("bandpass", 500, 1.4);
+		this.eNoiseG = gain(0);
+		noiseSrc.connect(this.eNoiseF).connect(this.eNoiseG).connect(this.duck);
+
+		// ---- Tyres: rubber scrub + a soft resonant squeal that climbs with
+		// the drift charge level.
+		this.driftG = gain(0);
+		const sqSoft = filter("lowpass", 2800, 0.5);
+		sqSoft.connect(this.driftG).connect(this.duck);
+		this.scrubF = filter("bandpass", 450, 0.8);
+		const scrubLP = filter("lowpass", 1400, 0.5);
+		this.scrubG = gain(0.75);
+		noiseSrc
+			.connect(this.scrubF)
+			.connect(scrubLP)
+			.connect(this.scrubG)
+			.connect(this.driftG);
+		this.sqOsc = osc("triangle", SQUEAL[0]);
+		const sqLfo = osc("sine", 6.3);
+		this.sqLfoG = gain(8);
+		sqLfo.connect(this.sqLfoG).connect(this.sqOsc.frequency);
+		this.sqToneG = gain(0);
+		this.sqOsc.connect(this.sqToneG).connect(sqSoft);
+		this.sqNF = filter("bandpass", SQUEAL[0], 5);
+		this.sqNoiseG = gain(0);
+		noiseSrc.connect(this.sqNF).connect(this.sqNoiseG).connect(sqSoft);
+
+		// ---- Air: slipstream wind that brightens as the draft charges, and
+		// a faint speed rush.
+		this.windF = filter("bandpass", 600, 0.8);
+		this.windG = gain(0);
+		noiseSrc.connect(this.windF).connect(this.windG).connect(this.duck);
+		const airF = filter("lowpass", 650, 0.5);
+		this.airG = gain(0);
+		noiseSrc.connect(airF).connect(this.airG).connect(this.duck);
+
+		// ---- Boost roar (not ducked): a bright noise band that sweeps up on
+		// the hit and sustains while boosting, plus a sub rumble.
+		this.roarF = filter("bandpass", 500, 0.9);
+		const roarLP = filter("lowpass", 4000, 0.5);
+		this.roarG = gain(0);
+		noiseSrc
+			.connect(this.roarF)
+			.connect(roarLP)
+			.connect(this.roarG)
+			.connect(this.world);
+		const rumbleF = filter("lowpass", 130, 0.7);
+		this.rumbleG = gain(0);
+		noiseSrc.connect(rumbleF).connect(this.rumbleG).connect(this.world);
+
+		// ---- Other karts: one warm voice each, lowpassed, nearest few only.
+		const botBus = gain(MIX.bots);
+		botBus.connect(this.duck);
 		for (let i = 0; i < BOT_VOICES; i++) {
-			const osc = ctx.createOscillator();
-			osc.type = "sawtooth";
-			osc.frequency.value = 80;
-			const filter = ctx.createBiquadFilter();
-			filter.type = "lowpass";
-			filter.frequency.value = 700;
-			filter.Q.value = 2;
-			const gain = ctx.createGain();
-			gain.gain.value = 0;
+			const o = osc(wave, F_IDLE * 1.2);
+			const f = filter("lowpass", 500, 0.6);
+			const g = gain(0);
 			const pan = ctx.createStereoPanner();
-			osc.connect(filter).connect(gain).connect(pan).connect(this.engineBus);
-			osc.start();
-			this.bots.push({ osc, filter, gain, pan, kart: -1 });
+			o.connect(f).connect(g).connect(pan).connect(botBus);
+			this.bots.push({ osc: o, filter: f, gain: g, pan, kart: -1, dist: 0 });
 		}
 	}
 
@@ -227,76 +361,130 @@ export class GameAudio {
 		const ctx = this.ctx;
 		if (ctx?.state !== "running") return;
 		const t = ctx.currentTime;
+		const dt = Math.min(0.1, Math.max(0.001, t - this.lastT));
+		this.lastT = t;
 		const p = f.player;
-		const tc = 0.04;
+		const tc = 0.035;
 
-		// Player engine
+		// ---- Player engine
 		this.engineOn += ((p ? 1 : 0) - this.engineOn) * 0.1;
 		const speed = p ? p.speed : 0;
-		const thr = p ? f.throttle : 0;
 		const boost = p?.boosting === true;
-		// Fake gearing: pitch climbs then dips a little at "shift points".
-		const sNorm = Math.min(1.4, speed / 28);
-		const gear = (sNorm * 3) % 1;
-		const base = 62 + sNorm * 150 + gear * 22 + thr * 14 + (boost ? 30 : 0);
-		this.eOscA.frequency.setTargetAtTime(base, t, tc);
-		this.eOscB.frequency.setTargetAtTime(base * 0.5, t, tc);
-		this.eLfo.frequency.setTargetAtTime(base * 0.25, t, tc);
-		this.eFilter.frequency.setTargetAtTime(
-			500 + thr * 900 + sNorm * 1400 + (boost ? 1200 : 0),
+		const load = boost ? 1 : p ? clamp01((f.throttle - 0.15) / 0.85) : 0;
+		const s = speed / TOP_SPEED;
+		// Gear with hysteresis so it never hunts at a boundary.
+		const prevGear = this.gear;
+		const up = GEARS[this.gear + 1];
+		const down = GEARS[this.gear] as number;
+		if (up !== undefined && s > up + 0.01) this.gear++;
+		else if (this.gear > 0 && s < down - 0.04) this.gear--;
+		let rpm = gearRpm(s, this.gear);
+		rpm += 0.3 * load * Math.max(0, 1 - s * 6); // blipping on the spot
+		const rpmC = Math.min(1, rpm);
+		this.surge +=
+			((boost ? 1 : 0) - this.surge) *
+			(1 - Math.exp(-dt / (boost ? 0.06 : 0.45)));
+		this.jit = (this.jit + (Math.random() - 0.5) * 0.003) * 0.92;
+		const f0 =
+			(F_IDLE + rpm * (F_TOP - F_IDLE)) * (1 + 0.07 * this.surge + this.jit);
+		this.eMain.frequency.setTargetAtTime(f0, t, tc);
+		this.eDet.frequency.setTargetAtTime(f0 * 1.007, t, tc);
+		this.eSub.frequency.setTargetAtTime(f0 / 2, t, tc);
+		this.eLfo.frequency.setTargetAtTime(f0 / 2, t, tc);
+		// Putter: strong at idle and off-throttle, nearly gone at high revs.
+		const am = Math.min(0.4, (0.05 + 0.27 * (1 - rpmC)) * (1.4 - 0.4 * load));
+		this.eAm.gain.setTargetAtTime(1 - am, t, 0.08);
+		this.eLfoG.gain.setTargetAtTime(am, t, 0.08);
+		this.eSubG.gain.setTargetAtTime(0.35 * (1 - 0.6 * rpmC), t, 0.1);
+		this.eDrive.gain.setTargetAtTime(
+			0.25 + 0.25 * load + 0.07 * this.surge,
 			t,
-			tc,
+			0.06,
 		);
+		const cut = 230 + rpmC * 420 + load * 680 + this.surge * 650;
+		this.eLP.frequency.setTargetAtTime(cut, t, 0.06);
+		this.eLP2.frequency.setTargetAtTime(cut * 1.8, t, 0.06);
 		this.eGain.gain.setTargetAtTime(
-			this.engineOn * (0.16 + thr * 0.1 + sNorm * 0.06),
+			this.engineOn *
+				MIX.engine *
+				0.3 *
+				(0.55 + 0.25 * load + 0.2 * rpmC + 0.2 * this.surge),
 			t,
-			tc,
+			0.06,
 		);
-		this.eHiss.gain.setTargetAtTime(
-			this.engineOn * (0.01 + thr * 0.025 + sNorm * 0.02),
+		this.eNoiseF.frequency.setTargetAtTime(f0 * 7, t, tc);
+		this.eNoiseG.gain.setTargetAtTime(
+			this.engineOn * MIX.engine * 0.05 * load,
 			t,
-			tc,
+			0.08,
 		);
-		this.bOsc.frequency.setTargetAtTime(base * 2, t, tc);
-		this.bGain.gain.setTargetAtTime(boost ? 0.07 : 0, t, boost ? 0.03 : 0.15);
-		this.bNoise.gain.setTargetAtTime(boost ? 0.06 : 0, t, boost ? 0.03 : 0.2);
+		if (p && this.gear > prevGear) {
+			// Soft shift: a quick breath out of the engine.
+			const g = this.eShift.gain;
+			g.cancelScheduledValues(t);
+			g.setTargetAtTime(0.55, t, 0.012);
+			g.setTargetAtTime(1, t + 0.07, 0.07);
+		}
 
-		// Tyres
+		// ---- Tyres
 		const drifting = p !== null && p.drift !== 0 && speed > 5 && !p.air;
-		const level = p ? Math.max(0, Math.min(3, p.driftLevel)) : 0;
-		const pitch =
-			(DRIFT_PITCH[level] as number) * (0.97 + Math.random() * 0.06) +
-			speed * 8;
-		this.screechF.frequency.setTargetAtTime(pitch, t, 0.02);
-		this.screechG.gain.setTargetAtTime(
-			drifting ? 0.12 : 0,
+		const level = p ? Math.max(0, Math.min(3, p.driftLevel | 0)) : 0;
+		this.sqJit = (this.sqJit + (Math.random() - 0.5) * 0.012) * 0.9;
+		const sq = (SQUEAL[level] as number) * (1 + this.sqJit) + speed * 3;
+		this.sqOsc.frequency.setTargetAtTime(sq, t, 0.04);
+		this.sqNF.frequency.setTargetAtTime(sq, t, 0.04);
+		this.sqNF.Q.setTargetAtTime(4 + level * 2.5, t, 0.1);
+		this.sqLfoG.gain.setTargetAtTime(sq * 0.012, t, 0.1);
+		this.sqToneG.gain.setTargetAtTime(0.05 + level * 0.017, t, 0.06);
+		this.sqNoiseG.gain.setTargetAtTime(1.0 + level * 0.3, t, 0.06);
+		this.scrubF.frequency.setTargetAtTime(260 + speed * 9, t, 0.1);
+		const amt = drifting ? 0.75 * Math.min(1, 0.45 + speed / 40) : 0;
+		this.driftG.gain.setTargetAtTime(
+			amt * MIX.drift,
 			t,
-			drifting ? 0.03 : 0.06,
-		);
-		this.windG.gain.setTargetAtTime(
-			p ? Math.min(1, p.draft) * 0.16 : 0,
-			t,
-			0.15,
+			drifting ? 0.05 : 0.08,
 		);
 
-		// Edge events
+		// ---- Air
+		const draft = p ? clamp01(p.draft) : 0;
+		this.windF.frequency.setTargetAtTime(450 + draft * 1000, t, 0.12);
+		this.windG.gain.setTargetAtTime(draft * 0.5 * MIX.wind, t, 0.12);
+		this.airG.gain.setTargetAtTime(
+			this.engineOn * MIX.air * 0.22 * Math.min(1.3, s) ** 2,
+			t,
+			0.2,
+		);
+
+		// ---- Edge events
 		if (p) {
 			if (level > this.prevLevel && level > 0) this.chime(level);
-			if (boost && !this.prevBoost) this.whoosh();
-			const now = performance.now();
-			if (p.bump > 0.5 && this.prevBump <= 0.5 && now - this.lastBumpAt > 150) {
-				this.lastBumpAt = now;
+			const released =
+				this.prevDrift !== 0 && p.drift === 0 && this.lastLevel >= 1;
+			if (boost && (!this.prevBoost || released)) {
+				let g = 0.7;
+				if (released) g = DRIFT_HIT[this.lastLevel] ?? 0.7;
+				else if (this.prevDraft > 0.6) g = 0.72;
+				else if (this.pendingStart && t - this.pendingStart.at < 0.6)
+					g = this.pendingStart.result === "perfect" ? 0.9 : 0.62;
+				this.pendingStart = null;
+				this.boostHit(g);
+			} else if (!boost && this.prevBoost) this.boostEnd();
+			if (p.bump > 0.5 && this.prevBump <= 0.5 && t - this.lastBumpAt > 0.15) {
+				this.lastBumpAt = t;
 				this.thunk(p.bump);
 			}
 			this.prevBump = p.bump;
-		}
+			this.lastLevel = p.drift !== 0 ? level : 0;
+			this.prevDrift = p.drift;
+			this.prevDraft = p.draft;
+		} else if (this.prevBoost) this.boostEnd();
 		this.prevLevel = level;
 		this.prevBoost = boost;
 
-		this.updateBots(f, t);
+		this.updateBots(f, t, dt);
 	}
 
-	private updateBots(f: AudioFrame, t: number) {
+	private updateBots(f: AudioFrame, t: number, dt: number) {
 		const L = f.listener;
 		const chosen: { i: number; d: number }[] = [];
 		if (L) {
@@ -315,28 +503,114 @@ export class GameAudio {
 		for (const c of chosen) {
 			if (this.bots.some((v) => v.kart === c.i)) continue;
 			const free = this.bots.find((v) => v.kart === -1);
-			if (free) free.kart = c.i;
+			if (free) {
+				free.kart = c.i;
+				free.dist = c.d;
+			}
 		}
 		const rx = L ? -Math.cos(L.yaw) : 1;
 		const rz = L ? Math.sin(L.yaw) : 0;
 		for (const v of this.bots) {
 			const k = v.kart >= 0 ? f.karts[v.kart] : undefined;
 			if (!k || !L) {
-				v.gain.gain.setTargetAtTime(0, t, 0.08);
+				v.gain.gain.setTargetAtTime(0, t, 0.1);
 				continue;
 			}
 			const dx = k.x - L.x;
 			const dz = k.z - L.z;
-			const d = Math.max(1, Math.hypot(dx, dz));
-			const pan = Math.max(-1, Math.min(1, ((dx * rx + dz * rz) / d) * 0.9));
-			const s = Math.min(1.4, k.speed / 28);
-			const detune = 1 + (((k.id * 37) % 11) - 5) * 0.02;
-			v.osc.frequency.setTargetAtTime((60 + s * 150) * detune, t, 0.06);
-			v.filter.frequency.setTargetAtTime(1600 / (1 + d / 25) + 250, t, 0.08);
+			const d = Math.max(1, Math.hypot(dx, k.y - L.y, dz));
+			// Gentle stylized doppler from the closing speed.
+			const vr = (d - v.dist) / dt;
+			v.dist = d;
+			const dop = 1 - Math.max(-0.06, Math.min(0.06, vr / 160));
+			const pan = Math.max(-1, Math.min(1, ((dx * rx + dz * rz) / d) * 0.85));
+			const s = k.speed / TOP_SPEED;
+			const rpm = gearRpm(s, gearFor(s));
+			const detune = 1 + (((k.id * 37) % 11) - 5) * 0.012;
+			const f0 = (F_IDLE + rpm * (F_TOP - F_IDLE)) * detune * dop;
+			v.osc.frequency.setTargetAtTime(f0, t, 0.06);
+			v.filter.frequency.setTargetAtTime(170 + 650 / (1 + d / 14), t, 0.08);
 			v.pan.pan.setTargetAtTime(pan, t, 0.05);
-			const g = (0.11 / (1 + d / 9) ** 1.3) * (k.speed > 0.5 ? 1 : 0.4);
+			const g = (0.42 / (1 + d / 8) ** 1.4) * (k.speed > 0.5 ? 1 : 0.4);
 			v.gain.gain.setTargetAtTime(g, t, 0.08);
 		}
+	}
+
+	// ---- Boost ---------------------------------------------------------------
+
+	/**
+	 * The boost hit, scaled by strength g (0.5 drift1 … 1 drift3): a click and
+	 * noise crack, a sub thump, the roar sweeping up, and a short duck of the
+	 * engine/world so it punches through. impact() adds sparkle on top.
+	 */
+	private boostHit(g: number) {
+		const ctx = this.ctx;
+		if (!ctx) return;
+		const t = this.now;
+		const calm = this.calm;
+		const k = MIX.boost;
+		const out = this.worldSfx;
+		// Duck: fast dip, eased recovery (longer for bigger boosts).
+		const depth = 1 - (1 - MIX.duck) * (calm ? 0.5 : 1) * (0.6 + 0.4 * g);
+		const dg = this.duck.gain;
+		dg.cancelScheduledValues(t);
+		dg.setTargetAtTime(depth, t, 0.006);
+		dg.setTargetAtTime(1, t + 0.06 + 0.08 * g, 0.12 + 0.1 * g);
+		// Transient: click + crack.
+		const edge = calm ? 0.35 : 1;
+		this.tone(
+			3000,
+			t,
+			0.02,
+			calm ? "sine" : "triangle",
+			0.12 * g * edge * k,
+			900,
+			out,
+			0.001,
+		);
+		this.noiseBurst(
+			t,
+			0.07,
+			"bandpass",
+			calm ? 2600 : 4200,
+			1300,
+			1.0 * g * edge * k,
+			1.1,
+			out,
+			0.0015,
+		);
+		// Sub thump that drops, with an upper partial so small speakers hear it.
+		this.tone(100 + 20 * g, t, 0.34, "sine", 0.75 * g * k, 36, out, 0.002);
+		this.tone(220, t, 0.16, "triangle", 0.16 * g * k, 75, out, 0.002);
+		// Whoosh: a bright band sweeping up into the roar.
+		this.noiseBurst(t, 0.5, "bandpass", 450, 4500, 1.0 * g * k, 1.4, out, 0.03);
+		// Roar: sweep up, then settle and sustain until boostEnd().
+		const rf = this.roarF.frequency;
+		rf.cancelScheduledValues(t);
+		rf.setValueAtTime(380, t);
+		rf.exponentialRampToValueAtTime(1700 + 900 * g, t + 0.32);
+		rf.setTargetAtTime(850 + 450 * g, t + 0.32, 0.45);
+		const peak = (calm ? 1.3 : 1.6) * (0.55 + 0.45 * g) * k;
+		const rg = this.roarG.gain;
+		rg.cancelScheduledValues(t);
+		rg.setTargetAtTime(peak, t, 0.02);
+		rg.setTargetAtTime(peak * 0.5, t + 0.15, 0.3);
+		const ru = this.rumbleG.gain;
+		ru.cancelScheduledValues(t);
+		ru.setTargetAtTime(2.6 * g * k, t, 0.01);
+		ru.setTargetAtTime(1.1 * g * k, t + 0.1, 0.3);
+	}
+
+	private boostEnd() {
+		const ctx = this.ctx;
+		if (!ctx) return;
+		const t = ctx.currentTime;
+		for (const p of [this.roarG.gain, this.rumbleG.gain]) {
+			p.cancelScheduledValues(t);
+			p.setTargetAtTime(0, t, 0.16);
+		}
+		this.roarF.frequency.cancelScheduledValues(t);
+		this.roarF.frequency.setTargetAtTime(500, t, 0.3);
 	}
 
 	// ---- One-shots ----------------------------------------------------------
@@ -348,6 +622,8 @@ export class GameAudio {
 		type: OscillatorType,
 		gain: number,
 		endFreq?: number,
+		dest: AudioNode = this.sfx,
+		attack = 0.006,
 	) {
 		const ctx = this.ctx;
 		if (!ctx) return;
@@ -357,9 +633,9 @@ export class GameAudio {
 		if (endFreq) o.frequency.exponentialRampToValueAtTime(endFreq, at + dur);
 		const g = ctx.createGain();
 		g.gain.setValueAtTime(0, at);
-		g.gain.linearRampToValueAtTime(gain, at + 0.006);
+		g.gain.linearRampToValueAtTime(gain, at + attack);
 		g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
-		o.connect(g).connect(this.sfx);
+		o.connect(g).connect(dest);
 		o.start(at);
 		o.stop(at + dur + 0.02);
 	}
@@ -372,6 +648,8 @@ export class GameAudio {
 		f1: number,
 		gain: number,
 		q = 1,
+		dest: AudioNode = this.sfx,
+		attack = Math.min(0.05, dur * 0.2),
 	) {
 		const ctx = this.ctx;
 		if (!ctx) return;
@@ -384,9 +662,9 @@ export class GameAudio {
 		f.frequency.exponentialRampToValueAtTime(f1, at + dur);
 		const g = ctx.createGain();
 		g.gain.setValueAtTime(0, at);
-		g.gain.linearRampToValueAtTime(gain, at + Math.min(0.05, dur * 0.2));
+		g.gain.linearRampToValueAtTime(gain, at + attack);
 		g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
-		src.connect(f).connect(g).connect(this.sfx);
+		src.connect(f).connect(g).connect(dest);
 		src.start(at, Math.random() * 1.5);
 		src.stop(at + dur + 0.02);
 	}
@@ -401,68 +679,116 @@ export class GameAudio {
 		dur: number,
 		gain: number,
 		type: OscillatorType = "triangle",
+		dest: AudioNode = this.sfx,
 	) {
 		if (!this.ready) return;
 		const t = this.now;
 		notes.forEach((n, i) => {
-			this.tone(n, t + i * step, dur, type, gain);
-			this.tone(n * 2, t + i * step, dur * 0.6, "sine", gain * 0.25);
+			this.tone(n, t + i * step, dur, type, gain, undefined, dest);
+			this.tone(
+				n * 2,
+				t + i * step,
+				dur * 0.6,
+				"sine",
+				gain * 0.25,
+				undefined,
+				dest,
+			);
 		});
 	}
 
 	countdownBeep(): void {
 		if (!this.ready) return;
-		this.tone(660, this.now, 0.22, "square", 0.08);
-		this.tone(660, this.now, 0.25, "sine", 0.12);
+		this.tone(660, this.now, 0.24, "triangle", 0.11);
+		this.tone(1320, this.now, 0.14, "sine", 0.035);
 	}
 
 	goTone(): void {
 		if (!this.ready) return;
 		const t = this.now;
-		this.tone(1320, t, 0.7, "square", 0.07);
-		this.tone(990, t, 0.7, "sine", 0.1);
+		this.tone(1320, t, 0.6, "sine", 0.06);
+		this.tone(990, t, 0.7, "triangle", 0.09);
 		this.tone(660, t, 0.6, "triangle", 0.1);
 	}
 
+	/** A drift charge tier was reached: a soft tick and a rising chime. */
 	chime(level: number): void {
+		if (!this.ready) return;
 		const sets = [[0], [880, 1320], [988, 1480], [1175, 1568, 2349]];
-		this.arp(sets[level] ?? [880], 0.05, 0.28, 0.07, "sine");
+		this.noiseBurst(
+			this.now,
+			0.025,
+			"highpass",
+			5000,
+			7000,
+			0.06,
+			0.7,
+			this.worldSfx,
+			0.001,
+		);
+		this.arp(sets[level] ?? [880], 0.05, 0.28, 0.065, "sine", this.worldSfx);
 	}
 
 	whoosh(): void {
 		if (!this.ready) return;
-		this.noiseBurst(this.now, 0.7, "bandpass", 300, 2600, 0.35, 1.4);
+		this.noiseBurst(
+			this.now,
+			0.6,
+			"bandpass",
+			300,
+			2600,
+			0.3,
+			1.4,
+			this.worldSfx,
+		);
 	}
 
 	thunk(bump: number): void {
 		if (!this.ready) return;
-		const s = Math.min(1, bump / 12);
+		const s = Math.min(1, bump / 12) * (this.calm ? 0.7 : 1);
 		const t = this.now;
-		this.tone(130, t, 0.2, "sine", 0.15 + s * 0.35, 42);
-		this.noiseBurst(t, 0.12, "lowpass", 900, 200, 0.1 + s * 0.3);
+		this.tone(130, t, 0.2, "sine", 0.18 + s * 0.4, 42, this.worldSfx);
+		this.noiseBurst(
+			t,
+			0.12,
+			"lowpass",
+			900,
+			200,
+			0.12 + s * 0.3,
+			1,
+			this.worldSfx,
+		);
 	}
 
 	/**
-	 * Punchy transient under an impact frame: a click, a tight noise crack and
-	 * a sub "thwack" that drops in pitch. Layers on top of whoosh / thunk.
+	 * Impact-frame sparkle (skipped in calm mode by the caller). For boosts
+	 * (drift2 / drift3 / start) the body comes from boostHit(), which fires on
+	 * the same frame, so this only adds air and a ring on top. Bumps and the
+	 * finish get the full click / crack / thwack.
 	 */
 	impact(kind: "drift2" | "drift3" | "bump" | "finish" | "start"): void {
 		if (!this.ready) return;
 		const t = this.now;
-		const big = kind === "drift3" || kind === "finish";
-		const soft = kind === "drift2" || kind === "start";
-		const g = soft ? 0.45 : big ? 1 : 0.8;
-		// Transient click.
-		this.tone(soft ? 2600 : 2200, t, 0.025, "square", 0.05 * g, 900);
-		// Crack: bright band-passed noise snapping shut.
-		this.noiseBurst(t, soft ? 0.05 : 0.08, "bandpass", 3200, 900, 0.32 * g, 2);
-		// Body: a sub thump that falls fast.
-		const f0 = kind === "bump" ? 150 : 210;
-		this.tone(f0, t, soft ? 0.09 : 0.16, "sine", 0.32 * g, 45);
+		const out = this.worldSfx;
+		if (kind === "drift2" || kind === "start") {
+			this.tone(2350, t + 0.01, 0.16, "sine", 0.04, 2800, out);
+			this.noiseBurst(t, 0.18, "highpass", 6000, 3000, 0.07, 0.7, out, 0.002);
+			return;
+		}
+		if (kind === "drift3") {
+			this.tone(1320, t + 0.01, 0.3, "triangle", 0.045, 1760, out);
+			this.tone(2640, t + 0.02, 0.22, "sine", 0.025, 3520, out);
+			this.noiseBurst(t, 0.3, "highpass", 6500, 2400, 0.1, 0.7, out, 0.002);
+			return;
+		}
+		const big = kind === "finish";
+		const g = big ? 1 : 0.8;
+		this.tone(2200, t, 0.025, "triangle", 0.06 * g, 900, out, 0.001);
+		this.noiseBurst(t, 0.08, "bandpass", 3200, 900, 0.32 * g, 2, out, 0.002);
+		this.tone(kind === "bump" ? 150 : 210, t, 0.16, "sine", 0.4 * g, 45, out);
 		if (big) {
-			// Air: a reversed-feeling swell into the hit, then a short ring.
-			this.tone(1320, t + 0.01, 0.22, "triangle", 0.035, 1760);
-			this.noiseBurst(t, 0.3, "highpass", 5000, 2200, 0.08);
+			this.tone(1320, t + 0.01, 0.22, "triangle", 0.035, 1760, out);
+			this.noiseBurst(t, 0.3, "highpass", 5000, 2200, 0.08, 1, out);
 		}
 	}
 
@@ -473,13 +799,15 @@ export class GameAudio {
 		if (result === "stall") {
 			for (let i = 0; i < 3; i++) {
 				const at = t + i * 0.11;
-				this.tone(70 - i * 8, at, 0.09, "square", 0.12, 40);
+				this.tone(70 - i * 8, at, 0.09, "triangle", 0.2, 40);
 				this.noiseBurst(at, 0.09, "lowpass", 700, 150, 0.18);
 			}
 			return;
 		}
+		// The boost hit on the same frame picks its strength from this.
+		this.pendingStart = { result, at: t };
 		const notes = result === "perfect" ? [1175, 1568, 2349] : [988, 1319];
-		this.arp(notes, 0.045, 0.3, 0.07, "sine");
+		this.arp(notes, 0.045, 0.3, 0.065, "sine");
 	}
 
 	lap(final: boolean): void {
@@ -497,7 +825,7 @@ export class GameAudio {
 		notes.forEach((n, i) => {
 			const last = i === notes.length - 1;
 			this.tone(n, t + i * 0.11, last ? 0.9 : 0.22, "triangle", 0.09);
-			this.tone(n / 2, t + i * 0.11, last ? 0.9 : 0.2, "square", 0.025);
+			this.tone(n / 2, t + i * 0.11, last ? 0.9 : 0.2, "triangle", 0.04);
 		});
 	}
 
@@ -519,4 +847,22 @@ export class GameAudio {
 		this.tone(990, t, 0.08, "triangle", 0.06);
 		this.tone(660, t + 0.05, 0.12, "triangle", 0.06);
 	}
+}
+
+/** Warm engine timbre: a handful of falling harmonics, no buzzy top end. */
+function engineWave(ctx: BaseAudioContext): PeriodicWave {
+	const amps = [0, 0.75, 1, 0.8, 0.6, 0.42, 0.3, 0.2, 0.13, 0.09, 0.06, 0.04];
+	const real = new Float32Array(amps.length);
+	const imag = new Float32Array(amps.length);
+	for (let n = 1; n < amps.length; n++)
+		imag[n] = (amps[n] as number) * (n % 2 ? 1 : -1);
+	return ctx.createPeriodicWave(real, imag);
+}
+
+/** tanh soft clip; drive is set by the gain in front of it. */
+function softClip(): Float32Array<ArrayBuffer> {
+	const n = 1024;
+	const c = new Float32Array(n);
+	for (let i = 0; i < n; i++) c[i] = Math.tanh(((i / (n - 1)) * 2 - 1) * 3);
+	return c;
 }
