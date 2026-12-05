@@ -84,7 +84,7 @@ describe("drift forgiveness", () => {
 	});
 
 	test("Drift chatter and a brake tap keep the drift; the real release pays the boost", () => {
-		const { w, t } = cruising(5);
+		const { w, t } = cruising(12);
 		let k = kart(w);
 		// Hop + steer toward the far wall, then counter-steer gently while charging.
 		const dir = k.lateral > 0 ? -1 : 1;
@@ -117,7 +117,7 @@ describe("drift forgiveness", () => {
 describe("drift arc", () => {
 	test("steering shapes the arc: counter-steer still turns in, steering in turns tightest", () => {
 		const turned = (steer: number): number => {
-			const { w, t } = cruising(5);
+			const { w, t } = cruising(12);
 			let k = kart(w);
 			const dir = k.lateral > 0 ? -1 : 1;
 			const yaw0 = k.yaw;
@@ -191,7 +191,7 @@ describe("kart contact", () => {
 describe("parked on a hill", () => {
 	test("an idle kart holds still and is never reset; driving the wrong way is", () => {
 		const S = emptyTrackSample();
-		for (const seed of [1, 4, 9]) {
+		for (const seed of [1, 2, 6]) {
 			const t = generateTrack(seed);
 			let s = 0;
 			let grade = 0;

@@ -64,3 +64,4 @@ See [DESIGN.md](DESIGN.md) for the full design.
 - `?autopilot`: the bot brain drives your kart
 - `?server=host:port`: online room server to use
 - `?rdebug`: exposes renderer internals
+- `?theme=canyon`: shows any track in another environment (meadow, canyon, alpine, coast, or 0-3). Visual only: the track shape and the sim are unchanged

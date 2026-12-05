@@ -18,12 +18,15 @@ import {
 	vec4,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import type { Look } from "./looks.ts";
 
 export interface Sky {
 	mesh: THREE.Mesh;
 	sunDir: THREE.Vector3;
 	horizon: THREE.Color;
 	setColors(zenith: THREE.Color, horizon: THREE.Color): void;
+	/** Sun glow and clouds for an environment. */
+	setLook(sky: Look["sky"]): void;
 	follow(camera: THREE.Camera): void;
 	dispose(): void;
 }
@@ -35,6 +38,10 @@ export function createSky(sunDir: THREE.Vector3): Sky {
 	const uZenith = uniform(new THREE.Color(0x3d8eea));
 	const uHorizon = uniform(new THREE.Color(0xcfe9ff));
 	const uWarm = uniform(new THREE.Color(1.0, 0.85, 0.6));
+	const uGlow = uniform(0.22);
+	const uCloud = uniform(new THREE.Color(0.78, 0.84, 0.97));
+	const uCloudShade = uniform(new THREE.Color(1.0, 0.99, 0.97));
+	const uCover = uniform(0.2);
 
 	const dirNode = normalize(positionLocal);
 	const sunDisc = Fn(() => {
@@ -48,7 +55,7 @@ export function createSky(sunDir: THREE.Vector3): Sky {
 		const t = pow(smoothstep(-0.03, 0.55, y), 0.8);
 		const sd = max(dot(d, uSun), 0);
 		const base = mix(uHorizon, uZenith, t).toVar();
-		base.addAssign(uWarm.mul(pow(sd, 6).mul(0.22)));
+		base.addAssign(uWarm.mul(pow(sd, 6).mul(uGlow)));
 		// Flat clouds on a virtual plane above the camera.
 		const py = max(y, 0.04);
 		const p = d.xz
@@ -65,9 +72,9 @@ export function createSky(sunDir: THREE.Vector3): Sky {
 			1.0,
 		);
 		const fade = smoothstep(0.03, 0.2, y);
-		const cover = smoothstep(0.2, 0.23, n).mul(fade);
-		const shade = smoothstep(0.32, 0.36, n2);
-		const cloud = mix(vec3(0.78, 0.84, 0.97), vec3(1.0, 0.99, 0.97), shade);
+		const cover = smoothstep(uCover, uCover.add(0.03), n).mul(fade);
+		const shade = smoothstep(uCover.add(0.12), uCover.add(0.16), n2);
+		const cloud = mix(uCloud, uCloudShade, shade);
 		const withCloud = mix(base, cloud, cover.mul(0.95));
 		const disc = sunDisc.mul(1 - 0.0).mul(vec3(14, 12, 9));
 		return withCloud.add(disc.mul(cover.oneMinus()));
@@ -100,6 +107,13 @@ export function createSky(sunDir: THREE.Vector3): Sky {
 		setColors(zenith, horizon) {
 			uZenith.value.copy(zenith);
 			uHorizon.value.copy(horizon);
+		},
+		setLook(s) {
+			uWarm.value.setHex(s.glow);
+			uGlow.value = s.glowStrength;
+			uCloud.value.setHex(s.cloud);
+			uCloudShade.value.setHex(s.cloudShade);
+			uCover.value = s.cloudCover;
 		},
 		follow(camera) {
 			mesh.position.copy(camera.position);
