@@ -56,12 +56,30 @@ function button(
 	);
 }
 
+function chip(label: string): HTMLButtonElement {
+	return h("button", { class: "chip-btn", type: "button" }, label);
+}
+
+/** Swap a chip's label for a moment ("Copied"). */
+export function flashChip(b: HTMLButtonElement, text: string): void {
+	const was = b.dataset.label ?? b.textContent ?? "";
+	b.dataset.label = was;
+	b.textContent = text;
+	setTimeout(() => {
+		b.textContent = was;
+	}, 1400);
+}
+
 export class TitleScreen extends Screen {
 	readonly race = button("Race", "btn btn-primary", true);
 	readonly online = button("Online", "btn btn-ghost");
 	readonly garage = button("Garage", "btn btn-ghost");
 	readonly newTrack = button("New track", "btn btn-ghost");
+	/** Open the track editor on a blank page. */
+	readonly create = button("Create", "btn btn-ghost");
 	readonly settings = button("Settings", "btn btn-ghost");
+	/** Open the track editor on this track. */
+	readonly remix = chip("Remix");
 	readonly share = h(
 		"button",
 		{ class: "chip-btn", type: "button" },
@@ -94,7 +112,7 @@ export class TitleScreen extends Screen {
 					"track-card glass",
 					h("div", "track-label", h("span", "", "Track"), this.seed),
 					this.trackName,
-					h("div", "track-actions", this.share, this.daily),
+					h("div", "track-actions", this.share, this.remix, this.daily),
 				),
 				h(
 					"div",
@@ -103,6 +121,7 @@ export class TitleScreen extends Screen {
 					this.online,
 					this.garage,
 					this.newTrack,
+					this.create,
 					this.settings,
 				),
 				this.notice,
@@ -125,10 +144,22 @@ export class TitleScreen extends Screen {
 		}, 1400);
 	}
 
-	/** `daily` is the day's label ("5 Dec") when this is today's track. */
-	setTrack(name: string, seed: number, daily: string | null = null): void {
+	/**
+	 * `daily` is the day's label ("5 Dec") when this is today's track;
+	 * `custom`: a hand-made track (a track code).
+	 */
+	setTrack(
+		name: string,
+		seed: number,
+		daily: string | null = null,
+		custom = false,
+	): void {
 		this.trackName.textContent = name;
-		this.seed.textContent = daily ? `Daily · ${daily}` : `#${seed}`;
+		this.seed.textContent = custom
+			? "Custom"
+			: daily
+				? `Daily · ${daily}`
+				: `#${seed}`;
 		this.daily.hidden = daily !== null;
 		this.trackName.animate(
 			[
@@ -163,6 +194,8 @@ export class TitleScreen extends Screen {
 		this.garage.disabled = !ready;
 
 		this.newTrack.disabled = !ready;
+		this.create.disabled = !ready;
+		this.remix.disabled = !ready;
 		this.el.classList.toggle("loading", !ready);
 	}
 
@@ -222,6 +255,9 @@ export class PauseScreen extends Screen {
 	readonly restart = button("Restart race");
 	readonly settings = button("Settings");
 	readonly quit = button("Quit to title");
+	/** Open the track editor on this track (hidden in rooms). */
+	readonly remix = chip("Remix track");
+	readonly copyCode = chip("Copy track code");
 	readonly hint = h("div", "menu-hint");
 	constructor() {
 		super("pause modal", "pause");
@@ -231,6 +267,12 @@ export class PauseScreen extends Screen {
 				"panel glass",
 				h("h2", "panel-title", "Paused"),
 				h("div", "stack", this.resume, this.restart, this.settings, this.quit),
+				h(
+					"div",
+					{ class: "menu-chips", "data-row": "" },
+					this.remix,
+					this.copyCode,
+				),
 				this.hint,
 			),
 		);
@@ -573,6 +615,9 @@ export class ResultsScreen extends Screen {
 	readonly replay = button("Watch replay");
 	readonly newTrack = button("New track");
 	readonly title = button("Title");
+	/** Open the track editor on this track (hidden in rooms). */
+	readonly remix = chip("Remix track");
+	readonly copyCode = chip("Copy track code");
 	private heading = h("div", "res-place");
 	private sub = h("div", "res-sub");
 	private note = h("div", "res-note");
@@ -596,6 +641,12 @@ export class ResultsScreen extends Screen {
 					h("span", "num", "Best lap"),
 				),
 				this.table,
+				h(
+					"div",
+					{ class: "menu-chips", "data-row": "" },
+					this.remix,
+					this.copyCode,
+				),
 				h(
 					"div",
 					{ class: "panel-foot", "data-row": "" },

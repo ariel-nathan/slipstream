@@ -412,6 +412,14 @@ kbd {
 	display: flex;
 	gap: 8px;
 }
+/* Track chips under the pause / results buttons (remix, copy code). */
+.menu-chips {
+	margin-top: 12px;
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 8px;
+}
 .title-actions {
 	display: flex;
 	flex-wrap: wrap;

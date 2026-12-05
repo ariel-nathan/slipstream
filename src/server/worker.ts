@@ -5,8 +5,13 @@
  *
  * The room is driven by a self-scheduling timer that wakes up when the next
  * tick is due, so the worker idles between ticks.
+ *
+ * The same worker also answers { type: "laptime", code } (the track editor's
+ * lap estimate) with { type: "laptime", ticks }: a lone bot's flying lap
+ * (-1 if it never got round).
  */
 import { portConnection } from "../net/connections.ts";
+import { botLapTicks } from "../sim/index.ts";
 import { Room } from "./room.ts";
 
 export interface WorkerInit {
@@ -20,6 +25,11 @@ export interface WorkerInit {
 	port: MessagePort;
 }
 
+export interface LapTimeRequest {
+	type: "laptime";
+	code: Uint8Array;
+}
+
 let room: Room | null = null;
 
 function loop(): void {
@@ -29,7 +39,17 @@ function loop(): void {
 }
 
 globalThis.addEventListener("message", (e: Event) => {
-	const msg = (e as MessageEvent).data as WorkerInit | undefined;
+	const msg = (e as MessageEvent).data as
+		| WorkerInit
+		| LapTimeRequest
+		| undefined;
+	if (msg?.type === "laptime") {
+		const reply = { type: "laptime", ticks: botLapTicks(msg.code) };
+		(globalThis as unknown as { postMessage(m: unknown): void }).postMessage(
+			reply,
+		);
+		return;
+	}
 	if (msg?.type !== "init" || room) return;
 	room = new Room({
 		seed: msg.seed,

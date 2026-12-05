@@ -8,22 +8,31 @@ import {
 	Button,
 	botInput,
 	COUNTDOWN_TICKS,
+	customSeed,
+	decodeSpec,
 	emptyKartView,
-	generateTrack,
+	encodeSpec,
 	type Input,
 	interpolateKart,
 	type KartState,
 	type KartView,
+	loadTrack,
+	parseCode,
 	START_GOOD_BOOST_TICKS,
+	specFromSeed,
 	TICK_RATE,
 	type Track,
+	type TrackSpec,
+	toBase64Url,
 	VMAX,
+	validCode,
 	type World,
 } from "../sim/index.ts";
 import { GameAudio, type MusicCue, type MusicState } from "./audio/index.ts";
 import { CloudError, cloud } from "./cloud/api.ts";
 import type { CloudUi } from "./cloud/ui.ts";
 import { dailyLabel, dailySeed } from "./daily.ts";
+import type { Editor } from "./editor/index.ts";
 import { GhostRacer } from "./ghost/index.ts";
 import { Graphics } from "./graphics.ts";
 import {
@@ -75,6 +84,7 @@ import { RaceTracker } from "./ui/race.ts";
 import { ReplayScreen } from "./ui/replay.ts";
 import {
 	errorScreen,
+	flashChip,
 	PauseScreen,
 	type ResultRow,
 	ResultsScreen,
@@ -260,9 +270,23 @@ function parseSeed(): number | null {
 	return Number.isFinite(n) ? Math.abs(Math.floor(n)) >>> 0 : null;
 }
 const randomSeed = () => 1 + Math.floor(Math.random() * 99999);
+/** ?c=CODE: a hand-made track (track code, trackcode.ts); wins over ?t=. */
+function parseTrackCode(): Uint8Array | null {
+	const raw = new URLSearchParams(location.search).get("c");
+	if (!raw) return null;
+	const bytes = parseCode(raw);
+	return bytes && validCode(bytes) ? bytes : null;
+}
+/** The URL names the track: ?c=CODE for a hand-made one, else ?t=SEED. */
 function writeSeed(seed: number) {
 	const u = new URL(location.href);
-	u.searchParams.set("t", String(seed));
+	if (code) {
+		u.searchParams.set("c", toBase64Url(code));
+		u.searchParams.delete("t");
+	} else {
+		u.searchParams.set("t", String(seed));
+		u.searchParams.delete("c");
+	}
 	u.searchParams.delete("room");
 	history.replaceState(null, "", u);
 }
@@ -271,10 +295,13 @@ function writeRoom(code: string) {
 	const u = new URL(location.href);
 	u.searchParams.set("room", code);
 	u.searchParams.delete("t");
+	u.searchParams.delete("c");
 	history.replaceState(null, "", u);
 }
 
-let seed = parseSeed() ?? randomSeed();
+/** The current track's code (null: the seed's generated track). */
+let code = parseTrackCode();
+let seed = code ? customSeed(code) : (parseSeed() ?? randomSeed());
 /** Invite link opened (?room=CODE): join it once the game is up. */
 const inviteCode = linkedRoom();
 if (!inviteCode) writeSeed(seed);
@@ -290,6 +317,7 @@ try {
 	]);
 	session = await createLocalSession({
 		seed,
+		code,
 		karts: KARTS,
 		name: settings.name,
 		items: settings.items,
@@ -319,7 +347,14 @@ graphics.attach(renderer, renderer.capabilities?.software === true);
 
 /** "lobby": an online room's waiting room, over its bots-only preview race. */
 type Mode = "title" | "race" | "results" | "replay" | "lobby";
-type Overlay = "pause" | "settings" | "online" | "lost" | "garage" | null;
+type Overlay =
+	| "pause"
+	| "settings"
+	| "online"
+	| "lost"
+	| "garage"
+	| "editor"
+	| null;
 let mode: Mode = "title";
 let overlay: Overlay = null;
 let settingsFrom: "title" | "pause" = "title";
@@ -436,21 +471,36 @@ function syncTrack() {
 	hud.minimap.setTrack(track);
 	if (want !== session.track) return;
 	seed = track.seed; // a room may change track by itself
+	code = session.code ?? null;
+	showTrackName();
+}
+
+function showTrackName() {
 	title.setTrack(
 		trackTitle(track),
 		seed,
-		seed === dailySeed() ? dailyLabel() : null,
+		seed === dailySeed() && !code ? dailyLabel() : null,
+		code !== null,
 	);
 }
 
 function setSeed(next: number) {
 	seed = next;
+	code = null;
+	writeSeed(seed);
+}
+
+/** Race a hand-made track from now on. */
+function setCode(next: Uint8Array) {
+	code = next;
+	seed = customSeed(next);
 	writeSeed(seed);
 }
 
 // ---- Screen flow ------------------------------------------------------------
 
 function activeScreen(): Screen | null {
+	if (overlay === "editor") return editor;
 	if (overlay === "settings") return settingsScreen;
 	if (overlay === "garage") return garage;
 	if (overlay === "pause") return pause;
@@ -473,7 +523,7 @@ function startRace(newSeed?: number) {
 		return;
 	}
 	if (newSeed !== undefined) setSeed(newSeed);
-	session.restart(seed, settings.items);
+	session.restart(seed, settings.items, code);
 	markRestart();
 	enterRace();
 }
@@ -487,6 +537,7 @@ function enterRace() {
 	tracker.reset();
 	tips.reset();
 	ghost.reset();
+	ghost.code = code;
 	itemFx.reset();
 	feelTick = -1;
 	startJudged = false;
@@ -517,7 +568,7 @@ function goTitle(newSeed?: number) {
 	}
 	if (newSeed !== undefined) setSeed(newSeed);
 	dropReplay();
-	session.restart(seed, settings.items);
+	session.restart(seed, settings.items, code);
 	syncTrack();
 	tracker.reset();
 	tips.reset();
@@ -725,6 +776,7 @@ async function goOnline(
 
 const opts = (name: string) => ({
 	seed,
+	code,
 	karts: KARTS,
 	name,
 	items: settings.items,
@@ -821,9 +873,9 @@ function enterLobby() {
 
 let lobbyTrack: Track | null = null;
 /** Name of the lobby's track (the preview usually already runs on it). */
-function lobbyTrackName(seed: number): string {
+function lobbyTrackName(seed: number, code?: Uint8Array | null): string {
 	if (session.track.seed === seed) return trackTitle(session.track);
-	if (lobbyTrack?.seed !== seed) lobbyTrack = generateTrack(seed);
+	if (lobbyTrack?.seed !== seed) lobbyTrack = loadTrack(seed, code);
 	return trackTitle(lobbyTrack);
 }
 
@@ -835,7 +887,7 @@ function updateLobby() {
 		lobby: l,
 		me: net.playerId,
 		countdown: net.lobbyCountdown,
-		trackName: lobbyTrackName(l.settings.seed),
+		trackName: lobbyTrackName(l.settings.seed, l.settings.code),
 		// The race the results showed, if the room still keeps its replay.
 		canReplay: l.lastRace >= 0 && l.lastRace === resultsRace,
 	});
@@ -865,6 +917,7 @@ async function swapToSolo() {
 		const { createLocalSession } = await import("../net/session.ts");
 		solo = await createLocalSession({
 			seed,
+			code,
 			karts: KARTS,
 			name: settings.name,
 			looks: playerLooks,
@@ -884,6 +937,56 @@ async function swapToSolo() {
 	writeSeed(seed);
 	lostScreen.hide();
 	goTitle();
+}
+
+// ---- Track editor (its own chunk, loaded on first use) ----------------------
+
+let editor: Editor | null = null;
+let editorLoading = false;
+
+/** The current track as an editable spec (a seed's track is remixed). */
+function currentSpec(): TrackSpec {
+	return (code && decodeSpec(code)) || specFromSeed(seed);
+}
+
+async function openEditor(spec: TrackSpec) {
+	if (room || editorLoading) return;
+	if (!editor) {
+		editorLoading = true;
+		try {
+			const m = await import("./editor/index.ts");
+			editor = new m.Editor({ test: testDrive, close: closeEditor });
+			ui.append(editor.el);
+		} catch (e) {
+			console.warn("slipstream: couldn't load the track editor", e);
+			return;
+		} finally {
+			editorLoading = false;
+		}
+	}
+	if (room) return;
+	// The attract race runs on behind the editor (it covers the view).
+	if (mode !== "title" || overlay) goTitle();
+	title.hide();
+	overlay = "editor";
+	editor.open(spec);
+}
+
+function closeEditor() {
+	editor?.hide();
+	overlay = null;
+	title.show();
+}
+
+/** Editor -> race: a solo race on the hand-made track, right now. */
+function testDrive(next: Uint8Array) {
+	editor?.hide();
+	overlay = null;
+	if (controls.device === "touch") immersive();
+	setCode(next);
+	session.restart(seed, settings.items, code);
+	markRestart();
+	enterRace();
 }
 
 function showLost() {
@@ -1134,6 +1237,21 @@ pause.resume.addEventListener("click", resume);
 pause.restart.addEventListener("click", () => startRace());
 pause.settings.addEventListener("click", openSettings);
 pause.quit.addEventListener("click", () => goTitle());
+title.create.addEventListener(
+	"click",
+	() => void openEditor({ ...currentSpec(), points: [], start: null }),
+);
+for (const b of [title.remix, pause.remix, results.remix])
+	b.addEventListener("click", () => void openEditor(currentSpec()));
+for (const b of [pause.copyCode, results.copyCode])
+	b.addEventListener("click", () => {
+		// A generated track copies as its remix code (the same road).
+		const bytes = code ?? encodeSpec(specFromSeed(seed));
+		void navigator.clipboard?.writeText(toBase64Url(bytes)).then(
+			() => flashChip(b, "Copied"),
+			() => flashChip(b, "Copy failed"),
+		);
+	});
 settingsScreen.done.addEventListener("click", closeSettings);
 results.again.addEventListener("click", () => startRace());
 results.newTrack.addEventListener("click", () => startRace(randomSeed()));
@@ -1209,7 +1327,9 @@ function menuBack(): boolean {
 	else if (overlay === "online") {
 		if (!cloudUi?.back()) closeOnline();
 	} else if (overlay === "lost") void leaveRoom();
-	else if (overlay) return false;
+	else if (overlay === "editor") {
+		if (!editor?.back()) closeEditor();
+	} else if (overlay) return false;
 	else if (mode === "lobby") return lobbyScreen.unready();
 	else if (mode === "results") goTitle();
 	else return false;
@@ -1222,6 +1342,14 @@ controls.onAction = (a: MenuAction, device) => {
 		replayAction(a, device);
 		return;
 	}
+	// The editor's own keys: shoulders pick a corner, arrows move it.
+	if (
+		overlay === "editor" &&
+		a !== "back" &&
+		a !== "pause" &&
+		editor?.action(a)
+	)
+		return;
 	// Screen-specific gamepad shortcuts: only the replay has any.
 	if (overlay === "garage") {
 		if (a === "faceX") garage.random.click();
@@ -1294,11 +1422,7 @@ window.addEventListener("resize", resize);
 resize();
 graphics.onChange();
 hud.minimap.setTrack(track);
-title.setTrack(
-	trackTitle(track),
-	seed,
-	seed === dailySeed() ? dailyLabel() : null,
-);
+showTrackName();
 title.setReady(true);
 const readyAt = performance.now();
 if (document.activeElement === document.body || !document.activeElement)
@@ -1645,7 +1769,7 @@ function frame(now: number) {
 		if ((curr.phase === "finished" || t > ATTRACT_MAX_S) && again) {
 			attractRestartRace = raceOf();
 			attractRestartAt = now;
-			session.restart(seed, settings.items);
+			session.restart(seed, settings.items, code);
 			tracker.reset();
 		}
 	}

@@ -2,6 +2,7 @@
 export * from "./bot.ts";
 export * from "./constants.ts";
 export * from "./items.ts";
+export * from "./laptime.ts";
 export * from "./replay.ts";
 export * from "./track.ts";
 export * from "./trackcode.ts";

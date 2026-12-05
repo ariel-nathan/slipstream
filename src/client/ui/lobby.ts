@@ -14,6 +14,7 @@ import {
 	type RoomSettings,
 	roomRules,
 } from "../../net/protocol.ts";
+import { customSeed, parseCode, validCode } from "../../sim/index.ts";
 import { dailySeed } from "../daily.ts";
 import { inviteUrl } from "../online.ts";
 import { h } from "./dom.ts";
@@ -137,7 +138,36 @@ export class LobbyScreen extends Screen {
 	private trackNote = h("div", "row-note");
 	private newTrack = chip("New track");
 	private daily = chip("Today's track");
-	private trackCtl = h("div", "lobby-track", this.newTrack, this.daily);
+	/** Host: race a track code (from the editor) instead of a seed. */
+	private paste = chip("Paste code");
+	private trackCtl = h(
+		"div",
+		"lobby-track",
+		this.newTrack,
+		this.daily,
+		this.paste,
+	);
+	private codeIn = h("input", {
+		class: "lobby-code-in",
+		type: "text",
+		placeholder: "Track code or link",
+		autocomplete: "off",
+		spellcheck: "false",
+		"aria-label": "Track code",
+	});
+	private codeUse = chip("Use");
+	private codeNote = h("div", { class: "row-note", role: "status" });
+	private codeRow = h(
+		"div",
+		"lobby-code",
+		h(
+			"div",
+			{ class: "lobby-code-in-row", "data-row": "" },
+			this.codeIn,
+			this.codeUse,
+		),
+		this.codeNote,
+	);
 	private laps = new Seg(
 		"Laps",
 		LAPS.map((n) => [n, String(n)]),
@@ -200,6 +230,7 @@ export class LobbyScreen extends Screen {
 						h("div", "row-l", h("div", "row-label", "Track"), this.trackNote),
 						h("div", "row-c", this.trackCtl),
 					),
+					this.codeRow,
 					this.row("Laps", "", this.laps.el, this.lapsVal),
 					this.row(
 						"Items",
@@ -230,11 +261,36 @@ export class LobbyScreen extends Screen {
 				);
 		});
 		this.newTrack.addEventListener("click", () =>
-			this.change({ seed: 1 + Math.floor(Math.random() * 99999) }),
+			this.change({ seed: 1 + Math.floor(Math.random() * 99999), code: null }),
 		);
 		this.daily.addEventListener("click", () =>
-			this.change({ seed: dailySeed() }),
+			this.change({ seed: dailySeed(), code: null }),
 		);
+		this.codeRow.hidden = true;
+		this.paste.addEventListener("click", () => {
+			this.codeRow.hidden = !this.codeRow.hidden;
+			this.codeNote.textContent = "";
+			if (!this.codeRow.hidden) this.codeIn.focus();
+		});
+		const use = () => {
+			const bytes = parseCode(this.codeIn.value);
+			if (!bytes || !validCode(bytes)) {
+				this.codeNote.textContent =
+					"That isn't a track code that can be raced.";
+				return;
+			}
+			this.codeIn.value = "";
+			this.codeNote.textContent = "";
+			this.codeRow.hidden = true;
+			this.change({ seed: customSeed(bytes), code: bytes });
+		};
+		this.codeUse.addEventListener("click", use);
+		this.codeIn.addEventListener("keydown", (e) => {
+			if (e.key === "Enter") {
+				e.preventDefault();
+				use();
+			}
+		});
 		this.items.addEventListener("click", () =>
 			this.change({ items: !this.settings()?.items }),
 		);
@@ -348,7 +404,9 @@ export class LobbyScreen extends Screen {
 		// Settings: controls for the host, plain values for everyone else.
 		const daily = s.seed === dailySeed();
 		const name = s.seed === l.settings.seed ? v.trackName : "…";
-		this.trackNote.textContent = `${name} · #${s.seed}${daily ? " · today's" : ""}`;
+		this.trackNote.textContent = s.code
+			? `${name} · custom`
+			: `${name} · #${s.seed}${daily ? " · today's" : ""}`;
 		this.setBy.textContent = amHost
 			? ""
 			: rules.hostControls
@@ -357,6 +415,9 @@ export class LobbyScreen extends Screen {
 					: ""
 				: "Set by the room";
 		this.trackCtl.hidden = !amHost;
+		// Track codes are for private rooms (ranked stays on seeds).
+		this.paste.hidden = l.kind !== "private";
+		if (!amHost || l.kind !== "private") this.codeRow.hidden = true;
 		this.daily.hidden = daily;
 		this.laps.set(s.laps);
 		this.items.setAttribute("aria-checked", String(s.items));
@@ -371,7 +432,13 @@ export class LobbyScreen extends Screen {
 		this.itemsVal.textContent = s.items ? "On" : "Off";
 		this.botsVal.textContent = botsLabel(s.bots);
 		this.botsRow.hidden = !rules.bots;
-		for (const b of [this.newTrack, this.daily, this.items])
+		for (const b of [
+			this.newTrack,
+			this.daily,
+			this.paste,
+			this.codeUse,
+			this.items,
+		])
 			b.disabled = !amHost || !lobby;
 
 		// What happens next.

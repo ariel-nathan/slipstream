@@ -11,7 +11,12 @@
  * The main thread never steps the authoritative sim, it only predicts.
  */
 import type { Input, ReplayChunk, Track, World } from "../sim/index.ts";
-import { MAX_KARTS, toBase64Url } from "../sim/index.ts";
+import {
+	botLapTicks,
+	MAX_KARTS,
+	TICK_RATE,
+	toBase64Url,
+} from "../sim/index.ts";
 import { NetClient, type RosterEntry } from "./client.ts";
 import {
 	createPipe,
@@ -286,6 +291,36 @@ async function startInline(
 		clearInterval(timer);
 		room.close();
 	});
+}
+
+/**
+ * Seconds a quick bot needs for a flying lap of a track code (the editor's
+ * estimate), -1 if it can't get round. Runs in the solo worker, else here.
+ */
+export async function estimateLap(code: Uint8Array): Promise<number> {
+	if (typeof Worker !== "undefined") {
+		const worker = new Worker(workerUrl(), { type: "module", name: "lap" });
+		try {
+			const ticks = await new Promise<number>((resolve, reject) => {
+				worker.addEventListener("message", (e) =>
+					resolve(Number((e.data as { ticks?: number }).ticks ?? -1)),
+				);
+				worker.addEventListener("error", (e) => {
+					e.preventDefault();
+					reject(new Error("lap worker failed"));
+				});
+				setTimeout(() => reject(new Error("lap worker timed out")), 20000);
+				worker.postMessage({ type: "laptime", code });
+			});
+			return ticks < 0 ? -1 : ticks / TICK_RATE;
+		} catch (e) {
+			console.warn("slipstream: lap estimate in a worker failed", e);
+		} finally {
+			worker.terminate();
+		}
+	}
+	const ticks = botLapTicks(code);
+	return ticks < 0 ? -1 : ticks / TICK_RATE;
 }
 
 /** Solo race against bots; the authoritative Room runs in a Web Worker. */
