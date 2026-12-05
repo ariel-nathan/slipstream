@@ -84,6 +84,12 @@ export const OP = {
 /** Screen-face expressions (kvisor.w): op = OP.face + expression. */
 export const FACE = { neutral: 0, happy: 1, hurt: 2, focus: 3 } as const;
 export const GROUP = { body: 0, torso: 1, head: 2 } as const;
+/** The seat back (shared by every body): box size, centre, tilt about x. */
+export const SEAT_BACK = {
+	size: [0.52, 0.56, 0.1] as [number, number, number],
+	at: [0, 0.52, -0.5] as [number, number, number],
+	tilt: -0.25,
+};
 
 type Ch = 0 | 1 | 2 | 3 | 4 | 5;
 const P: Ch = 1;
@@ -982,7 +988,8 @@ function driver(g: Gated) {
 			);
 		}
 		if (d === 2) {
-			// Scarf: a collar and two tails streaming back, fluttering.
+			// Scarf: a collar and two tails streaming back over the seat back
+			// (clear of it at full flutter and lean: test/kartgeo.test.ts).
 			g.part(GROUP.torso);
 			g.add(
 				new THREE.TorusGeometry(0.105, 0.04, 5, 10),
@@ -994,13 +1001,13 @@ function driver(g: Gated) {
 			g.part(GROUP.torso, OP.flutter, root.toArray());
 			g.add(
 				new THREE.BoxGeometry(0.1, 0.022, 0.42, 1, 1, 6),
-				mat(0.06, 0.82, -0.6, -0.35, 0.18, 0.1),
+				mat(0.06, 0.865, -0.605, -0.15, 0.18, 0.1),
 				"paint",
 				H,
 			);
 			g.add(
 				new THREE.BoxGeometry(0.08, 0.022, 0.32, 1, 1, 5),
-				mat(-0.04, 0.79, -0.55, -0.6, -0.22, -0.1),
+				mat(-0.04, 0.87, -0.57, -0.22, -0.22, -0.1),
 				"paint",
 				H,
 			);
@@ -1277,7 +1284,9 @@ export function buildBody(): THREE.BufferGeometry {
 		"darkMetal",
 	);
 	g.add(rbox(0.5, 0.1, 0.44, 0.04), mat(0, 0.27, -0.22), "seat");
-	g.add(rbox(0.52, 0.56, 0.1, 0.045), mat(0, 0.52, -0.5, -0.25, 0, 0), "seat");
+	const [sx, sy, sz] = SEAT_BACK.size;
+	const [px, py, pz] = SEAT_BACK.at;
+	g.add(rbox(sx, sy, sz, 0.045), mat(px, py, pz, SEAT_BACK.tilt), "seat");
 	g.add(
 		cyl(0.025, 0.025, 0.46, 6),
 		mat(0, 0.45, 0.5, -0.85, 0, 0),
@@ -1430,6 +1439,7 @@ export function gatedCopy(
 		["position", 3],
 		["normal", 3],
 		["uv", 2],
+		["kpart", 4],
 	] as const) {
 		const a = geo.getAttribute(name);
 		const data = new Float32Array(keep.length * size);

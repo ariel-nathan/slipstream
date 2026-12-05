@@ -5,10 +5,13 @@ import {
 	buildBody,
 	FRONT_W,
 	gatedCopy,
+	HIP,
 	LEAN_MAX,
+	OP,
 	PITCH_AIR,
 	PITCH_BOOST,
 	REAR_W,
+	SEAT_BACK,
 	STEER_MAX,
 	WHEELS,
 } from "../src/client/render/kartgeo.ts";
@@ -128,4 +131,50 @@ test("no kart body cuts into its wheels in any pose", () => {
 		return depth > SLACK ? `${(depth * 100).toFixed(1)} cm, ${where}` : "";
 	});
 	expect(clips).toEqual(["", "", "", ""]);
+});
+
+test("the scarf clears the seat back at full flutter and lean", () => {
+	// Scarf build (driver 2); the seat back is shared by every body.
+	const g = gatedCopy(buildBody(), [0, 0, 0, 2], 0);
+	const p = g.getAttribute("position");
+	const part = g.getAttribute("kpart");
+	const seat = new THREE.Matrix4()
+		.makeRotationX(SEAT_BACK.tilt)
+		.setPosition(...SEAT_BACK.at)
+		.invert();
+	const [hx, hy, hz] = SEAT_BACK.size.map((n) => n / 2) as [
+		number,
+		number,
+		number,
+	];
+	const lean = new THREE.Matrix4();
+	const hip = new THREE.Vector3(...HIP);
+	const v = new THREE.Vector3();
+	const pivot = new THREE.Vector3();
+	let worst = 0;
+	for (let i = 0; i < p.count; i++) {
+		if (Math.round(part.getW(i)) % 16 !== OP.flutter) continue;
+		pivot.set(part.getX(i), part.getY(i), part.getZ(i));
+		const d = v.fromBufferAttribute(p, i).distanceTo(pivot);
+		// Flutter reaches 0.06 d sideways and 0.045 d up or down (materials.ts);
+		// the torso leans up to about 0.25 rad about the hip.
+		for (const dx of [-0.06 * d, 0.06 * d])
+			for (const dy of [-0.045 * d, 0.045 * d])
+				for (const a of [-0.25, 0, 0.25]) {
+					v.fromBufferAttribute(p, i).add({
+						x: dx,
+						y: dy,
+						z: 0,
+					} as THREE.Vector3);
+					v.sub(hip).applyMatrix4(lean.makeRotationZ(a)).add(hip);
+					v.applyMatrix4(seat);
+					const depth = Math.min(
+						hx - Math.abs(v.x),
+						hy - Math.abs(v.y),
+						hz - Math.abs(v.z),
+					);
+					worst = Math.max(worst, depth);
+				}
+	}
+	expect(worst).toBeLessThanOrEqual(SLACK);
 });
