@@ -1,5 +1,6 @@
 /** Public sim API. Pure TypeScript: no DOM, no clocks, no randomness outside the seed. */
 export * from "./bot.ts";
+export * from "./branch.ts";
 export * from "./constants.ts";
 export * from "./edges.ts";
 export * from "./features.ts";

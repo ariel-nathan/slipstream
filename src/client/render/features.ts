@@ -712,7 +712,7 @@ export function createFeatureRig(paintMat: THREE.Material): FeatureRig {
 		const cz = Math.cos(k.yaw);
 		const spd = Math.hypot(k.vx, k.vz);
 		const ground = k.air === 0;
-		const surf = ground ? surfaceAt(t, k.s, k.lateral) : 0;
+		const surf = ground && k.branch === 0 ? surfaceAt(t, k.s, k.lateral) : 0;
 		// Mud: brown clods off the rear wheels.
 		if (surf === Feature.Mud && spd > 4) {
 			s.mud += dt * 40 * fx.rate;

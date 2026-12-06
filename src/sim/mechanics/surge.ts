@@ -133,6 +133,7 @@ export function botSurgeButtons(
 
 /** A gust heading at k within ~1 s, or an eddy just ahead in its lane. */
 function threatened(world: World, track: Track, k: KartState): boolean {
+	if (k.branch !== 0) return false;
 	for (const t of world.things) {
 		if (t.kind === Item.Eddy) {
 			const ds = deltaS(track, k.s, t.s);

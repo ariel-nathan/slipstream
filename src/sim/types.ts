@@ -104,8 +104,31 @@ export interface Track {
 	 * the seed by placeFeatures().
 	 */
 	features?: readonly FeaturePin[];
+	/**
+	 * City streets only: a canal crossing the town. The road goes over it on
+	 * humpback bridges (crests in `jumps`, at `canal.bridges`). Absent elsewhere.
+	 */
+	canal?: TrackCanal;
 	/** Visual/style parameters chosen from the seed (palette index, scenery density...). */
 	theme: TrackTheme;
+}
+
+/**
+ * A straight canal across the town, in the track's plane (x, z): it runs
+ * along the unit direction (dx, dz) from (x, z) + t0 * (dx, dz) to
+ * (x, z) + t1 * (dx, dz), `half` metres either side of that line (water and
+ * quays). Everywhere it meets the road there is a humpback bridge.
+ */
+export interface TrackCanal {
+	x: number;
+	z: number;
+	dx: number;
+	dz: number;
+	t0: number;
+	t1: number;
+	half: number;
+	/** Arc lengths of the bridges (the crossings), in lap order. */
+	bridges: number[];
 }
 
 /**
@@ -256,6 +279,12 @@ export interface KartState {
 	gateTick: number;
 	/** Ticks since this kart last touched the ground (0 = grounded). */
 	air: number;
+	/**
+	 * Which road the kart is on: 0 the main loop, 1 the city alley
+	 * (branch.ts). In the alley, s is still a main-track arc length (the
+	 * alley maps onto the stretch it bypasses), so laps and places hold.
+	 */
+	branch: number;
 	/** Impact speed (m/s) of a collision this tick, 0 if none. For audio/camera. */
 	bump: number;
 	/* ---- Sim-internal bookkeeping (part of the state for rollback; renderers may ignore). ---- */

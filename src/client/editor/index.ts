@@ -66,14 +66,23 @@ const UNDO_MAX = 60;
 const LAP_DELAY_MS = 500;
 
 type Tool = "drag" | "sketch" | "features";
-/** Feature kinds to place: the features system's pins (1-4, 6) and ramps. */
-const FEATURE_KINDS = ["1", "2", "3", "4", "6", String(SPEC_RAMP)] as const;
+/** Feature kinds to place: the features system's pins (1-4, 6, 7) and ramps. */
+const FEATURE_KINDS = [
+	"1",
+	"2",
+	"3",
+	"4",
+	"6",
+	"7",
+	String(SPEC_RAMP),
+] as const;
 const FEATURE_LABEL: Record<number, string> = {
 	1: "Pad",
 	2: "Mud",
 	3: "Oil",
 	4: "Sweeper",
 	6: "Planter",
+	7: "Tram",
 	[SPEC_RAMP]: "Ramp",
 };
 const FEATURE_NAME: Record<number, string> = {
@@ -82,6 +91,7 @@ const FEATURE_NAME: Record<number, string> = {
 	3: "Oil slick",
 	4: "Sweeper gate",
 	6: "Planter (solid; drive round it)",
+	7: "Tram crossing (a tram runs across the road and back)",
 	[SPEC_RAMP]: "Ramp",
 };
 const FEATURE_COLOR: Record<number, string> = {
@@ -90,6 +100,7 @@ const FEATURE_COLOR: Record<number, string> = {
 	3: "#b58cff",
 	4: "#ff4fd8",
 	6: "#8fd16a",
+	7: "#ffd23f",
 	[SPEC_RAMP]: "#ffb547",
 };
 
@@ -1053,7 +1064,7 @@ export class Editor extends Screen {
 				? lat < 0
 					? -4
 					: 4
-				: kind === 4
+				: kind === 4 || kind === 7
 					? 0
 					: Math.max(-8, Math.min(7, Math.round(lat)));
 	}

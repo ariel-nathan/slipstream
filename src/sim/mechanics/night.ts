@@ -110,6 +110,7 @@ export function neonLanes(track: Track): readonly NeonLane[] {
 
 /** The lane under k, or -1. */
 export function laneAt(track: Track, k: KartState): number {
+	if (k.branch !== 0) return -1;
 	const lanes = neonLanes(track);
 	for (let i = 0; i < lanes.length; i++) {
 		const l = lanes[i] as NeonLane;

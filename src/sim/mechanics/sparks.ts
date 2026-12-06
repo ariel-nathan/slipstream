@@ -87,7 +87,7 @@ export function stepSparks(world: World, track: Track): void {
 	const spots = sparkSpots(track);
 	for (const k of world.karts) {
 		if (k.sparks >= MAX_SPARKS || k.finishTick >= 0 || k.grace > 0) continue;
-		if (k.air > 12) continue;
+		if (k.air > 12 || k.branch !== 0) continue;
 		for (let i = 0; i < spots.length; i += SPARK_LINE) {
 			const first = spots[i] as SparkSpot;
 			const ds = deltaS(track, first.s, k.s);
