@@ -91,6 +91,73 @@ World) and its town and city courses. The sources are listed at the end.
 | Paved ground, street trees, warm afternoon light, its own swung street-funk song                                                                                                                                                                                                                                                                                                 | Mood                                                             |
 | The existing sweeper gates (fixed cycle, a function of the tick) still appear on long straights                                                                                                                                                                                                                                                                                  | Moving hazards on a readable cycle                               |
 
+## City streets, part two: canal, alley, trams, signs, windows
+
+- **Canal and humpback bridges** (`planCanal` in `src/sim/track.ts`). A
+  straight canal runs across town, square to a calm straight. Each place the
+  road crosses it is a real crest in the track's elevation: it rises 2.3 m
+  over 15 m each way, so a fast kart gets a light hop. Laps, gates and
+  respawns are unchanged, because a bridge is only a hump in the one road.
+  - Where it appears: 38 of the first 40 city seeds, 53 bridges in all.
+  - Render: the terrain is cut down to a bed, and a finer bank strip lays the
+    street back over the cut. On top of that sit water, stone quays with a
+    pale coping, and on each bridge stone spandrel walls with an arch over
+    the water (`terrain.ts`, `render/citymesh.ts`). Pillars and skirts stay
+    off the water.
+  - The water is a single level for the whole canal: street level at the
+    lowest bridge, minus 1.6 m.
+- **Alley shortcut** (`src/sim/branch.ts`). This is a second road, 7 m wide
+  between walls, that leaves the inside of one city corner and rejoins after
+  it. It cuts 17 to 30 m off the corner, and is narrow with two kinks to
+  steer through.
+  - Karts carry a `branch` (0 main, 1 alley). On the alley, a kart's `s` is
+    mapped onto the main road's arc length, which only ever increases, so
+    gates, laps and placement work exactly as on the main road. Progress
+    never jumps (checked in `test/city.test.ts`).
+  - Respawn puts a kart back on the alley where it was.
+  - Items are not used on the alley (Tailwind excepted), and karts on
+    different roads ignore each other for hits, drafting and traffic.
+  - Bots take it on about a third of their passes (more often when more
+    skilled). They brake for the kinks and never drift there.
+  - Render: cobbles, low stone walls, and the main barrier opens at both
+    mouths. Buildings line the alley too.
+  - Limits:
+    - At most one alley per track.
+    - The alley only bypasses a single corner, with straight lead-ins.
+    - It appears on 25 of the first 40 city seeds. On the rest no corner has
+      room clear of the start, jumps, pods and the canal.
+- **Crossing trams** (`Feature.Tram`, `src/sim/features.ts`). A tram 11 m
+  long crosses a straight square to the road. It runs from a stop on one side
+  to a stop on the other and back.
+  - Timing: a 1056-tick cycle (17.6 s), made of an eased 6.4 s run and a
+    2.4 s wait at each stop. Its position is a pure function of the tick.
+  - Hits: a tram is solid, but a hit only takes most of the speed into it,
+    with no rebound. A glancing hit turns the kart along the tram. Either way
+    it costs less than the same hit on a wall (the test checks head-on and at
+    45°).
+  - Placement: only on straights, at least 14 m from any curvature over
+    1/200, and never at an apex. Trams keep clear of the alley, the canal and
+    the other features. They appear on 29 of the first 40 city seeds.
+  - Bots time their pass behind the tram.
+  - Render: an original single-car tram, rails set in a concrete strip across
+    the road and on a raised bed out to a platform with a canopy. There are
+    striped posts at the barrier gap and warning signs 40 m ahead.
+- **Arrow signs** (render only, `render/citymesh.ts`).
+  - City: yellow-on-ink chevron boards stand on the outside barrier into
+    every corner tighter than a 24 m radius. There are up to five, from 12 m
+    before the corner to its apex.
+  - Skyway: upright, glowing red-orange chevrons float off the open edge into
+    every open corner tighter than a 55 m radius.
+- **Lit windows** (`materials.ts` `building`, `setpieces.ts`). Each window
+  pane's UVs spread inside its glass texel, so the shader knows where in the
+  pane it is. Lit panes glow warm.
+  - The glow is a rounded-square falloff: full in the middle, fading to
+    nothing before the frame, so there are no hard edges.
+  - About 70% of the panes light. Each switches on at its own night level,
+    so windows come on gradually through dusk and are all on at night.
+  - The level comes from the world's `duskLevel` (`rules.time` night or
+    dusk). The water dims with it too.
+
 ## Formats
 
 - **Seeds.** Seeds with bit 29 set (0x20000000 to 0x3FFFFFFF) build the new
@@ -102,17 +169,23 @@ World) and its town and city courses. The sources are listed at the end.
   ribbon and streets fit. Older codes have neither bit set, so they decode to
   the same tracks; `test/maps.test.ts` checks four recorded codes byte for
   byte. Feature kind 6 is a bollard, with its radius in the param.
-- **Protocol.** `PROTOCOL_VERSION` is now 12. Older peers would build other
+- **Protocol.** `PROTOCOL_VERSION` was 12 here. Older peers would build other
   tracks from the new seeds and know neither the edges nor the bollards.
+- **Part two.** Feature kind 7 is a tram, with its phase in the param in 16
+  steps of 66 ticks. City tracks changed: they now have canals, and some
+  have alleys and trams. Plain seeds, old codes and the default-rules
+  fingerprints are unchanged.
+  - `KartState.branch` is sim state, so `PROTOCOL_VERSION` is 13 and the
+    world `ENCODE_VERSION` is 9.
+  - The ghost codec is unchanged.
 
 ## Left for later
 
-- Canals and humpback bridges, alley shortcuts (a second road), and crossing
-  trams. Each needs either branching roads (the track is one curve) or new
-  moving-obstacle kinds.
-- Arrow signs before open skyway corners. The glowing edge is the only
-  telegraph for now.
-- Lit windows in the city at night.
+- More than one alley per track, or an alley that bypasses more than a single
+  corner.
+- The canal at more than one water level (locks), for towns on a slope.
+- Trams lit at night (their lamps and windows are palette colours on the
+  shared paint material).
 
 ## Sources
 
