@@ -245,6 +245,8 @@ export function useItem(
 		k.item === Item.None ||
 		k.itemRoll > 0 ||
 		knocked(k) ||
+		// Gusts and eddies run along the main road: not thrown from the alley.
+		(k.branch !== 0 && k.item !== Item.Tailwind) ||
 		k.finishTick >= 0
 	)
 		return;
@@ -424,7 +426,13 @@ export function stepItems(world: World, track: Track): void {
 		if (t.kind === 0) continue;
 		const safe = t.kind === Item.Gust ? OWNER_SAFE_GUST : OWNER_SAFE_EDDY;
 		for (const k of karts) {
-			if (k.finishTick >= 0 || k.grace > 0 || k.hit > 0 || k.air > HIT_AIR)
+			if (
+				k.finishTick >= 0 ||
+				k.grace > 0 ||
+				k.hit > 0 ||
+				k.air > HIT_AIR ||
+				k.branch !== 0
+			)
 				continue;
 			if (k.id === t.owner && t.age < safe) continue;
 			const size = t.kind === Item.Eddy ? eddySize(t.bounces) : 1;
@@ -454,7 +462,7 @@ export function stepItems(world: World, track: Track): void {
 	const spots = podSpots(track);
 	const power = world.rules.power;
 	for (const k of karts) {
-		if (k.finishTick >= 0) continue;
+		if (k.finishTick >= 0 || k.branch !== 0) continue;
 		// Item power: another pod levels the held item up (after its roll).
 		const levelUp =
 			power &&
@@ -582,6 +590,7 @@ export function botItemButtons(
 		k.item === Item.None ||
 		k.itemRoll > 0 ||
 		knocked(k) ||
+		(k.branch !== 0 && k.item !== Item.Tailwind) ||
 		k.finishTick >= 0
 	)
 		return 0;
@@ -595,7 +604,14 @@ export function botItemButtons(
 	let behindD = Number.POSITIVE_INFINITY;
 	let behindLat = 0;
 	for (const o of world.karts) {
-		if (o === k || o.finishTick >= 0 || o.grace > 0 || o.hit > 0) continue;
+		if (
+			o === k ||
+			o.finishTick >= 0 ||
+			o.grace > 0 ||
+			o.hit > 0 ||
+			o.branch !== 0
+		)
+			continue;
 		const ds = deltaS(track, k.s, o.s);
 		if (ds > 0 && ds < aheadD) {
 			aheadD = ds;

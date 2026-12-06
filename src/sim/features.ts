@@ -14,9 +14,11 @@
  * the item pod rows stay clear, and a lap carries 2-3 pads, 1-2 mud corner
  * cuts, 1-2 oil slicks and at most one sweeper gate.
  */
+import { ALLEY_WIDTH, trackAlley } from "./branch.ts";
 import { DT, TICK_RATE } from "./constants.ts";
 import { podSpots } from "./items.ts";
 import {
+	atan2,
 	clamp,
 	cos,
 	hash01,
@@ -25,8 +27,10 @@ import {
 	mulberry32,
 	PI,
 	sin,
+	wrapAngle,
 } from "./math.ts";
 import { deltaS, emptyTrackSample, sampleTrack } from "./track.ts";
+import { SPEC_TRAM_STEP } from "./trackcode.ts";
 import { GRAVITY, VMAX } from "./tuning.ts";
 import {
 	Button,
@@ -52,6 +56,14 @@ export const Feature = {
 	 * radius (m). Kind 5 is taken by track codes' ramps (trackcode.ts).
 	 */
 	Bollard: 6,
+	/**
+	 * A tram crossing (city): a tram runs across the road on rails square to
+	 * it, from a stop beyond one kerb to a stop beyond the other and back, on
+	 * a fixed cycle (tramLat). Solid, but a hit glances off rather than
+	 * stopping the kart like a wall. Pin s = the rails' centre, param = phase
+	 * (ticks, 0..TRAM_PERIOD).
+	 */
+	Tram: 7,
 } as const;
 
 /** Bollard radius (m) range a track code can hold: BOLLARD_MIN + 0.2 * param. */
@@ -61,7 +73,9 @@ export const BOLLARD_MIN = 0.6;
  * A feature in track space. Zones (pad, mud, oil) cover arc lengths
  * [s, s + len) and laterals lat +- half. A sweeper is a round bumper of
  * radius `half` centred at s + len / 2 whose lateral swings between
- * lat - amp and lat + amp every `period` ticks, offset by `phase`.
+ * lat - amp and lat + amp every `period` ticks, offset by `phase`. A tram
+ * covers [s, s + len) along the road (its width) and runs across it, its
+ * centre between -amp and +amp (tramLat), `half` = half its length.
  */
 export interface TrackFeature {
 	kind: number;
@@ -128,6 +142,33 @@ const SWEEP_SHOVE = 5;
 const KART_R = 1.1;
 /** Bots judge a sweeper over this many ticks either side of their arrival. */
 const BOT_SWEEP_SPAN = 8;
+/** Tram body (m): length along its rails (across the road) and width. */
+export const TRAM_LENGTH = 11;
+export const TRAM_WIDTH = 2.6;
+/**
+ * Tram cycle (ticks): a crossing (eased: pulls away, runs, brakes) then a
+ * wait at the stop, each way. 17.6 s in all, so it reads like a signal.
+ */
+export const TRAM_PERIOD = 16 * SPEC_TRAM_STEP;
+export const TRAM_MOVE = Math.round(6.4 * TICK_RATE);
+export const TRAM_DWELL = TRAM_PERIOD / 2 - TRAM_MOVE;
+/** Track codes hold a tram's phase in 16 steps. */
+export const TRAM_PHASE_STEP = SPEC_TRAM_STEP;
+/** At a stop the tram is clear of the kerb by this much (m). */
+const TRAM_CLEAR = 3;
+/**
+ * A tram hit (its side): the speed into it goes (no rebound, unlike a wall),
+ * TRAM_KEEP of the speed along it stays and TRAM_GLANCE of the lost speed
+ * turns along it, toward its nearer end. Its ends shove a kart TRAM_SHOVE m/s
+ * faster than the tram moves.
+ */
+const TRAM_KEEP = 0.9;
+const TRAM_GLANCE = 0.4;
+const TRAM_SHOVE = 3;
+/** Most a glance off a tram turns the kart's nose toward its new heading (rad). */
+const TRAM_TURN = 1.1;
+/** Bots judge a tram over this many ticks either side of their arrival. */
+const BOT_TRAM_SPAN = 20;
 
 /* ---- Placement rules (m) ---- */
 
@@ -244,6 +285,16 @@ export function expandFeatures(
 				lat: p.lat,
 				half: r,
 			});
+		} else if (p.kind === Feature.Tram) {
+			add({
+				kind: Feature.Tram,
+				s: p.s - TRAM_WIDTH / 2,
+				len: TRAM_WIDTH,
+				half: TRAM_LENGTH / 2,
+				amp: half(p.s) + TRAM_LENGTH / 2 + TRAM_CLEAR,
+				period: TRAM_PERIOD,
+				phase: p.param,
+			});
 		} else if (p.kind === Feature.Sweeper) {
 			for (let b = 0; b < 2; b++) {
 				const sb = p.s + b * SWEEP_SPACING;
@@ -338,6 +389,9 @@ export function placeFeatures(track: Track, rng: () => number): FeaturePin[] {
 		const p = pods[i]?.s ?? 0;
 		busy.push([p - POD_CLEAR, p + POD_CLEAR]);
 	}
+	// The city alley (branch.ts): its stretch of the main road, mouths and all.
+	const alley = trackAlley(track);
+	if (alley) busy.push([alley.s0 - 12, alley.s0 + alley.span + 12]);
 	const out: FeaturePin[] = [];
 	const pin = (kind: number, s: number, lat: number, param = 0) => {
 		out.push({ kind, s: mod(s, L), lat, param });
@@ -378,6 +432,9 @@ export function placeFeatures(track: Track, rng: () => number): FeaturePin[] {
 		pin(Feature.Mud, s0, c.dir, len);
 		mud++;
 	}
+
+	// Tram crossings (city) claim their straights before the sweeper and pads.
+	if (track.theme.env === "city") placeTrams(track, rng, take, pin);
 
 	// Sweeper gate on a straight (not on short tracks).
 	const sweepOff = Math.floor(rng() * n);
@@ -522,6 +579,101 @@ function placeStreetFurniture(
 	}
 }
 
+/** Road (m) a tram crossing needs dead straight before and after it. */
+const TRAM_STRAIGHT = 14;
+/** Clear road (m) kept between a tram crossing and any other feature. */
+const TRAM_GAP = 20;
+/** Free ground (m) the rails need beside any other road. */
+const TRAM_ROOM = 2.5;
+
+/**
+ * City tram crossings: on a dead straight (never in a corner), with the
+ * rails' whole run, both stops included, clear of every other street, the
+ * alley and the canal. One a lap, two on a long one.
+ */
+function placeTrams(
+	track: Track,
+	rng: () => number,
+	take: (a: number, b: number, gap?: number) => boolean,
+	pin: (kind: number, s: number, lat: number, param?: number) => void,
+): void {
+	const L = track.length;
+	const n = track.count;
+	const sp = track.spacing;
+	const P = track.position;
+	const W = track.width;
+	const idx = (s: number) => {
+		const i = Math.floor(mod(s, L) / sp);
+		return i >= n ? 0 : i;
+	};
+	const straight = (s: number) => {
+		for (let d = -TRAM_STRAIGHT; d <= TRAM_STRAIGHT; d += sp)
+			if (Math.abs(track.curvature[idx(s + d)] as number) > 1 / 200)
+				return false;
+		return true;
+	};
+	const alley = trackAlley(track);
+	const canal = track.canal;
+	// Is the rails' run at s clear of everything but its own street?
+	const clear = (s: number) => {
+		sampleTrack(track, s, S);
+		const reach = S.width / 2 + TRAM_LENGTH + TRAM_CLEAR + 1;
+		const rl = Math.sqrt(S.rx * S.rx + S.rz * S.rz) || 1;
+		const rx = S.rx / rl;
+		const rz = S.rz / rl;
+		for (let d = -reach; d <= reach; d += 1.5) {
+			const x = S.x + rx * d;
+			const z = S.z + rz * d;
+			for (let k = 0; k < n; k += 2) {
+				if (Math.abs(mod(k * sp - s + L / 2, L) - L / 2) < 30) continue;
+				const ex = x - (P[k * 3] as number);
+				const ez = z - (P[k * 3 + 2] as number);
+				const need = (W[k] as number) / 2 + TRAM_ROOM + 1;
+				if (ex * ex + ez * ez < need * need) return false;
+			}
+			if (alley) {
+				const A = alley.position;
+				for (let k = 0; k < alley.count; k += 2) {
+					const ex = x - (A[k * 3] as number);
+					const ez = z - (A[k * 3 + 2] as number);
+					const need = ALLEY_WIDTH / 2 + TRAM_ROOM + 1;
+					if (ex * ex + ez * ez < need * need) return false;
+				}
+			}
+			if (canal) {
+				const wx = x - canal.x;
+				const wz = z - canal.z;
+				const t = Math.max(
+					canal.t0,
+					Math.min(canal.t1, wx * canal.dx + wz * canal.dz),
+				);
+				const ex = wx - canal.dx * t;
+				const ez = wz - canal.dz * t;
+				const need = canal.half + TRAM_ROOM;
+				if (ex * ex + ez * ez < need * need) return false;
+			}
+		}
+		return true;
+	};
+	const want = L >= 1250 ? 2 : 1;
+	let placed = 0;
+	const at: number[] = [];
+	const off = Math.floor(rng() * n);
+	for (
+		let q = 0;
+		q < n && placed < want;
+		q += Math.max(1, Math.round(6 / sp))
+	) {
+		const s = ((off + q) % n) * sp;
+		if (at.some((a) => Math.abs(mod(s - a + L / 2, L) - L / 2) < 150)) continue;
+		if (!straight(s) || !clear(s)) continue;
+		if (!take(s - TRAM_WIDTH, s + TRAM_WIDTH, TRAM_GAP)) continue;
+		pin(Feature.Tram, s, 0, Math.floor(rng() * 16) * TRAM_PHASE_STEP);
+		at.push(s);
+		placed++;
+	}
+}
+
 /* ------------------------------------------------------------------------ */
 /* Queries                                                                   */
 
@@ -531,7 +683,12 @@ export function surfaceAt(track: Track, s: number, lat: number): number {
 	const L = track.length;
 	for (let i = 0; i < fs.length; i++) {
 		const f = fs[i] as TrackFeature;
-		if (f.kind === Feature.Sweeper || f.kind === Feature.Bollard) continue;
+		if (
+			f.kind === Feature.Sweeper ||
+			f.kind === Feature.Bollard ||
+			f.kind === Feature.Tram
+		)
+			continue;
 		if (mod(s - f.s, L) < f.len && Math.abs(lat - f.lat) < f.half)
 			return f.kind;
 	}
@@ -543,6 +700,21 @@ export function sweeperLat(f: TrackFeature, tick: number): number {
 	const u = mod(tick + f.phase, f.period) / f.period;
 	const tri = u < 0.5 ? 4 * u - 1 : 3 - 4 * u;
 	return f.lat + f.amp * sin((tri * PI) / 2);
+}
+
+/**
+ * A tram's centre across the road at `tick` (m along its rails, + = the
+ * road's right): from the stop at -amp to the stop at +amp, eased at both
+ * ends, a wait, and back. A pure function of the tick, like the sweepers.
+ */
+export function tramLat(f: TrackFeature, tick: number): number {
+	const u = mod(tick + f.phase, f.period);
+	const ease = (x: number) => (1 - cos(PI * x)) / 2;
+	if (u < TRAM_MOVE) return f.amp * (2 * ease(u / TRAM_MOVE) - 1);
+	if (u < TRAM_MOVE + TRAM_DWELL) return f.amp;
+	const v = u - TRAM_MOVE - TRAM_DWELL;
+	if (v < TRAM_MOVE) return f.amp * (1 - 2 * ease(v / TRAM_MOVE));
+	return -f.amp;
 }
 
 /** Is s on a jump (just before its lip to a little past it)? */
@@ -654,7 +826,10 @@ export function stepSweepers(world: World, track: Track): void {
 		} else if (f.kind === Feature.Bollard) {
 			lat = f.lat;
 			vlat = 0;
-		} else continue;
+		} else {
+			if (f.kind === Feature.Tram) stepTram(world, track, f);
+			continue;
+		}
 		sampleTrack(track, f.s + f.len / 2, S);
 		const bx = S.x + S.rx * lat;
 		const by = S.y + S.ry * lat;
@@ -674,16 +849,25 @@ export function stepSweepers(world: World, track: Track): void {
 			k.z = bz + uz * minD;
 			// Which side of the bumper the kart goes (ties: the way the bumper moves).
 			const across = ux * S.rx + uz * S.rz;
-			const side = across > 0.05 ? 1 : across < -0.05 ? -1 : vlat >= 0 ? 1 : -1;
+			let side = across > 0.05 ? 1 : across < -0.05 ? -1 : vlat >= 0 ? 1 : -1;
+			// A kerb planter always sends the kart out into the road (between it
+			// and the wall the kart would be pinned).
+			const post = f.kind === Feature.Bollard;
+			if (post && Math.abs(f.lat) > 1) side = f.lat > 0 ? -1 : 1;
 			const vt = k.vx * S.tx + k.vz * S.tz;
 			const vr = k.vx * S.rx + k.vz * S.rz;
 			const into = (vlat - vr) * side + Math.max(0, -(k.vx * ux + k.vz * uz));
-			if (into <= 0.5) continue;
+			if (into <= 0.5) {
+				if (post) stopInto(k, ux, uz);
+				continue;
+			}
 			const fresh = k.slip === 0 && k.grace === 0;
 			const nt = fresh ? vt * SWEEP_KEEP : vt;
 			const nr = vlat + side * SWEEP_SHOVE;
 			k.vx += S.tx * (nt - vt) + S.rx * (nr - vr);
 			k.vz += S.tz * (nt - vt) + S.rz * (nr - vr);
+			// A post is never driven through: what speed is left into it goes.
+			if (post) stopInto(k, ux, uz);
 			if (into > k.bump) k.bump = into;
 			if (!fresh) continue;
 			k.slip = side * OIL_TICKS;
@@ -693,6 +877,96 @@ export function stepSweepers(world: World, track: Track): void {
 			k.driftGap = 0;
 			k.driftTurn = 0;
 			k.driftLock = 1;
+		}
+	}
+}
+
+/** Take away k's velocity into a post (unit normal u, pointing out of it). */
+function stopInto(k: KartState, ux: number, uz: number): void {
+	const vin = k.vx * ux + k.vz * uz;
+	if (vin >= 0) return;
+	k.vx -= ux * vin;
+	k.vz -= uz * vin;
+}
+
+/** End a drift and (ticks > 0) start a short slide: a solid hit. */
+function knockSlide(k: KartState, dir: number, ticks: number): void {
+	if (ticks > 0) k.slip = (dir >= 0 ? 1 : -1) * ticks;
+	k.drift = 0;
+	k.driftLevel = 0;
+	k.driftCharge = 0;
+	k.driftGap = 0;
+	k.driftTurn = 0;
+	k.driftLock = 1;
+}
+
+/**
+ * A tram vs karts: a box TRAM_LENGTH long across the road (axis a, the
+ * road's right) and TRAM_WIDTH wide (axis b, along the road), the kart a
+ * circle. Hitting its side glances off: the speed into it goes but there is
+ * no rebound, and part of it turns along the tram (a wall keeps less: it
+ * bounces the kart back and scrubs it). Its ends shove a kart aside.
+ */
+function stepTram(world: World, track: Track, f: TrackFeature): void {
+	const p = tramLat(f, world.tick);
+	const va = (tramLat(f, world.tick + 1) - p) * TICK_RATE;
+	sampleTrack(track, f.s + f.len / 2, S);
+	const al = Math.sqrt(S.rx * S.rx + S.rz * S.rz) || 1;
+	const ax = S.rx / al;
+	const az = S.rz / al;
+	// b: across a, so along the road.
+	const bx = -az;
+	const bz = ax;
+	const cx = S.x + S.rx * p;
+	const cy = S.y + S.ry * p;
+	const cz = S.z + S.rz * p;
+	const hl = TRAM_LENGTH / 2 + KART_R;
+	const hw = TRAM_WIDTH / 2 + KART_R;
+	for (const k of world.karts) {
+		const dy = k.y - cy;
+		if (dy > 2.5 || dy < -1.6) continue;
+		const dx = k.x - cx;
+		const dz = k.z - cz;
+		const da = dx * ax + dz * az;
+		const db = dx * bx + dz * bz;
+		const penA = hl - Math.abs(da);
+		const penB = hw - Math.abs(db);
+		if (penA <= 0 || penB <= 0) continue;
+		const fresh = k.slip === 0 && k.grace === 0;
+		const vA = k.vx * ax + k.vz * az;
+		const vB = k.vx * bx + k.vz * bz;
+		if (penB <= penA) {
+			// Its side: out along b.
+			const nb = db >= 0 ? 1 : -1;
+			k.x += bx * nb * penB;
+			k.z += bz * nb * penB;
+			const lost = -vB * nb;
+			if (lost <= 0) continue;
+			const dir = da > 0.3 ? 1 : da < -0.3 ? -1 : va > 0 ? -1 : 1;
+			const nA = vA * TRAM_KEEP + dir * TRAM_GLANCE * lost;
+			k.vx += ax * (nA - vA) - bx * vB;
+			k.vz += az * (nA - vA) - bz * vB;
+			// Turn the nose to the new heading (up to TRAM_TURN rad a hit), so the
+			// tyres don't scrub the glance away; no slide, but the drift is over.
+			if (Math.abs(nA) > 2) {
+				const d = wrapAngle(atan2(k.vx, k.vz) - k.yaw);
+				k.yaw = wrapAngle(k.yaw + clamp(d, -TRAM_TURN, TRAM_TURN));
+			}
+			if (lost > k.bump) k.bump = lost;
+			if (lost > 2 && k.drift !== 0) knockSlide(k, dir, 0);
+		} else {
+			// An end: out along a, and shoved if the tram is coming on.
+			const na = da >= 0 ? 1 : -1;
+			k.x += ax * na * penA;
+			k.z += az * na * penA;
+			const want = va * na > 0 ? va + na * TRAM_SHOVE : 0;
+			const into = (want - vA) * na;
+			if (into <= 0) continue;
+			const nB = fresh ? vB * TRAM_KEEP : vB;
+			k.vx += ax * (want - vA) + bx * (nB - vB);
+			k.vz += az * (want - vA) + bz * (nB - vB);
+			if (into > k.bump) k.bump = into;
+			if (fresh && into > 2) knockSlide(k, na, Math.round(OIL_TICKS / 2));
 		}
 	}
 }
@@ -756,6 +1030,22 @@ export function botFeatureLat(
 					l > -half && (Math.abs(l - lat) <= Math.abs(r - lat) || r > half);
 				lat = goL ? l : r;
 			}
+		} else if (f.kind === Feature.Tram) {
+			// Where the tram will be on arrival: pass behind it if there's room
+			// (the side it is leaving), else in front.
+			if (ds < 1 || ds > 55 || !heed) continue;
+			const at = world.tick + Math.round((ds / v) * TICK_RATE);
+			const p = tramLat(f, at - BOT_TRAM_SPAN);
+			const q = tramLat(f, at + BOT_TRAM_SPAN);
+			const room = f.half + KART_R + 0.8;
+			const lo = Math.min(p, q) - room;
+			const hi = Math.max(p, q) + room;
+			if (lat <= lo || lat >= hi) continue;
+			const behind = q > p ? lo : hi;
+			const ahead = behind === lo ? hi : lo;
+			const ok = (x: number) => x > -half && x < half;
+			if (ok(behind)) lat = behind;
+			else if (ok(ahead)) lat = ahead;
 		} else if (f.kind === Feature.Sweeper) {
 			// Only the nearest bumper steers; the next one vetoes a side it blocks.
 			if (ds < 2 || ds > 40 || !heed || sweep >= 0) continue;

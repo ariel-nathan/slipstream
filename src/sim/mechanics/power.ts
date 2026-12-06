@@ -63,7 +63,8 @@ export function stepPower(world: World, track: Track): void {
 		if (k.ram <= 0) continue;
 		k.ram--;
 		for (const o of world.karts) {
-			if (o === k || o.finishTick >= 0 || o.grace > 0) continue;
+			if (o === k || o.finishTick >= 0 || o.grace > 0 || o.branch !== k.branch)
+				continue;
 			const ds = deltaS(track, k.s, o.s);
 			const dl = o.lateral - k.lateral;
 			if (Math.abs(ds) > RAM_ALONG || Math.abs(dl) > RAM_SIDE) continue;

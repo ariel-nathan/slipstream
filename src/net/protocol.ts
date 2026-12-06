@@ -37,8 +37,11 @@ import { decodeLooks, encodeLooks, LOOKS_BYTES, type Looks } from "./looks.ts";
  * v12: skyway and city environments: seeds with bit 29 set build them (older
  *     peers would build other tracks), skyway edges you can fall off, city
  *     bollards (feature kind 6), and track codes using flag bits 1-2 for them.
+ * v13: city canals and humpback bridges (new city tracks), the alley (a
+ *     second road: kart branch in the world encoding v9) and crossing trams
+ *     (feature kind 7).
  */
-export const PROTOCOL_VERSION = 12;
+export const PROTOCOL_VERSION = 13;
 
 /** Server sends a snapshot every this many ticks (60 Hz / 2 = 30 Hz). */
 export const SNAPSHOT_INTERVAL = 2;

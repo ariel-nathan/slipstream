@@ -3,6 +3,14 @@
  * line, target speeds and drift zones; botInput is then a pure function of
  * (world, track, kart, skill). Noise is a hash of (tick, kart, seed).
  */
+import {
+	ALLEY_WIDTH,
+	type Alley,
+	alleyU,
+	inAlleySpan,
+	sampleAlley,
+	trackAlley,
+} from "./branch.ts";
 import { COUNTDOWN_TICKS } from "./constants.ts";
 import { EDGE_LEFT, EDGE_RIGHT, edgeOpen, openEdges } from "./edges.ts";
 import {
@@ -337,6 +345,65 @@ function propagateBraking(v: Float64Array, ds: number): void {
 
 const tmp = emptyTrackSample();
 
+/* ---- The city alley (branch.ts) ---- */
+
+/** Chance a bot takes the alley on a lap (scaled by skill: 0.6 to 1.2 of it). */
+const ALLEY_TAKE = 0.35;
+/** Bots aim this far (m) in from the alley's walls. */
+const ALLEY_AIM_MARGIN = 1.3;
+
+const alleyPlans = new WeakMap<Alley, Float64Array>();
+
+/** Gripping speed plan along the alley, per sample (braking folded in; open exit). */
+function alleyPlan(a: Alley): Float64Array {
+	let v = alleyPlans.get(a);
+	if (v) return v;
+	const n = a.count;
+	const T = a.tangent;
+	const drop = GRIP_DROP / (VMAX * VMAX);
+	v = new Float64Array(n);
+	for (let i = 0; i < n; i++) {
+		const p = Math.max(0, i - 2);
+		const q = Math.min(n - 1, i + 2);
+		const ax = T[p * 3] as number;
+		const az = T[p * 3 + 2] as number;
+		const bx = T[q * 3] as number;
+		const bz = T[q * 3 + 2] as number;
+		const turn = Math.abs(atan2(ax * bz - az * bx, ax * bx + az * bz));
+		const ak = turn / Math.max(1e-6, (q - p) * a.spacing);
+		// (Gripping, with a margin: the walls are close.)
+		v[i] = Math.min(VMAX + 2, 0.92 * Math.sqrt(GRIP_LAT / (ak + drop)));
+	}
+	for (let i = n - 2; i >= 0; i--) {
+		const nx = v[i + 1] as number;
+		const lim = Math.sqrt(nx * nx + 2 * PLAN_BRAKE * a.spacing);
+		if ((v[i] as number) > lim) v[i] = lim;
+	}
+	alleyPlans.set(a, v);
+	return v;
+}
+
+/**
+ * Is bot k on the alley or committed to it? It decides per lap (a hash), and
+ * commits from a little before the fork until it is through.
+ */
+function alleyMode(
+	track: Track,
+	a: Alley,
+	k: KartState,
+	skill: number,
+	look: number,
+): boolean {
+	if (k.branch !== 0) return true;
+	const toFork = deltaS(track, k.s, a.s0);
+	// (Until well past where the alley leaves the main road.)
+	if (toFork > look + 4 || toFork < -0.4 * a.span) return false;
+	return (
+		hash01(track.seed | 0, k.id, Math.max(0, k.lap) + 0xa1) <
+		ALLEY_TAKE * (0.6 + 0.6 * skill)
+	);
+}
+
 /** Deterministic bot driver. skill in [0,1]. */
 export function botInput(
 	world: World,
@@ -382,19 +449,34 @@ export function botInput(
 	const la = 6 + 0.42 * spd;
 	const sT = k.s + la;
 	const iT = at(sT);
-	sampleTrack(track, sT, tmp);
-	let half = tmp.width / 2 - 1.4;
-	const edges = openEdges(track);
-	if (
-		edges &&
-		(edgeOpen(edges, track, sT, 1) || edgeOpen(edges, track, sT, -1))
-	)
-		half -= AIM_EDGE_MARGIN;
-	let lat = (bt.offset[iT] as number) * (0.7 + 0.3 * sk);
-	lat += (valueNoise(world.tick / 80, id, seed) - 0.5) * 2 * (1 - sk) * 2.2;
-	lat = botRulesLat(world, track, k, sk, lat, half);
-	lat = botItemLat(world, track, k, sk, lat, half);
-	lat = botFeatureLat(world, track, k, sk, lat, half, fwd);
+	// The city alley: committed to it (this lap's coin) and the aim point is
+	// still in it, aim along the alley instead, with nothing else in mind.
+	const al = trackAlley(track);
+	const inAlley = al !== null && alleyMode(track, al, k, sk, la);
+	// (A shorter look in the alley: its kinks are tight and its walls close.)
+	const sA = k.s + 4 + 0.3 * spd;
+	const aimAlley = al !== null && inAlley && inAlleySpan(al, sA, L, 0);
+	let half: number;
+	let lat: number;
+	if (aimAlley) {
+		sampleAlley(al, alleyU(al, sA, L), tmp);
+		half = ALLEY_WIDTH / 2 - ALLEY_AIM_MARGIN;
+		lat = (valueNoise(world.tick / 80, id, seed) - 0.5) * 2 * (1 - sk) * 0.8;
+	} else {
+		sampleTrack(track, sT, tmp);
+		half = tmp.width / 2 - 1.4;
+		const edges = openEdges(track);
+		if (
+			edges &&
+			(edgeOpen(edges, track, sT, 1) || edgeOpen(edges, track, sT, -1))
+		)
+			half -= AIM_EDGE_MARGIN;
+		lat = (bt.offset[iT] as number) * (0.7 + 0.3 * sk);
+		lat += (valueNoise(world.tick / 80, id, seed) - 0.5) * 2 * (1 - sk) * 2.2;
+		lat = botRulesLat(world, track, k, sk, lat, half);
+		lat = botItemLat(world, track, k, sk, lat, half);
+		lat = botFeatureLat(world, track, k, sk, lat, half, fwd);
+	}
 	const curZone = bt.zone[at(k.s)] as number;
 	// The inside of the bend coming up, if it bends enough to pass on.
 	const bend = track.curvature[at(k.s + 15 + spd)] as number;
@@ -403,7 +485,8 @@ export function botInput(
 	let pressured = false;
 	for (let j = 0; j < world.karts.length; j++) {
 		const o = world.karts[j] as KartState;
-		if (o === k || o.grace > 0) continue;
+		// (Karts on the other road are behind a block of buildings.)
+		if (o === k || o.grace > 0 || (o.branch !== 0) !== aimAlley) continue;
 		const ds = deltaS(track, k.s, o.s);
 		if (ds <= 0) {
 			if (ds > -PRESSURE_RANGE) pressured = true;
@@ -459,7 +542,9 @@ export function botInput(
 	const zAhead = bt.zone[at(k.s + 3 + spd * 0.12)] as number;
 	let wantDrift = false;
 	let startDir = 0;
-	if (k.drift !== 0) {
+	if (inAlley) {
+		// The alley is too narrow to drift: grip through its kinks.
+	} else if (k.drift !== 0) {
 		const z = curZone >= 0 ? curZone : zAhead;
 		wantDrift = z >= 0 && bt.zoneDir[z] === k.drift;
 	} else if (
@@ -487,15 +572,23 @@ export function botInput(
 	steer += (valueNoise(world.tick / 10, id, seed + 1) - 0.5) * (1 - sk) * 0.35;
 
 	// Speed plan.
-	const up = bt.nextZone[at(k.s)] as number;
+	const up = inAlley ? -1 : (bt.nextZone[at(k.s)] as number);
 	const plan = useZone(up) ? bt.vDrift : bt.vGrip;
-	const vt =
-		classPlanSpeed(
-			cls,
-			plan[at(k.s + 2 + spd * 0.2)] as number,
-			plan === bt.vDrift,
-		) *
-		(0.9 + 0.1 * sk);
+	const sPlan = k.s + 2 + spd * 0.2;
+	let vPlan = plan[at(sPlan)] as number;
+	if (al !== null && inAlley) {
+		// The alley's own plan, braking for it before the fork.
+		const va = alleyPlan(al);
+		const toFork = deltaS(track, sPlan, al.s0);
+		if (toFork > 0) {
+			const v0 = va[0] as number;
+			vPlan = Math.min(vPlan, Math.sqrt(v0 * v0 + 2 * PLAN_BRAKE * toFork));
+		} else if (inAlleySpan(al, sPlan, L, 0))
+			vPlan = va[
+				Math.min(al.count - 1, Math.round(alleyU(al, sPlan, L) / al.spacing))
+			] as number;
+	}
+	const vt = classPlanSpeed(cls, vPlan, plan === bt.vDrift) * (0.9 + 0.1 * sk);
 	// With a kart close behind, a bot may fumble the next corner: it lifts
 	// early (coasting, never braking harder), which is where passes happen.
 	const rattled =
@@ -506,7 +599,8 @@ export function botInput(
 	const vGas = rattled ? vt * RATTLED_PACE : vt;
 	let buttons = 0;
 	if (fwd < vGas) buttons |= Button.Accel;
-	else if (fwd > vt + 2.5 && k.drift === 0) buttons |= Button.Brake;
+	else if (fwd > vt + (inAlley ? 1 : 2.5) && k.drift === 0)
+		buttons |= Button.Brake;
 	// Too hot into a drift: brake in taps short enough to keep it.
 	else if (
 		fwd > vt + 3.5 &&

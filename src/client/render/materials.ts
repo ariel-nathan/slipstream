@@ -67,7 +67,7 @@ import {
 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import { HIP, NECK, OP } from "./kartgeo.ts";
-import { TEXEL } from "./palette.ts";
+import { palUV, TEXEL } from "./palette.ts";
 
 /**
  * Shared cel-lighting and atmosphere uniforms (linear colours), written by
@@ -220,6 +220,9 @@ export function createRamp(): THREE.DataTexture {
 	return t;
 }
 
+/** Window panes' UVs spread this many texels each way from the texel centre (setpieces.ts). */
+export const WINDOW_SPREAD = 0.4;
+
 export interface Materials {
 	palette: THREE.DataTexture;
 	ramp: THREE.DataTexture;
@@ -243,6 +246,14 @@ export interface Materials {
 	crowd: THREE.MeshToonNodeMaterial;
 	/** Flags: cloth wave. */
 	flag: THREE.MeshToonNodeMaterial;
+	/**
+	 * City buildings: `paint`, plus window panes (see setpieces.ts windowPanes)
+	 * that light up as night falls, each pane glowing from its middle and
+	 * fading out before its edges.
+	 */
+	building: THREE.MeshToonNodeMaterial;
+	/** Night level 0..1 (the world's duskLevel): lights the windows. */
+	night: { value: number };
 	all: THREE.Material[];
 }
 
@@ -470,6 +481,38 @@ export function createMaterials(palette: THREE.DataTexture): Materials {
 		return vec4(mix(c, base.mul(p2), secondary), 1);
 	})();
 
+	const night = uniform(0);
+	const building = toon(palette);
+	building.name = "building";
+	building.colorNode = paint.colorNode;
+	building.emissiveNode = Fn(() => {
+		// Pane-local position from the sub-texel UV spread (-1..1 across).
+		const [gu, gv] = palUV("glassBlue");
+		const d = uv()
+			.sub(vec2(gu, gv))
+			.div(TEXEL * WINDOW_SPREAD);
+		const a = abs(d);
+		const inPane = step(a.x.max(a.y), 1.2);
+		// Rounded-square glow: full in the middle, gone by the frame.
+		const r = a.x
+			.mul(a.x)
+			.mul(a.x)
+			.mul(a.x)
+			.add(a.y.mul(a.y).mul(a.y).mul(a.y))
+			.pow(0.25);
+		const fall = float(1).sub(smoothstep(0.35, 1, r));
+		// Each pane switches on at its own dusk level, gradually.
+		const id = attribute("win", "float");
+		const h = hash(id.mul(97.31).add(float(instanceIndex).mul(13.7)));
+		const on = smoothstep(0.25, 0.4, h).mul(
+			smoothstep(h.mul(0.5).add(0.1), h.mul(0.5).add(0.3), night),
+		);
+		const warm = vec3(1.0, 0.62, 0.24).mul(
+			mix(1.4, 2.2, hash(id.add(float(instanceIndex)))),
+		);
+		return warm.mul(fall.mul(on).mul(inPane).mul(step(0.5, id)));
+	})();
+
 	const kart = new KartMaterial();
 	kart.name = "kart";
 	kart.positionNode = Fn(() => {
@@ -586,6 +629,8 @@ export function createMaterials(palette: THREE.DataTexture): Materials {
 		sway,
 		crowd,
 		flag,
-		all: [world, paint, kart, foliage, crowd, flag],
+		building,
+		night,
+		all: [world, paint, kart, foliage, crowd, flag, building],
 	};
 }

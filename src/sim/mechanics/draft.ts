@@ -33,7 +33,7 @@ export function wakeOf(world: World, k: KartState): number {
 	let bestD = DRAFT_RANGE;
 	for (let i = 0; i < world.karts.length; i++) {
 		const o = world.karts[i] as KartState;
-		if (o === k || o.grace > 0) continue;
+		if (o === k || o.grace > 0 || o.branch !== k.branch) continue;
 		const dx = o.x - k.x;
 		const dz = o.z - k.z;
 		const dy = o.y - k.y;
@@ -82,7 +82,7 @@ export function botDraftLat(
 	let bestD = 30;
 	for (let i = 0; i < world.karts.length; i++) {
 		const o = world.karts[i] as KartState;
-		if (o === k || o.grace > 0 || o.hit > 0) continue;
+		if (o === k || o.grace > 0 || o.hit > 0 || o.branch !== k.branch) continue;
 		const ds = deltaS(track, k.s, o.s);
 		if (ds < 8 || ds > bestD) continue;
 		if (Math.abs(o.lateral - lat) > 3.5) continue;

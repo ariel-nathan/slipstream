@@ -106,7 +106,7 @@ export interface SpecFeature {
 	s: number;
 	/** -8..7: metres across the road from the centreline (mud: only the sign counts). */
 	lateral: number;
-	/** 0..15: mud length 14 + 2 x param m, gate phase param x 15 ticks, else 0. */
+	/** 0..15: mud length 14 + 2 x param m, gate phase param x 15 ticks, bollard radius 0.6 + 0.2 x param m, tram phase param x SPEC_TRAM_STEP ticks, else 0. */
 	param: number;
 }
 
@@ -124,10 +124,13 @@ export interface FeaturePinLike {
 const MUD = 2;
 const GATE = 4;
 const BOLLARD = 6;
+const TRAM = 7;
+/** A tram's phase step (ticks): its cycle (features.ts TRAM_PERIOD) is 16 of them. */
+export const SPEC_TRAM_STEP = 66;
 /** SpecFeature.kind of a ramp (not a feature pin: it shapes the road). */
 export const SPEC_RAMP = 5;
-/** Feature pin kinds a code may carry (Feature.Pad .. Feature.Sweeper). */
-export const SPEC_PIN_KINDS: readonly number[] = [1, 2, 3, 4, BOLLARD];
+/** Feature pin kinds a code may carry (Feature.Pad .. Feature.Sweeper, Bollard, Tram). */
+export const SPEC_PIN_KINDS: readonly number[] = [1, 2, 3, 4, BOLLARD, TRAM];
 
 /** A ramp feature's run-up and rise (m). */
 export function rampSize(f: SpecFeature): { run: number; rise: number } {
@@ -161,7 +164,9 @@ export function featureToPin(f: SpecFeature, length: number): FeaturePinLike {
 					? f.param * 15
 					: f.kind === BOLLARD
 						? 0.6 + 0.2 * f.param
-						: 0,
+						: f.kind === TRAM
+							? f.param * SPEC_TRAM_STEP
+							: 0,
 	};
 }
 
@@ -181,7 +186,9 @@ export function pinToFeature(p: FeaturePinLike, length: number): SpecFeature {
 						? Math.round(p.param / 15) % 16
 						: p.kind === BOLLARD
 							? Math.round((p.param - 0.6) / 0.2)
-							: 0,
+							: p.kind === TRAM
+								? Math.round(p.param / SPEC_TRAM_STEP) % 16
+								: 0,
 			),
 		),
 	};

@@ -7,10 +7,17 @@
 // Everything is seeded from the track, so a track always looks the same.
 import { attribute, clamp, mix, mrt, vec3, vec4 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import {
+	emptyTrackSample,
+	Feature,
+	sampleTrack,
+	trackFeatures,
+} from "../../sim/index.ts";
 import { GeoBuilder, mat } from "./geom.ts";
 import type { Quality } from "./index.ts";
 import type { Look } from "./looks.ts";
-import type { Materials } from "./materials.ts";
+import { type Materials, WINDOW_SPREAD } from "./materials.ts";
+import { palUV, TEXEL } from "./palette.ts";
 import { rng } from "./rng.ts";
 import type { Terrain } from "./terrain.ts";
 import type { TrackInfo } from "./trackinfo.ts";
@@ -46,30 +53,61 @@ const PAVEMENT = 4;
 let blockGeo: THREE.BufferGeometry | null = null;
 let houseGeo: THREE.BufferGeometry | null = null;
 
-/** Windows: rows x columns of panes on all four faces of a unit box. */
-function windows(gb: GeoBuilder, rows: number[], cols: number[]) {
+/**
+ * Windows: rows x columns of panes on all four faces of a unit box. Each
+ * pane's UVs spread a little inside the glass texel (still sampling it, the
+ * palette is nearest-filtered), so the building material knows where in the
+ * pane a fragment is; `ids` gets a pane number (from 1) per new vertex.
+ */
+function windows(
+	gb: GeoBuilder,
+	rows: number[],
+	cols: number[],
+	ids: number[],
+) {
 	const pane = new THREE.PlaneGeometry(1, 1);
+	const local = pane.toNonIndexed().getAttribute("uv");
+	const [gu, gv] = palUV("glassBlue");
+	const spread = 2 * WINDOW_SPREAD * TEXEL;
+	let id = 0;
 	for (let k = 0; k < 4; k++) {
 		const a = (k * Math.PI) / 2;
 		for (const y of rows)
 			for (const x of cols) {
 				const px = Math.cos(a) * x + Math.sin(a) * 0.505;
 				const pz = -Math.sin(a) * x + Math.cos(a) * 0.505;
+				while (ids.length < gb.vertexCount) ids.push(0);
+				const v0 = gb.vertexCount;
 				gb.add(pane, mat(px, y, pz, 0, a, 0, 0.17, 0.11, 1), "glassBlue");
+				id++;
+				for (let q = 0; q < gb.vertexCount - v0; q++) {
+					gb.uv[(v0 + q) * 2] = gu + (local.getX(q) - 0.5) * spread;
+					gb.uv[(v0 + q) * 2 + 1] = gv + (local.getY(q) - 0.5) * spread;
+					ids.push(id);
+				}
 			}
 	}
 	pane.dispose();
+}
+
+/** Build `gb` with its window ids as the "win" attribute. */
+function withWindows(gb: GeoBuilder, ids: number[]): THREE.BufferGeometry {
+	while (ids.length < gb.vertexCount) ids.push(0);
+	const g = gb.build();
+	g.setAttribute("win", new THREE.Float32BufferAttribute(ids, 1));
+	return g;
 }
 
 /** Flat-roofed block, 1 x 1 x 1 from y = 0 (scaled per instance). */
 function getBlockGeo(): THREE.BufferGeometry {
 	if (blockGeo) return blockGeo;
 	const gb = new GeoBuilder();
+	const ids: number[] = [];
 	gb.add(new THREE.BoxGeometry(1, 1, 1), mat(0, 0.5, 0), "paint", { paint: 1 });
 	gb.add(new THREE.BoxGeometry(1.03, 0.035, 1.03), mat(0, 1, 0), "roofDark");
 	gb.add(new THREE.BoxGeometry(1.01, 0.1, 1.01), mat(0, 0.05, 0), "darkMetal");
-	windows(gb, [0.3, 0.5, 0.7, 0.88], [-0.28, 0, 0.28]);
-	blockGeo = gb.build();
+	windows(gb, [0.3, 0.5, 0.7, 0.88], [-0.28, 0, 0.28], ids);
+	blockGeo = withWindows(gb, ids);
 	return blockGeo;
 }
 
@@ -77,13 +115,14 @@ function getBlockGeo(): THREE.BufferGeometry {
 function getHouseGeo(): THREE.BufferGeometry {
 	if (houseGeo) return houseGeo;
 	const gb = new GeoBuilder();
+	const ids: number[] = [];
 	gb.add(new THREE.BoxGeometry(1, 1, 1), mat(0, 0.5, 0), "paint", { paint: 1 });
 	const roof = new THREE.CylinderGeometry(0.62, 0.62, 1.06, 3, 1);
 	roof.rotateZ(Math.PI / 2);
 	gb.add(roof, mat(0, 1.14, 0, 0, 0, 0, 1, 1, 0.92), "roof");
 	gb.add(new THREE.BoxGeometry(0.2, 0.3, 0.12), mat(0, 0.15, 0.51), "woodDark");
-	windows(gb, [0.45, 0.78], [-0.3, 0.3]);
-	houseGeo = gb.build();
+	windows(gb, [0.45, 0.78], [-0.3, 0.3], ids);
+	houseGeo = withWindows(gb, ids);
 	return houseGeo;
 }
 
@@ -119,64 +158,92 @@ function cityBlocks(
 	const stepM = (quality === "low" ? 15 : 11) / Math.max(0.2, amount);
 	const step = Math.max(1, Math.round(stepM / t.spacing));
 	const clear = (x: number, z: number, need: number) => {
+		// The canal's quays keep a pavement too.
+		if (info.canalEdge(x, z) < need) return false;
 		const near = info.nearest(x, z, need + info.maxHalfWidth + 2);
 		return !near || near.edge >= need;
 	};
-	for (let i = 0; i < n; i += step) {
-		const tx0 = t.tangent[i * 3] as number;
-		const tz0 = t.tangent[i * 3 + 2] as number;
-		const tl = Math.hypot(tx0, tz0) || 1;
-		const tx = tx0 / tl;
-		const tz = tz0 / tl;
-		const rx = -tz;
-		const rz = tx;
-		for (const side of [-1, 1]) {
-			let back = info.halfWidth(i) + PAVEMENT;
-			for (let row = 0; row < rowsOut; row++) {
-				const house = r() < (row === 0 ? 0.45 : 0.25);
-				const w = 9 + r() * 6;
-				const d = 8 + r() * 5;
-				const h = house ? 6 + r() * 3 : 9 + r() * (row === 0 ? 14 : 22);
-				const off = back + d / 2;
-				back += d + 1.5;
-				const x = info.px(i) + rx * side * off;
-				const z = info.pz(i) + rz * side * off;
-				const rad = Math.min(w, d) * 0.48;
-				if (plots.some((p) => Math.hypot(p.x - x, p.z - z) < p.r + rad))
-					continue;
-				if (keepOut.some((k) => Math.hypot(k.x - x, k.z - z) < k.r + rad))
-					continue;
-				// Centre and four corners all a pavement clear of any road.
-				let ok = clear(x, z, PAVEMENT + d / 2 - 0.5);
-				for (const [a, b] of [
-					[-1, -1],
-					[1, -1],
-					[-1, 1],
-					[1, 1],
-				] as const) {
-					if (!ok) break;
-					ok = clear(
-						x + tx * a * w * 0.5 + rx * b * d * 0.5,
-						z + tz * a * w * 0.5 + rz * b * d * 0.5,
-						PAVEMENT,
-					);
+	// Tram lines: rails and stops out from the road on both sides.
+	for (const f of trackFeatures(t)) {
+		if (f.kind !== Feature.Tram) continue;
+		const S = sampleTrack(t, f.s + f.len / 2, emptyTrackSample());
+		const reach = f.amp + f.half + 3;
+		for (let l = -reach; l <= reach; l += 3)
+			keepOut.push({ x: S.x + S.rx * l, z: S.z + S.rz * l, r: 5 });
+	}
+	// Along the main road, then the alley (both sides of each).
+	const alley = info.alley;
+	const paths = [
+		{ P: t.position, T: t.tangent, n, hw: (i: number) => info.halfWidth(i) },
+		...(alley
+			? [
+					{
+						P: alley.position,
+						T: alley.tangent,
+						n: alley.count,
+						hw: () => alley.width / 2,
+					},
+				]
+			: []),
+	];
+	for (const path of paths)
+		for (let i = 0; i < path.n; i += step) {
+			const tx0 = path.T[i * 3] as number;
+			const tz0 = path.T[i * 3 + 2] as number;
+			const tl = Math.hypot(tx0, tz0) || 1;
+			const tx = tx0 / tl;
+			const tz = tz0 / tl;
+			const rx = -tz;
+			const rz = tx;
+			const cx = path.P[i * 3] as number;
+			const cz = path.P[i * 3 + 2] as number;
+			for (const side of [-1, 1]) {
+				let back = path.hw(i) + PAVEMENT;
+				for (let row = 0; row < rowsOut; row++) {
+					const house = r() < (row === 0 ? 0.45 : 0.25);
+					const w = 9 + r() * 6;
+					const d = 8 + r() * 5;
+					const h = house ? 6 + r() * 3 : 9 + r() * (row === 0 ? 14 : 22);
+					const off = back + d / 2;
+					back += d + 1.5;
+					const x = cx + rx * side * off;
+					const z = cz + rz * side * off;
+					const rad = Math.min(w, d) * 0.48;
+					if (plots.some((p) => Math.hypot(p.x - x, p.z - z) < p.r + rad))
+						continue;
+					if (keepOut.some((k) => Math.hypot(k.x - x, k.z - z) < k.r + rad))
+						continue;
+					// Centre and four corners all a pavement clear of any road.
+					let ok = clear(x, z, PAVEMENT + d / 2 - 0.5);
+					for (const [a, b] of [
+						[-1, -1],
+						[1, -1],
+						[-1, 1],
+						[1, 1],
+					] as const) {
+						if (!ok) break;
+						ok = clear(
+							x + tx * a * w * 0.5 + rx * b * d * 0.5,
+							z + tz * a * w * 0.5 + rz * b * d * 0.5,
+							PAVEMENT,
+						);
+					}
+					if (!ok) continue;
+					const lk = terrain.lake;
+					if (lk && Math.hypot(x - lk.x, z - lk.z) < lk.r + rad + 4) continue;
+					plots.push({ x, z, r: rad });
+					keepOut.push({ x, z, r: Math.max(w, d) * 0.62 });
+					const y = terrain.heightAt(x, z) - 0.3;
+					_q.setFromAxisAngle(_up, Math.atan2(-tz, tx));
+					_p.set(x, y, z);
+					_s.set(w, h, d);
+					const m = new THREE.Matrix4().compose(_p, _q, _s);
+					const c = WALLS[Math.floor(r() * WALLS.length)] as number;
+					(house ? houses : blocks).push({ m, c });
+					block(x, z, Math.max(w, d) * 0.6, y + h * (house ? 1.45 : 1.04));
 				}
-				if (!ok) continue;
-				const lk = terrain.lake;
-				if (lk && Math.hypot(x - lk.x, z - lk.z) < lk.r + rad + 4) continue;
-				plots.push({ x, z, r: rad });
-				keepOut.push({ x, z, r: Math.max(w, d) * 0.62 });
-				const y = terrain.heightAt(x, z) - 0.3;
-				_q.setFromAxisAngle(_up, Math.atan2(-tz, tx));
-				_p.set(x, y, z);
-				_s.set(w, h, d);
-				const m = new THREE.Matrix4().compose(_p, _q, _s);
-				const c = WALLS[Math.floor(r() * WALLS.length)] as number;
-				(house ? houses : blocks).push({ m, c });
-				block(x, z, Math.max(w, d) * 0.6, y + h * (house ? 1.45 : 1.04));
 			}
 		}
-	}
 	for (const [list, geo, name] of [
 		[blocks, getBlockGeo(), "city-blocks"],
 		[houses, getHouseGeo(), "city-houses"],
@@ -189,7 +256,7 @@ function cityBlocks(
 			paint.set([_c.r, _c.g, _c.b], k * 3);
 		});
 		g.setAttribute("paint", new THREE.InstancedBufferAttribute(paint, 3));
-		const im = new THREE.InstancedMesh(g, mats.paint, list.length);
+		const im = new THREE.InstancedMesh(g, mats.building, list.length);
 		list.forEach((b, k) => {
 			im.setMatrixAt(k, b.m);
 		});

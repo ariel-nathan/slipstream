@@ -4,6 +4,16 @@
  * Deterministic: fixed DT, sim math only (see math.ts), no hidden state
  * outside World (module scratch is fully rewritten every call).
  */
+import {
+	type Alley,
+	type AlleyProjection,
+	alleyS,
+	alleyU,
+	inAlleySpan,
+	projectAlley,
+	sampleAlley,
+	trackAlley,
+} from "./branch.ts";
 import { COUNTDOWN_TICKS, DT, LAPS, MAX_LAPS, TICK_RATE } from "./constants.ts";
 import { edgeOpen, openEdges } from "./edges.ts";
 import {
@@ -180,6 +190,7 @@ function newKart(id: number): KartState {
 		gateTick: -1,
 		air: 0,
 		bump: 0,
+		branch: 0,
 		buttons: 0,
 		driftCharge: 0,
 		driftArm: 0,
@@ -395,7 +406,7 @@ function drive(
 	const tricked =
 		(pressed & Button.Drift) !== 0 && !spun && tryTrick(k, steerIn);
 
-	sampleTrack(track, k.s, S);
+	roadFrame(k, track);
 	const nx = S.nx;
 	const ny = S.ny;
 	const nz = S.nz;
@@ -525,7 +536,8 @@ function drive(
 		// Surface features under the wheels (pads, oil; mud below).
 		const sp2 = vf * vf + vs * vs;
 		const spd = Math.sqrt(sp2);
-		const surf = surfaceAt(track, k.s, k.lateral);
+		// (Pads, mud and oil are on the main road; the alley has none.)
+		const surf = k.branch !== 0 ? 0 : surfaceAt(track, k.s, k.lateral);
 		if (surf === Feature.Pad) vf += touchPad(k);
 		else if (surf === Feature.Oil) touchOil(k, spd);
 		// Grip: rotate the velocity toward the heading (magnitude kept), then scrub.
@@ -744,11 +756,70 @@ function shove(k: KartState, jx: number, jz: number): void {
 	}
 }
 
+/** The frame of the road under k (the alley's while it is in the alley) into S. */
+function roadFrame(k: KartState, track: Track): void {
+	const al = k.branch !== 0 ? trackAlley(track) : null;
+	if (al) sampleAlley(al, alleyU(al, k.s, track.length), S);
+	else sampleTrack(track, k.s, S);
+}
+
+const aproj: AlleyProjection = { u: 0, lateral: 0, height: 0, beyond: false };
+
+/**
+ * Which road k is on, with its projection in `proj` (s always a main-track
+ * arc length) and its frame in S. A kart moves onto the alley only once it
+ * is past the main road's wall where the alley's road is (its mouth), and
+ * back once it is past the alley's walls inside the main road (or past its
+ * open end), so each road keeps its walls everywhere else.
+ */
+function roadUnder(k: KartState, track: Track, al: Alley): void {
+	const L = track.length;
+	if (k.branch === 0) {
+		projectInto(track, k.x, k.y, k.z, k.s, proj);
+		sampleTrack(track, proj.s, S);
+		if (
+			Math.abs(proj.lateral) <= S.width * 0.5 - KART_HALF_WIDTH ||
+			proj.lateral * al.side <= 0 ||
+			!inAlleySpan(al, proj.s, L, 2)
+		)
+			return;
+		projectAlley(al, k.x, k.y, k.z, aproj);
+		if (
+			aproj.beyond ||
+			Math.abs(aproj.lateral) > al.width * 0.5 - KART_HALF_WIDTH ||
+			Math.abs(aproj.height) > 2.5
+		)
+			return;
+		k.branch = 1;
+	} else {
+		projectAlley(al, k.x, k.y, k.z, aproj);
+		if (
+			aproj.beyond ||
+			Math.abs(aproj.lateral) > al.width * 0.5 - KART_HALF_WIDTH
+		) {
+			projectInto(track, k.x, k.y, k.z, alleyS(al, aproj.u, L), proj);
+			sampleTrack(track, proj.s, S);
+			if (Math.abs(proj.lateral) <= S.width * 0.5 - KART_HALF_WIDTH) {
+				k.branch = 0;
+				return;
+			}
+		}
+	}
+	proj.s = alleyS(al, aproj.u, L);
+	proj.lateral = aproj.lateral;
+	proj.height = aproj.height;
+	sampleAlley(al, aproj.u, S);
+}
+
 /** Track constraints: projection, walls, ground contact, up vector. */
 function constrain(k: KartState, track: Track): void {
 	const sBefore = k.s;
-	projectInto(track, k.x, k.y, k.z, k.s, proj);
-	sampleTrack(track, proj.s, S);
+	const al = trackAlley(track);
+	if (al) roadUnder(k, track, al);
+	else {
+		projectInto(track, k.x, k.y, k.z, k.s, proj);
+		sampleTrack(track, proj.s, S);
+	}
 	k.s = proj.s;
 	k.lateral = proj.lateral;
 
@@ -884,7 +955,7 @@ function advanceRace(
  * left without input is never moved (Reset is always there).
  */
 function watchdog(k: KartState, track: Track): void {
-	sampleTrack(track, k.s, S);
+	roadFrame(k, track);
 	const fwd = k.vx * S.tx + k.vy * S.ty + k.vz * S.tz;
 	const driving = (k.buttons & (Button.Accel | Button.Brake)) !== 0;
 	if (driving && fwd < STUCK_SPEED) k.stuck++;
@@ -902,9 +973,12 @@ function fallRespawn(k: KartState, track: Track): void {
 	respawn(k, track, (k.buttons & Button.Drift) !== 0);
 }
 
-/** Place the kart on the centreline at its current s, facing forward, stopped, ghosted briefly. */
+/**
+ * Place the kart on the centreline at its current s, facing forward, stopped,
+ * ghosted briefly (in the alley: on the alley's centreline, where it was).
+ */
 function respawn(k: KartState, track: Track, driftHeld: boolean): void {
-	sampleTrack(track, k.s, S);
+	roadFrame(k, track);
 	k.x = S.x;
 	k.y = S.y;
 	k.z = S.z;
@@ -989,8 +1063,9 @@ const HEADER_BYTES = 4 + 8 + 8 + 3;
 /**
  * v7: per-kart slip (oil) and trick (signed air-spin ticks).
  * v8: race rules in the header, mechanic kart fields and spark timers.
+ * v9: per-kart branch (main road or the city alley).
  */
-const ENCODE_VERSION = 8;
+const ENCODE_VERSION = 9;
 /** Phase byte flag: items are on. */
 const ITEMS_FLAG = 0x80;
 /** Encoded live item: u8 slot, kind, owner, bounces; u16 age; f64 s, lat, vs, vl. */

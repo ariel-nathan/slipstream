@@ -792,6 +792,160 @@ function streetWidths(
 	}
 }
 
+/** Canal half width (water and quays, m) and its humpback bridges' rise and half length (m). */
+export const CANAL_HALF = 8;
+const BRIDGE_RISE = 2.3;
+const BRIDGE_HALF = 15;
+/** The canal runs on this far (m) past its outermost bridges. */
+const CANAL_REACH = 130;
+
+/**
+ * A straight canal across the town: a line square to a calm straight that
+ * meets the road only on calm straights (2 to 4 times, each nearly square,
+ * well apart along the lap and away from the start) and keeps clear of the
+ * road everywhere else. Every crossing becomes a humpback bridge. Works on
+ * the planar loop (sample i at planar arc length i * sp); null if no line
+ * fits.
+ */
+function planCanal(
+	flat: Float64Array,
+	n: number,
+	sp: number,
+	absK: Float64Array,
+	startS: number,
+	L: number,
+	sub: number,
+): {
+	x: number;
+	z: number;
+	dx: number;
+	dz: number;
+	t0: number;
+	t1: number;
+	crossings: number[];
+} | null {
+	const rng = mulberry32(sub);
+	const calm = windowMax(
+		absK,
+		Math.round((BRIDGE_HALF + 10) / sp),
+		Math.round((BRIDGE_HALF + 10) / sp),
+	);
+	const px = (i: number) => flat[mod(i, n) * 3] as number;
+	const pz = (i: number) => flat[mod(i, n) * 3 + 2] as number;
+	const lap = (a: number, b: number) => Math.abs(mod(a - b + L / 2, L) - L / 2);
+	const okSpot = (s: number) => {
+		const r = mod(s - startS + L / 2, L) - L / 2;
+		return (
+			(calm[mod(Math.round(s / sp), n)] as number) < 1 / 160 &&
+			(r > START_AHEAD + BRIDGE_HALF + 15 ||
+				r < -(START_BACK + BRIDGE_HALF + 15))
+		);
+	};
+	/** Road centre to canal centre, at the least, away from the bridges (m). */
+	const need = 10.5 + CANAL_HALF + 6;
+	const stride = Math.max(1, Math.round(9 / sp));
+	const off = Math.floor(rng() * n);
+	let single: ReturnType<typeof planCanal> = null;
+	for (let q = 0; q < n; q += stride) {
+		const i = (q + off) % n;
+		if (!okSpot(i * sp)) continue;
+		const tx = px(i + 1) - px(i - 1);
+		const tz = pz(i + 1) - pz(i - 1);
+		const tl = Math.sqrt(tx * tx + tz * tz) || 1;
+		// Square to the road here.
+		const dx = -tz / tl;
+		const dz = tx / tl;
+		const ox = px(i);
+		const oz = pz(i);
+		// Every crossing of the line with the loop, along the line.
+		const hits: { t: number; s: number; ok: boolean }[] = [];
+		for (let j = 0; j < n; j++) {
+			const ax = px(j);
+			const az = pz(j);
+			const ex = px(j + 1) - ax;
+			const ez = pz(j + 1) - az;
+			const den = dx * ez - dz * ex;
+			if (Math.abs(den) < 1e-9) continue;
+			// o + t d = a + u e
+			const wx = ax - ox;
+			const wz = az - oz;
+			const t = (wx * ez - wz * ex) / den;
+			const u = (wx * dz - wz * dx) / den;
+			if (u < 0 || u >= 1) continue;
+			const el = Math.sqrt(ex * ex + ez * ez) || 1;
+			const s = (j + u) * sp;
+			const square = Math.abs((dx * ex + dz * ez) / el) < 0.35;
+			hits.push({ t, s, ok: square && okSpot(s) });
+		}
+		hits.sort((a, b) => a.t - b.t);
+		let h0 = 0;
+		for (let h = 1; h < hits.length; h++)
+			if (
+				Math.abs((hits[h] as { t: number }).t) <
+				Math.abs((hits[h0] as { t: number }).t)
+			)
+				h0 = h;
+		if (!hits[h0]?.ok) continue;
+		// Take in bridges either way while they qualify and stay well apart
+		// along the lap; the canal ends short of the first one that doesn't.
+		const used = [hits[h0] as { t: number; s: number }];
+		let lo = h0;
+		let hi = h0;
+		const fits = (c: { s: number; ok: boolean }) =>
+			c.ok && used.every((u) => lap(u.s, c.s) >= 230);
+		while (
+			hi + 1 < hits.length &&
+			fits(hits[hi + 1] as { s: number; ok: boolean })
+		) {
+			hi++;
+			used.push(hits[hi] as { t: number; s: number });
+		}
+		while (lo > 0 && fits(hits[lo - 1] as { s: number; ok: boolean })) {
+			lo--;
+			used.push(hits[lo] as { t: number; s: number });
+		}
+		const tLo = (hits[lo] as { t: number }).t;
+		const tHi = (hits[hi] as { t: number }).t;
+		const t0 = Math.max(
+			tLo - CANAL_REACH,
+			lo > 0 ? (hits[lo - 1] as { t: number }).t + need + 6 : -Infinity,
+		);
+		const t1 = Math.min(
+			tHi + CANAL_REACH,
+			hi + 1 < hits.length
+				? (hits[hi + 1] as { t: number }).t - need - 6
+				: Infinity,
+		);
+		if (tLo - t0 < 30 || t1 - tHi < 30) continue;
+		// Clear of the road away from its bridges.
+		let ok = true;
+		for (let j = 0; j < n && ok; j += 2) {
+			const s = j * sp;
+			if (used.some((c) => lap(s, c.s) < BRIDGE_HALF + 22)) continue;
+			const wx = px(j) - ox;
+			const wz = pz(j) - oz;
+			const t = Math.max(t0, Math.min(t1, wx * dx + wz * dz));
+			const ex = wx - dx * t;
+			const ez = wz - dz * t;
+			if (ex * ex + ez * ez < need * need) ok = false;
+		}
+		if (!ok) continue;
+		const plan = {
+			x: ox,
+			z: oz,
+			dx,
+			dz,
+			t0,
+			t1,
+			crossings: used.map((c) => c.s).sort((a, b) => a - b),
+		};
+		// Rather a canal right across the town (two bridges or more).
+		if (used.length >= 2) return plan;
+		single ??= plan;
+	}
+	return single;
+}
+
 /** A rounded-rectangle oval; always valid. Only used if every candidate failed. */
 function buildFallback(seed: number, env: Environment): Built {
 	const built = buildFromPolygon(
@@ -1038,7 +1192,16 @@ export function buildFromPolygon(
 	// Crests sit on straight bits away from the start.
 	const crestCost = windowMax(absK, Math.round(40 / sp2), Math.round(40 / sp2));
 	const crests: { s: number; h: number; w: number }[] = [];
-	const rolled = 1 + (rng() < 0.55 ? 1 : 0);
+	// City streets (crests left automatic): a canal across the town, with a
+	// humpback bridge wherever the road meets it. Those are the crests.
+	const canal =
+		layout === "streets" && (!custom || custom.crests === null)
+			? planCanal(flat, n2, sp2, absK, startS2, L2, hashInt(seed, 0xca7a1))
+			: null;
+	if (canal)
+		for (const c of canal.crossings)
+			crests.push({ s: c, h: BRIDGE_RISE, w: BRIDGE_HALF });
+	const rolled = canal ? 0 : 1 + (rng() < 0.55 ? 1 : 0);
 	const wantCrests = custom && custom.crests !== null ? custom.crests : rolled;
 	for (let c = 0; c < wantCrests; c++) {
 		let bestI = -1;
@@ -1094,6 +1257,14 @@ export function buildFromPolygon(
 			const i = (q + offset) % n2;
 			const rel = mod(i * sp2 - startS2 + L2 / 2, L2) - L2 / 2;
 			if (rel > -RAMP_START_BEHIND && rel < RAMP_START_AHEAD) continue;
+			// A bridge keeps its hump: no ramp near it.
+			if (
+				canal?.crossings.some(
+					(c) =>
+						Math.abs(mod(i * sp2 - c + L2 / 2, L2) - L2 / 2) < RAMP_CREST_GAP,
+				)
+			)
+				continue;
 			const cc = landCost[i] as number;
 			if (cc < bestC) {
 				bestC = cc;
@@ -1320,6 +1491,20 @@ export function buildFromPolygon(
 		curvature,
 		gates,
 		jumps,
+		...(canal
+			? {
+					canal: {
+						x: canal.x,
+						z: canal.z,
+						dx: canal.dx,
+						dz: canal.dz,
+						t0: canal.t0,
+						t1: canal.t1,
+						half: CANAL_HALF,
+						bridges: canal.crossings.map(finalS).sort((a, b) => a - b),
+					},
+				}
+			: {}),
 		theme: {
 			env,
 			layout,
