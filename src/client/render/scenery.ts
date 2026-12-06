@@ -241,9 +241,12 @@ export function* buildScenery(
 		}
 		tl[kind].push(m.clone());
 	};
+	// A look with no scatter (density 0) skips the grid: its cell would be
+	// infinite and every jittered position non-finite.
 	const cell = (low ? 13 : 8.5) / Math.sqrt(density);
+	const zEnd = density > 0 ? terrain.maxZ - 20 : -Infinity;
 	const pineBias = fbm(seed * 0.37, 1.3, seed, 1);
-	for (let z = terrain.minZ + 20; z < terrain.maxZ - 20; z += cell) {
+	for (let z = terrain.minZ + 20; z < zEnd; z += cell) {
 		for (let x = terrain.minX + 20; x < terrain.maxX - 20; x += cell) {
 			const jx =
 				x + (hash2(Math.round(x), Math.round(z), seed) - 0.5) * cell * 0.9;

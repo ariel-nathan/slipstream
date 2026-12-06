@@ -189,3 +189,30 @@ test("skyway: driving off an edge costs a moment, never a lap, and never gains",
 		expect(deltaS(t, s0, k.s)).toBeGreaterThan(40);
 	}
 });
+
+test("every environment's terrain and scenery build to completion", async () => {
+	const { LOOKS } = await import("../src/client/render/looks.ts");
+	const { createMaterials } = await import("../src/client/render/materials.ts");
+	const { createPalette } = await import("../src/client/render/palette.ts");
+	const { buildScenery } = await import("../src/client/render/scenery.ts");
+	const { buildTerrain, createTerrainMaterials } = await import(
+		"../src/client/render/terrain.ts"
+	);
+	const { TrackInfo } = await import("../src/client/render/trackinfo.ts");
+	const mats = createMaterials(createPalette());
+	const tm = createTerrainMaterials();
+	const drain = <T>(g: Generator<void, T, void>): T => {
+		for (let k = 0; k < 10_000; k++) {
+			const r = g.next();
+			if (r.done) return r.value;
+		}
+		throw new Error("build never finished");
+	};
+	const info = new TrackInfo(generateTrack(parseSeedLabel("sky-42") as number));
+	for (const look of Object.values(LOOKS)) {
+		const terrain = drain(buildTerrain(info, tm, "low", look));
+		const scenery = drain(buildScenery(info, terrain, mats, "low", look));
+		expect(scenery.group.children.length).toBeGreaterThan(0);
+		scenery.dispose();
+	}
+}, 30_000);
