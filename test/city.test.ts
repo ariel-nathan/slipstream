@@ -165,6 +165,7 @@ test("tram: a hit costs less speed than the same hit on a wall", () => {
 });
 
 test("every city seed's terrain and scenery (canal, alley, rails) build to completion", async () => {
+	const { buildCityMeshes } = await import("../src/client/render/citymesh.ts");
 	const { LOOKS } = await import("../src/client/render/looks.ts");
 	const { createMaterials } = await import("../src/client/render/materials.ts");
 	const { createPalette } = await import("../src/client/render/palette.ts");
@@ -186,8 +187,13 @@ test("every city seed's terrain and scenery (canal, alley, rails) build to compl
 	for (let n = 1; n <= 8; n++) {
 		const info = new TrackInfo(generateTrack(envSeed("city", n)));
 		const terrain = drain(buildTerrain(info, tm, "low", look));
+		const city = drain(buildCityMeshes(info, mats.world, terrain.heightAt));
 		const scenery = drain(buildScenery(info, terrain, mats, "low", look));
 		expect(scenery.group.children.length).toBeGreaterThan(0);
+		// Every city has tight corners (chevrons), so never nothing to draw.
+		expect(city?.group.children.length).toBeGreaterThan(0);
+		city?.dispose();
 		scenery.dispose();
+		terrain.dispose();
 	}
 }, 60_000);

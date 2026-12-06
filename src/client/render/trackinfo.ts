@@ -1,16 +1,27 @@
 // Derived, render-only data about a Track: a spatial hash of samples for fast
-// "how far is the road?" queries, per-sample curvature and bounds.
-import type { Track } from "../../sim/index.ts";
+// "how far is the road?" queries, per-sample curvature and bounds. The city
+// alley (sim branch.ts) counts as road too, and the canal as water.
+import {
+	type Alley,
+	type Track,
+	type TrackCanal,
+	trackAlley,
+} from "../../sim/index.ts";
 
 const CELL = 16;
+/** The canal's water lies this far (m) below the street at its bridges. */
+const CANAL_DROP = 1.6;
 
 export interface Nearest {
-	/** Sample index of the closest centreline point. */
+	/** Sample index of the closest main-road centreline point (on the alley: the one it maps to). */
 	i: number;
-	/** Horizontal distance to that point. */
+	/** Horizontal distance to that point (on the alley: to the alley's centreline). */
 	d: number;
 	/** Distance beyond the road edge (negative = on the road). */
 	edge: number;
+	/** The closest road is the alley, at its sample `ai`. */
+	alley?: boolean;
+	ai?: number;
 }
 
 export class TrackInfo {
@@ -25,10 +36,31 @@ export class TrackInfo {
 	readonly minY: number;
 	readonly maxY: number;
 	readonly maxHalfWidth: number;
+	/** The city alley (a second road), or null. */
+	readonly alley: Alley | null;
+	/** The city canal, or null. */
+	readonly canal: TrackCanal | null;
+	/** The canal's water level (street level at the bridges, less a drop); NaN without one. */
+	readonly canalWaterY: number;
 	private readonly cells = new Map<number, number[]>();
+	/** The alley's bounding box: minX, maxX, minZ, maxZ. */
+	private readonly alleyBox: number[];
 
 	constructor(track: Track) {
 		this.track = track;
+		this.alley = trackAlley(track);
+		this.canal = track.canal ?? null;
+		const box = [Infinity, -Infinity, Infinity, -Infinity];
+		if (this.alley) {
+			const P = this.alley.position;
+			for (let k = 0; k < this.alley.count; k++) {
+				box[0] = Math.min(box[0] as number, P[k * 3] as number);
+				box[1] = Math.max(box[1] as number, P[k * 3] as number);
+				box[2] = Math.min(box[2] as number, P[k * 3 + 2] as number);
+				box[3] = Math.max(box[3] as number, P[k * 3 + 2] as number);
+			}
+		}
+		this.alleyBox = box;
 		const n = track.count;
 		this.count = n;
 		let minX = Infinity;
@@ -64,6 +96,18 @@ export class TrackInfo {
 		this.minY = minY;
 		this.maxY = maxY;
 		this.maxHalfWidth = mhw;
+		let water = Number.NaN;
+		if (this.canal) {
+			water = Infinity;
+			const L = track.length;
+			for (const b of this.canal.bridges)
+				for (const off of [-17, 17]) {
+					const s = (((b + off) % L) + L) % L;
+					const i = Math.round(s / track.spacing) % n;
+					water = Math.min(water, this.py(i) - CANAL_DROP);
+				}
+		}
+		this.canalWaterY = water;
 
 		// Curvature from the heading change over +-k samples, then smoothed.
 		const raw = new Float32Array(n);
@@ -111,8 +155,13 @@ export class TrackInfo {
 		return (this.track.width[i] as number) / 2;
 	}
 
-	/** Closest sample within maxR metres (horizontal), or null. */
-	nearest(x: number, z: number, maxR: number): Nearest | null {
+	/** Closest sample within maxR metres (horizontal), or null; `withAlley` false: the main road only. */
+	nearest(
+		x: number,
+		z: number,
+		maxR: number,
+		withAlley = true,
+	): Nearest | null {
 		const r = Math.ceil(maxR / CELL);
 		const cx = Math.floor(x / CELL);
 		const cz = Math.floor(z / CELL);
@@ -133,9 +182,68 @@ export class TrackInfo {
 				}
 			}
 		}
+		const a = this.alley;
+		let ai = -1;
+		let aEdge = Infinity;
+		let aD = 0;
+		if (a && withAlley && this.nearAlley(x, z, maxR + a.width)) {
+			const P = a.position;
+			const hw = a.width / 2;
+			const lim = (maxR + hw) * (maxR + hw);
+			for (let k = 0; k < a.count; k++) {
+				const dx = x - (P[k * 3] as number);
+				const dz = z - (P[k * 3 + 2] as number);
+				const d2 = dx * dx + dz * dz;
+				if (d2 > lim) continue;
+				const d = Math.sqrt(d2);
+				if (d - hw < aEdge && d <= maxR) {
+					aEdge = d - hw;
+					aD = d;
+					ai = k;
+				}
+			}
+		}
+		const mainEdge =
+			best >= 0 ? Math.sqrt(bestD) - this.halfWidth(best) : Infinity;
+		if (a && ai >= 0 && aEdge < mainEdge) {
+			const L = this.track.length;
+			const s = (((a.sMap[ai] as number) % L) + L) % L;
+			const i = Math.floor(s / this.track.spacing) % this.count;
+			return { i, d: aD, edge: aEdge, alley: true, ai };
+		}
 		if (best < 0) return null;
 		const d = Math.sqrt(bestD);
 		return { i: best, d, edge: d - this.halfWidth(best) };
+	}
+
+	/** Is (x, z) within `r` of the alley's bounding box? */
+	private nearAlley(x: number, z: number, r: number): boolean {
+		const b = this.alleyBox;
+		return (
+			x > (b[0] as number) - r &&
+			x < (b[1] as number) + r &&
+			z > (b[2] as number) - r &&
+			z < (b[3] as number) + r
+		);
+	}
+
+	/**
+	 * Horizontal distance beyond the canal's quay edge (negative = over the
+	 * water); Infinity without a canal.
+	 */
+	canalEdge(x: number, z: number): number {
+		const c = this.canal;
+		if (!c) return Infinity;
+		const wx = x - c.x;
+		const wz = z - c.z;
+		// A box: square ends, so the quays close it off.
+		const along = wx * c.dx + wz * c.dz;
+		const ex = Math.abs(wz * c.dx - wx * c.dz) - c.half;
+		const et = Math.max(c.t0 - along, along - c.t1);
+		if (ex <= 0 && et <= 0) return Math.max(ex, et);
+		const ox = Math.max(ex, 0);
+		const ot = Math.max(et, 0);
+		return Math.sqrt(ox * ox + ot * ot);
 	}
 
 	/**
@@ -179,6 +287,25 @@ export class TrackInfo {
 					// Everything whose footprint covers this spot (crossings too).
 					if (edge < inner && low < yFoot) yFoot = low;
 				}
+			}
+		}
+		const a = this.alley;
+		if (a && this.nearAlley(x, z, outer + a.width)) {
+			const P = a.position;
+			const hw = a.width / 2;
+			for (let k = 0; k < a.count; k++) {
+				const dx = x - (P[k * 3] as number);
+				const dz = z - (P[k * 3 + 2] as number);
+				const d = Math.sqrt(dx * dx + dz * dz);
+				const edge = d - hw;
+				if (edge > outer) continue;
+				const low = P[k * 3 + 1] as number;
+				if (d < nearD) {
+					nearD = d;
+					yNear = low;
+					edgeNear = edge;
+				}
+				if (edge < inner && low < yFoot) yFoot = low;
 			}
 		}
 		let w = 0;

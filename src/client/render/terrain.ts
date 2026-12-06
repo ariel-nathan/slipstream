@@ -57,6 +57,8 @@ export interface Terrain {
 export interface TerrainMaterials {
 	ground: THREE.MeshToonNodeMaterial;
 	water: THREE.MeshBasicNodeMaterial;
+	/** Night level 0..1: the (unlit) water darkens with the sky. */
+	night: { value: number };
 	setTheme(theme: ThemeColors, look: Look): void;
 }
 
@@ -135,6 +137,7 @@ export function createTerrainMaterials(): TerrainMaterials {
 		return vec4(g.mul(m.mul(0.05).add(1)), 1);
 	})();
 
+	const night = uniform(0);
 	const water = new THREE.MeshBasicNodeMaterial();
 	water.name = "water";
 	water.colorNode = Fn(() => {
@@ -149,12 +152,14 @@ export function createTerrainMaterials(): TerrainMaterials {
 			vec3(wp.x.mul(0.21), wp.z.mul(0.21), time.mul(0.4).add(3)),
 		);
 		const ripple = smoothstep(0.38, 0.42, n.add(n2.mul(0.35)));
-		return vec4(mix(base, vec3(0.92, 0.98, 1), ripple.mul(0.7)), 1);
+		const c = mix(base, vec3(0.92, 0.98, 1), ripple.mul(0.7));
+		return vec4(c.mul(mix(float(1), float(0.35), night)), 1);
 	})();
 
 	return {
 		ground,
 		water,
+		night,
 		setTheme(theme, look) {
 			const gr = look.ground;
 			uGrass.value.copy(themedColor("grass", theme));
@@ -204,6 +209,95 @@ function naturalHeight(
 		peaks = (i + sstep(0.72, 1, f - i)) * tp.terrace;
 	} else peaks = ring * (0.45 + n * 0.9) * tp.peaks;
 	return base + (hills + bumps) * nearCalm + peaks;
+}
+
+/** The canal bed lies this far (m) below its water. */
+export const CANAL_DEPTH = 1.4;
+
+/**
+ * The street along the canal: one strip per side of its box (the long sides
+ * run on past the ends to cover the corners), from the quay edge out to
+ * where the terrain grid is uncut, following the uncut ground (`ground`) but
+ * never below a dry margin over the water.
+ */
+function* buildBanks(
+	info: TrackInfo,
+	res: number,
+	ground: (x: number, z: number) => number,
+): Generator<void, THREE.BufferGeometry, void> {
+	const c = info.canal as NonNullable<TrackInfo["canal"]>;
+	const wide = 3 + res * 1.5;
+	const across = Math.max(3, Math.ceil(wide / 1.5));
+	const pos: number[] = [];
+	const terr: number[] = [];
+	const idx: number[] = [];
+	const inf = { y: 0, w: 0, edge: 0 };
+	const dry = info.canalWaterY + 0.5;
+	// Strip frame: origin + u * a (along) + v * b (outward), a, b unit.
+	const strip = (
+		ox: number,
+		oz: number,
+		ax: number,
+		az: number,
+		bx: number,
+		bz: number,
+		len: number,
+	) => {
+		const along = Math.max(1, Math.ceil(len / 2));
+		const base = pos.length / 3;
+		for (let i = 0; i <= along; i++) {
+			const u = (i / along) * len;
+			for (let j = 0; j <= across; j++) {
+				const v = (j / across) * wide;
+				const x = ox + ax * u + bx * v;
+				const z = oz + az * u + bz * v;
+				const h = Math.max(ground(x, z), dry - (v / wide) * 3);
+				pos.push(x, h + 0.04, z);
+				info.roadInfluence(x, z, 4, 46, inf);
+				terr.push(1 - sstep(2, 26, inf.edge), 0);
+			}
+		}
+		const row = across + 1;
+		for (let i = 0; i < along; i++)
+			for (let j = 0; j < across; j++) {
+				const a = base + i * row + j;
+				const b = a + row;
+				// Wound so the top faces up whichever way the frame turns.
+				const up = ax * bz - az * bx > 0;
+				if (up) idx.push(a, a + 1, b, b, a + 1, b + 1);
+				else idx.push(a, b, a + 1, a + 1, b, b + 1);
+			}
+	};
+	const px = -c.dz;
+	const pz = c.dx;
+	const ends = [c.t0 - wide, c.t1 + wide];
+	for (const side of [-1, 1]) {
+		const t = side < 0 ? c.t0 : c.t1;
+		// Long sides, outward = +-perp.
+		const ox = c.x + c.dx * (ends[0] as number) + px * c.half * side;
+		const oz = c.z + c.dz * (ends[0] as number) + pz * c.half * side;
+		strip(
+			ox,
+			oz,
+			c.dx,
+			c.dz,
+			px * side,
+			pz * side,
+			(ends[1] as number) - (ends[0] as number),
+		);
+		yield;
+		// Ends, outward = +-along.
+		const ex = c.x + c.dx * t - px * c.half;
+		const ez = c.z + c.dz * t - pz * c.half;
+		strip(ex, ez, px, pz, c.dx * side, c.dz * side, c.half * 2);
+		yield;
+	}
+	const geo = new THREE.BufferGeometry();
+	geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+	geo.setAttribute("terr", new THREE.Float32BufferAttribute(terr, 2));
+	geo.setIndex(idx);
+	geo.computeVertexNormals();
+	return geo;
 }
 
 /** Terrain grid per tier: margin around the track (m), cell size (m), cap. */
@@ -408,8 +502,46 @@ export function* buildTerrain(
 				}
 				if ((i & 127) === 127) yield;
 			}
+			// The city alley, the same way.
+			const a = info.alley;
+			for (let i = 0; a && i < a.count; i++) {
+				const hw = a.width / 2 + 1.5;
+				const ax = a.position[i * 3] as number;
+				const ay = a.position[i * 3 + 1] as number;
+				const az = a.position[i * 3 + 2] as number;
+				const rx = a.right[i * 3] as number;
+				const ry = a.right[i * 3 + 1] as number;
+				const rz = a.right[i * 3 + 2] as number;
+				for (let lat = -hw; lat <= hw; lat += step) {
+					const x = ax + rx * lat;
+					const z = az + rz * lat;
+					const limit = ay + ry * lat - 0.15;
+					if (heightAtGrid(x, z) <= limit) continue;
+					const c = cellAt(x, z);
+					for (const k of [c, c + 1, c + vx, c + vx + 1]) {
+						if ((heights[k] as number) > limit) heights[k] = limit;
+					}
+				}
+			}
+			yield;
 		}
 		for (let k = 0; k < vx * vz; k++) pos[k * 3 + 1] = heights[k] as number;
+	}
+	// City canal: the grid is cut down to the canal bed in and just around it
+	// (its cells are too coarse for a crisp quay); a finer bank strip on every
+	// side lays the street back over the cut, matching the uncut grid at its
+	// outer edge. `natural` keeps the uncut heights.
+	const natural = heights.slice();
+	const canal = info.canal;
+	const waterY = info.canalWaterY;
+	const bed = waterY - CANAL_DEPTH;
+	if (canal) {
+		for (let k = 0; k < vx * vz; k++) {
+			if (info.canalEdge(pos[k * 3] as number, pos[k * 3 + 2] as number) < 2)
+				heights[k] = Math.min(heights[k] as number, bed);
+			pos[k * 3 + 1] = heights[k] as number;
+		}
+		yield;
 	}
 
 	const idx = new Uint32Array(nx * nz * 6);
@@ -484,6 +616,24 @@ export function* buildTerrain(
 	mesh.name = "ground";
 	group.add(mesh);
 
+	let canalGeo: THREE.BufferGeometry | null = null;
+	let bankGeo: THREE.BufferGeometry | null = null;
+	if (canal) {
+		canalGeo = new THREE.PlaneGeometry(canal.t1 - canal.t0, canal.half * 2);
+		canalGeo.rotateX(-Math.PI / 2);
+		canalGeo.rotateY(-Math.atan2(canal.dz, canal.dx));
+		const w = new THREE.Mesh(canalGeo, mats.water);
+		const mid = (canal.t0 + canal.t1) / 2;
+		w.position.set(canal.x + canal.dx * mid, waterY, canal.z + canal.dz * mid);
+		w.name = "canal";
+		group.add(w);
+		bankGeo = yield* buildBanks(info, res, (x, z) => uncut(x, z));
+		const bank = new THREE.Mesh(bankGeo, mats.ground);
+		bank.receiveShadow = true;
+		bank.name = "canal-banks";
+		group.add(bank);
+	}
+
 	let waterGeo: THREE.BufferGeometry | null = null;
 	if (lake) {
 		waterGeo = new THREE.CircleGeometry(lake.r * 1.25, 48);
@@ -502,18 +652,27 @@ export function* buildTerrain(
 		group.add(w);
 	}
 
-	const heightAt = heightAtGrid;
+	/** Ground height: the canal bed over the canal, else the uncut street. */
+	const heightAt = canal
+		? (x: number, z: number) => (info.canalEdge(x, z) < 0 ? bed : uncut(x, z))
+		: heightAtGrid;
+	function uncut(x: number, z: number): number {
+		return gridAt(natural, x, z);
+	}
 	function heightAtGrid(x: number, z: number): number {
+		return gridAt(heights, x, z);
+	}
+	function gridAt(hs: Float32Array, x: number, z: number): number {
 		const fx = clamp(((x - minX) / sx) * nx, 0, nx - 0.001);
 		const fz = clamp(((z - minZ) / sz) * nz, 0, nz - 0.001);
 		const i = Math.floor(fx);
 		const j = Math.floor(fz);
 		const tx = fx - i;
 		const tz = fz - j;
-		const a = heights[j * vx + i] as number;
-		const b = heights[j * vx + i + 1] as number;
-		const c = heights[(j + 1) * vx + i] as number;
-		const d = heights[(j + 1) * vx + i + 1] as number;
+		const a = hs[j * vx + i] as number;
+		const b = hs[j * vx + i + 1] as number;
+		const c = hs[(j + 1) * vx + i] as number;
+		const d = hs[(j + 1) * vx + i + 1] as number;
 		// Matches the triangle split (a, c, b) / (b, c, d).
 		if (tx + tz <= 1) return a + (b - a) * tx + (c - a) * tz;
 		return d + (c - d) * (1 - tx) + (b - d) * (1 - tz);
@@ -531,6 +690,8 @@ export function* buildTerrain(
 		dispose() {
 			geo.dispose();
 			waterGeo?.dispose();
+			canalGeo?.dispose();
+			bankGeo?.dispose();
 		},
 	};
 }

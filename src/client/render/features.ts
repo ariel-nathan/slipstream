@@ -24,10 +24,13 @@ import {
 	surfaceAt,
 	sweeperLat,
 	TICK_RATE,
+	TRAM_LENGTH,
+	TRAM_WIDTH,
 	TRICK_SPIN_TICKS,
 	type Track,
 	type TrackFeature,
 	trackFeatures,
+	tramLat,
 } from "../../sim/index.ts";
 import { GeoBuilder, mat } from "./geom.ts";
 import type { ItemsFrame } from "./items.ts";
@@ -47,6 +50,13 @@ const SIGN_AHEAD = 40;
 const MAX_PADS = 8;
 const CHEVRONS = 3;
 const MAX_BUMPERS = 4;
+const MAX_TRAMS = 6;
+/** Tram liveries (linear), picked per crossing. */
+const TRAM_COLS = [
+	new THREE.Color(0.75, 0.12, 0.08),
+	new THREE.Color(0.05, 0.42, 0.36),
+	new THREE.Color(0.9, 0.5, 0.05),
+];
 const PAD_COL = new THREE.Color(0.4, 2.0, 3.0);
 const BUMPER_COL = new THREE.Color(1.3, 0.36, 0.06);
 
@@ -437,6 +447,11 @@ export function buildFeatureMesh(
 			);
 		}
 	}
+	// Tram crossings: a pair of signs (the rails and posts are citymesh.ts).
+	for (const f of fs)
+		if (f.kind === Feature.Tram)
+			for (const e of [-1, 1])
+				sign(g, track, f.s - SIGN_AHEAD, e, "barrierBlue");
 	// One pair of signs per sweeper gate (its first bumper).
 	let lastSweep = -1e9;
 	for (const f of fs) {
@@ -573,6 +588,92 @@ function bumperGeometry(): THREE.BufferGeometry {
 	return b.build();
 }
 
+/**
+ * A single-car low-floor tram (original design), long along x (it runs
+ * across the road), floor at the road: a painted lower body under a band of
+ * glass, a pale roof with a pantograph, a lit sign and lamps at both ends.
+ */
+function tramGeometry(): THREE.BufferGeometry {
+	const b = new GeoBuilder();
+	const L = TRAM_LENGTH;
+	const W = TRAM_WIDTH;
+	b.add(
+		new THREE.BoxGeometry(L - 1.2, 0.45, W - 0.4),
+		mat(0, 0.42, 0),
+		"darkMetal",
+	);
+	for (const x of [-L * 0.32, L * 0.32])
+		for (const z of [-W * 0.36, W * 0.36])
+			b.add(
+				new THREE.CylinderGeometry(0.36, 0.36, 0.2, 10),
+				mat(x, 0.36, z, Math.PI / 2, 0, 0),
+				"tyre",
+			);
+	b.add(new THREE.BoxGeometry(L, 1.05, W), mat(0, 1.15, 0), "paint", {
+		paint: 1,
+	});
+	b.add(
+		new THREE.BoxGeometry(L + 0.04, 0.12, W + 0.04),
+		mat(0, 0.72, 0),
+		"yellow",
+	);
+	b.add(
+		new THREE.BoxGeometry(L - 0.3, 0.95, W + 0.02),
+		mat(0, 2.15, 0),
+		"glassBlue",
+	);
+	// Window pillars.
+	for (let k = -4; k <= 4; k++)
+		b.add(
+			new THREE.BoxGeometry(0.14, 0.95, W + 0.05),
+			mat(k * 1.2, 2.15, 0),
+			"ink",
+		);
+	b.add(new THREE.BoxGeometry(L, 0.5, W), mat(0, 2.87, 0), "offWhite");
+	b.add(
+		new THREE.BoxGeometry(L - 1.4, 0.16, W - 0.5),
+		mat(0, 3.2, 0),
+		"offWhite",
+	);
+	// Doors on both sides.
+	for (const x of [-L * 0.2, L * 0.2])
+		for (const z of [-1, 1])
+			b.add(
+				new THREE.BoxGeometry(1.1, 1.75, 0.05),
+				mat(x, 1.55, z * (W / 2 + 0.01)),
+				"ink",
+			);
+	// Ends: windscreen, destination sign, lamps.
+	for (const e of [-1, 1]) {
+		b.add(
+			new THREE.BoxGeometry(0.06, 0.9, W - 0.3),
+			mat(e * (L / 2 + 0.01), 2.15, 0),
+			"glassBlue",
+		);
+		b.add(
+			new THREE.BoxGeometry(0.06, 0.26, 1.3),
+			mat(e * (L / 2 + 0.02), 2.88, 0),
+			"windowLit",
+		);
+		for (const z of [-0.85, 0.85])
+			b.add(
+				new THREE.SphereGeometry(0.13, 8, 6),
+				mat(e * (L / 2 + 0.02), 1.0, z),
+				"windowLit",
+				{ flat: false },
+			);
+	}
+	// Pantograph: a folded arm and a contact bar.
+	for (const e of [-1, 1])
+		b.add(
+			new THREE.BoxGeometry(0.07, 0.9, 0.07),
+			mat(e * 0.3, 3.62, 0, 0, 0, e * 0.6),
+			"darkMetal",
+		);
+	b.add(new THREE.BoxGeometry(0.1, 0.06, 1.6), mat(0, 4.0, 0), "darkMetal");
+	return b.build();
+}
+
 function instanced(
 	geo: THREE.BufferGeometry,
 	material: THREE.Material,
@@ -628,12 +729,16 @@ export function createFeatureRig(paintMat: THREE.Material): FeatureRig {
 	const bp = bump.paint.array as Float32Array;
 	for (let i = 0; i < MAX_BUMPERS; i++) BUMPER_COL.toArray(bp, i * 3);
 	bump.paint.needsUpdate = true;
+	const tram = instanced(tramGeometry(), paintMat, MAX_TRAMS, "trams");
+	tram.mesh.castShadow = true;
+	tram.mesh.receiveShadow = true;
 	const group = new THREE.Group();
 	group.name = "features";
-	group.add(chev.mesh, bump.mesh);
+	group.add(chev.mesh, bump.mesh, tram.mesh);
 
 	let track: Track | null = null;
 	const sweepers: TrackFeature[] = [];
+	const trams: TrackFeature[] = [];
 	const kfx: KartFx[] = Array.from({ length: MAX_KARTS }, () => ({
 		trick: 0,
 		slip: 0,
@@ -647,8 +752,10 @@ export function createFeatureRig(paintMat: THREE.Material): FeatureRig {
 	const setTrack = (t: Track) => {
 		track = t;
 		sweepers.length = 0;
+		trams.length = 0;
 		let pads = 0;
 		for (const f of trackFeatures(t)) {
+			if (f.kind === Feature.Tram && trams.length < MAX_TRAMS) trams.push(f);
 			if (f.kind === Feature.Sweeper && sweepers.length < MAX_BUMPERS)
 				sweepers.push(f);
 			if (f.kind !== Feature.Pad || pads >= MAX_PADS) continue;
@@ -664,6 +771,15 @@ export function createFeatureRig(paintMat: THREE.Material): FeatureRig {
 		chev.mesh.count = pads * CHEVRONS;
 		chev.mesh.instanceMatrix.needsUpdate = true;
 		bump.mesh.count = sweepers.length;
+		tram.mesh.count = trams.length;
+		const tp = tram.paint.array as Float32Array;
+		trams.forEach((f, k) => {
+			const c = TRAM_COLS[
+				(Math.round(f.s) + k) % TRAM_COLS.length
+			] as THREE.Color;
+			c.toArray(tp, k * 3);
+		});
+		tram.paint.needsUpdate = true;
 		for (const k of kfx) {
 			k.trick = 0;
 			k.slip = 0;
@@ -874,6 +990,13 @@ export function createFeatureRig(paintMat: THREE.Material): FeatureRig {
 			bump.mesh.setMatrixAt(i, _m);
 		}
 		bump.mesh.instanceMatrix.needsUpdate = true;
+		// Trams cross on the same clock (a pure function of the tick).
+		for (let i = 0; i < trams.length; i++) {
+			const f = trams[i] as TrackFeature;
+			frame(t, f.s + f.len / 2, tramLat(f, tick), 0, _m);
+			tram.mesh.setMatrixAt(i, _m);
+		}
+		if (trams.length) tram.mesh.instanceMatrix.needsUpdate = true;
 		if (!fx || !frm) return;
 		const ks = frm.curr.karts;
 		for (let i = 0; i < ks.length && i < MAX_KARTS; i++)
@@ -885,7 +1008,7 @@ export function createFeatureRig(paintMat: THREE.Material): FeatureRig {
 		update,
 		prime(x, y, z) {
 			_m.makeTranslation(x, y + 1, z);
-			for (const m of [chev.mesh, bump.mesh]) {
+			for (const m of [chev.mesh, bump.mesh, tram.mesh]) {
 				if (m.count === 0) m.count = 1;
 				m.setMatrixAt(0, _m);
 				m.instanceMatrix.needsUpdate = true;
@@ -893,7 +1016,7 @@ export function createFeatureRig(paintMat: THREE.Material): FeatureRig {
 			track = null;
 		},
 		dispose() {
-			for (const m of [chev.mesh, bump.mesh]) {
+			for (const m of [chev.mesh, bump.mesh, tram.mesh]) {
 				m.geometry.dispose();
 				m.dispose();
 			}

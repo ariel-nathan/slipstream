@@ -264,6 +264,7 @@ export function* buildScenery(
 			if (skip) continue;
 			const lk = terrain.lake;
 			if (lk && Math.hypot(jx - lk.x, jz - lk.z) < lk.r * 1.9) continue;
+			if (info.canalEdge(jx, jz) < 6) continue;
 			const y = terrain.heightAt(jx, jz);
 			// Nothing under the sea; only rocks right on the shoreline.
 			const wet = seaY !== null && y < seaY + 1.2;

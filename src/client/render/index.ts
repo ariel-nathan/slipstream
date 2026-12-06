@@ -16,6 +16,7 @@
 //   scenery.ts    instanced trees/rocks/bushes + landmarks
 //   karts.ts      instanced karts + per-kart effects
 //   items.ts      instanced item pods, gusts and eddies + their particles
+//   citymesh.ts   city alley, canal quays and bridges, tram lines, chevrons
 //   features.ts   track features: mud, oil, pads, sweepers, jump markings,
 //                 warning signs + their particles
 //   ghost.ts      translucent best-lap ghost kart (visual only)
@@ -25,10 +26,16 @@
 import { fog } from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { Looks } from "../../net/looks.ts";
-import type { KartView, Track } from "../../sim/index.ts";
+import {
+	type AlleyProjection,
+	type KartView,
+	projectAlley,
+	type Track,
+} from "../../sim/index.ts";
 import type { Tier } from "../quality.ts";
 import { trackEnv } from "../theme.ts";
 import { ChaseCamera } from "./camera.ts";
+import { buildCityMeshes, type CityMeshes } from "./citymesh.ts";
 import { asyncPipelines } from "./compile.ts";
 import { buildFeatureMesh, createFeatureRig } from "./features.ts";
 import { createGhost, type GhostView } from "./ghost.ts";
@@ -181,6 +188,8 @@ interface World {
 	scenery: Scenery;
 	/** Static feature decals and signs (null: the track has none). */
 	features: THREE.Mesh | null;
+	/** City alley, canal, tram lines and corner chevrons (null: none). */
+	city: CityMeshes | null;
 	group: THREE.Group;
 }
 
@@ -370,6 +379,7 @@ export async function createRenderer(
 		w.terrain.dispose();
 		w.scenery.dispose();
 		w.features?.geometry.dispose();
+		w.city?.dispose();
 		// geometry.dispose() frees only the vertex buffers: a mesh's render
 		// objects (bind groups, uniform buffers, node state, and a strong ref
 		// to the geometry's arrays) go only when the mesh or its material is
@@ -401,6 +411,12 @@ export async function createRenderer(
 				times.track += ms;
 			},
 		);
+		const city = yield* timed(
+			buildCityMeshes(info, mats.world, terrain.heightAt),
+			(ms) => {
+				times.track += ms;
+			},
+		);
 		const scenery = yield* timed(
 			buildScenery(info, terrain, mats, options.quality, look),
 			(ms) => {
@@ -413,7 +429,17 @@ export async function createRenderer(
 		group.name = "world";
 		group.add(terrain.group, trackMeshes.group, scenery.group);
 		if (features) group.add(features);
-		return { track: t, info, terrain, trackMeshes, scenery, features, group };
+		if (city) group.add(city.group);
+		return {
+			track: t,
+			info,
+			terrain,
+			trackMeshes,
+			scenery,
+			features,
+			city,
+			group,
+		};
 	}
 	/** World under construction (replaces the shown one once built). */
 	let building: Generator<void, World, void> | null = null;
@@ -609,7 +635,14 @@ export async function createRenderer(
 		);
 	}
 
-	// Keep the chase camera between the barriers and above the road surface.
+	// Keep the chase camera between the barriers and above the road surface
+	// (the city alley's walls too: inside either road is fine).
+	const camAlley: AlleyProjection = {
+		u: 0,
+		lateral: 0,
+		height: 0,
+		beyond: false,
+	};
 	const keepInside = (p: THREE.Vector3) => {
 		const w = world;
 		if (!w) return;
@@ -617,19 +650,42 @@ export async function createRenderer(
 		if (!near) return;
 		const t = w.info.track;
 		const i = near.i;
-		const rx = t.right[i * 3] as number;
-		const rz = t.right[i * 3 + 2] as number;
+		const mainLat = (k: number) => {
+			const rx = t.right[k * 3] as number;
+			const rz = t.right[k * 3 + 2] as number;
+			const rl = Math.hypot(rx, rz) || 1;
+			return ((p.x - w.info.px(k)) * rx + (p.z - w.info.pz(k)) * rz) / rl;
+		};
+		const alley = w.info.alley;
+		let P = t.position;
+		let R = t.right;
+		let k = i;
+		let lim = w.info.halfWidth(i) - 1.2;
+		let other = false;
+		if (alley && near.alley && near.ai !== undefined) {
+			P = alley.position;
+			R = alley.right;
+			k = near.ai;
+			lim = alley.width / 2 - 1;
+			other = Math.abs(mainLat(i)) < w.info.halfWidth(i) - 1.2;
+		} else if (alley) {
+			projectAlley(alley, p.x, p.y, p.z, camAlley);
+			other =
+				!camAlley.beyond && Math.abs(camAlley.lateral) < alley.width / 2 - 1;
+		}
+		const rx = R[k * 3] as number;
+		const rz = R[k * 3 + 2] as number;
 		const rl = Math.hypot(rx, rz) || 1;
-		const dx = p.x - w.info.px(i);
-		const dz = p.z - w.info.pz(i);
+		const dx = p.x - (P[k * 3] as number);
+		const dz = p.z - (P[k * 3 + 2] as number);
 		const lat = (dx * rx + dz * rz) / rl;
-		const lim = w.info.halfWidth(i) - 1.2;
-		if (Math.abs(lat) > lim && Math.abs(lat) < lim + 6) {
+		if (!other && Math.abs(lat) > lim && Math.abs(lat) < lim + 6) {
 			const push = Math.sign(lat) * lim - lat;
 			p.x += (rx / rl) * push;
 			p.z += (rz / rl) * push;
 		}
-		const roadY = w.info.py(i) + (t.right[i * 3 + 1] as number) * lat + 0.9;
+		const roadY =
+			(P[k * 3 + 1] as number) + (R[k * 3 + 1] as number) * lat + 0.9;
 		if (Math.abs(lat) < lim + 6 && p.y < roadY) p.y = roadY;
 	};
 
@@ -689,6 +745,8 @@ export async function createRenderer(
 
 			const rules = frame.rules ?? null;
 			night.apply(rules?.night ?? 0);
+			mats.night.value = rules?.night ?? 0;
+			terrainMats.night.value = rules?.night ?? 0;
 			rulesFx.update(
 				rules,
 				w.track,

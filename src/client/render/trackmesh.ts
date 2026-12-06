@@ -27,7 +27,16 @@ import {
 	vec4,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
-import { edgeOpen, openEdges } from "../../sim/index.ts";
+import {
+	type AlleyProjection,
+	edgeOpen,
+	Feature,
+	inAlleySpan,
+	openEdges,
+	projectAlley,
+	trackFeatures,
+} from "../../sim/index.ts";
+import { mod as wrap } from "../../sim/math.ts";
 import { GeoBuilder } from "./geom.ts";
 import type { Look } from "./looks.ts";
 import { CelMaterial } from "./materials.ts";
@@ -158,6 +167,9 @@ export interface TrackMeshes {
 
 const v = () => new THREE.Vector3();
 
+/** The barrier opens this far (m) past a tram's sides at a crossing. */
+export const TRAM_GAP_PAD = 1.2;
+
 /** Builds the track meshes in steps (see buildTerrain). */
 export function* buildTrackMeshes(
 	info: TrackInfo,
@@ -285,6 +297,29 @@ export function* buildTrackMeshes(
 	// which z-fought at the seam whenever count was not a multiple of bStep).
 	const next = (r: number) => (r + bStep >= n ? 0 : r + bStep);
 	const blockP = t.length / (2 * Math.max(1, Math.round(t.length / 5.2)));
+	// Tram crossings: the barrier opens for the rails (citymesh.ts posts).
+	const trams = trackFeatures(t).filter((f) => f.kind === Feature.Tram);
+	const tramGap = (sMid: number) =>
+		trams.some((f) => {
+			const d = Math.abs(
+				wrap(sMid - f.s - f.len / 2 + t.length / 2, t.length) - t.length / 2,
+			);
+			return d < f.len / 2 + TRAM_GAP_PAD;
+		});
+	// City alley: no barrier where its tarmac joins the main road (its mouths).
+	const alley = info.alley;
+	const ap: AlleyProjection = { u: 0, lateral: 0, height: 0, beyond: false };
+	const alleyMouth = (sMid: number, side: number, i: number, j: number) => {
+		if (!alley || side !== alley.side) return false;
+		if (!inAlleySpan(alley, sMid, t.length, 4)) return false;
+		const lat = ((info.halfWidth(i) + info.halfWidth(j)) / 2 + T / 2) * side;
+		const x = (info.px(i) + info.px(j)) / 2 + (t.right[i * 3] as number) * lat;
+		const y = (info.py(i) + info.py(j)) / 2;
+		const z =
+			(info.pz(i) + info.pz(j)) / 2 + (t.right[i * 3 + 2] as number) * lat;
+		projectAlley(alley, x, y, z, ap);
+		return !ap.beyond && Math.abs(ap.lateral) < alley.width / 2;
+	};
 	for (let r = 0; r < n; r += bStep) {
 		const i = r;
 		const j = next(r);
@@ -300,6 +335,7 @@ export function* buildTrackMeshes(
 			: "barrierBlue";
 		for (const side of [-1, 1]) {
 			if (edges && edgeOpen(edges, t, sMid, side)) continue;
+			if (alleyMouth(sMid, side, i, j) || tramGap(sMid)) continue;
 			const hi = info.halfWidth(i) * side;
 			const hj = info.halfWidth(j) * side;
 			const ti = T * side;
@@ -319,7 +355,12 @@ export function* buildTrackMeshes(
 			gb.quadFacing(a0, b0, b1, a1, face, inward.copy(Rv).negate());
 			gb.quadFacing(a1, b1, b2, a2, "offWhite", Nv);
 			gb.quadFacing(a2, b2, b3, a3, face, Rv);
-			if (!floating)
+			// Not over the canal (the bridge's own walls go down to the water).
+			if (
+				!floating &&
+				info.canalEdge(a4.x, a4.z) > 0.5 &&
+				info.canalEdge(b4.x, b4.z) > 0.5
+			)
 				gb.quadFacing(a3, b3, b4, a4, "grassDark", inward.copy(Rv).add(Nv));
 		}
 	}
@@ -399,6 +440,8 @@ export function* buildTrackMeshes(
 		const ground = heightAt(x, z);
 		const gap = y - ground;
 		if (gap < 2.2) continue;
+		// Canal bridges stand on their own arches.
+		if (info.canalEdge(x, z) < info.halfWidth(i) + 3) continue;
 		for (const side of [-0.55, 0.55]) {
 			const lat = info.halfWidth(i) * side;
 			const px = x + (t.right[i * 3] as number) * lat;
