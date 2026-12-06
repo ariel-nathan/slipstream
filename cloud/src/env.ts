@@ -1,3 +1,4 @@
+import { rollSeed } from "../../src/sim/index.ts";
 import type { MatchmakerDO } from "./matchmaker.ts";
 import type { RoomDO } from "./room-do.ts";
 
@@ -68,8 +69,10 @@ export function randomCode(length: number): string {
 	return [...bytes].map((b) => ALPHABET[b % ALPHABET.length]).join("");
 }
 
+/** A random track seed, any environment (rollSeed). */
 export function randomSeed(): number {
-	return 1 + ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 0) % 99999);
+	const r = crypto.getRandomValues(new Uint32Array(2));
+	return rollSeed((r[0] ?? 0) / 2 ** 32, (r[1] ?? 0) / 2 ** 32);
 }
 
 export function json(data: unknown, init: ResponseInit = {}): Response {

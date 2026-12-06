@@ -46,7 +46,16 @@ export const Feature = {
 	Oil: 3,
 	/** A bumper sliding across the road, solid (sweeperLat). */
 	Sweeper: 4,
+	/**
+	 * Street furniture (city): a solid round post, planter or kiosk that stays
+	 * put; hitting it knocks a kart aside like a sweeper bumper. Pin param =
+	 * radius (m). Kind 5 is taken by track codes' ramps (trackcode.ts).
+	 */
+	Bollard: 6,
 } as const;
+
+/** Bollard radius (m) range a track code can hold: BOLLARD_MIN + 0.2 * param. */
+export const BOLLARD_MIN = 0.6;
 
 /**
  * A feature in track space. Zones (pad, mud, oil) cover arc lengths
@@ -226,6 +235,15 @@ export function expandFeatures(
 				half: (depth + 1) / 2,
 				side,
 			});
+		} else if (p.kind === Feature.Bollard) {
+			const r = Math.max(BOLLARD_MIN, p.param);
+			add({
+				kind: Feature.Bollard,
+				s: p.s - r,
+				len: 2 * r,
+				lat: p.lat,
+				half: r,
+			});
 		} else if (p.kind === Feature.Sweeper) {
 			for (let b = 0; b < 2; b++) {
 				const sb = p.s + b * SWEEP_SPACING;
@@ -325,8 +343,8 @@ export function placeFeatures(track: Track, rng: () => number): FeaturePin[] {
 		out.push({ kind, s: mod(s, L), lat, param });
 	};
 	/** Claim [a, b) plus the gap on both sides, if free. */
-	const take = (a: number, b: number) => {
-		if (overlaps(a - FEATURE_GAP, b + FEATURE_GAP)) return false;
+	const take = (a: number, b: number, gap = FEATURE_GAP) => {
+		if (overlaps(a - gap, b + gap)) return false;
 		busy.push([a, b]);
 		return true;
 	};
@@ -433,8 +451,75 @@ export function placeFeatures(track: Track, rng: () => number): FeaturePin[] {
 		oil++;
 	}
 
+	if (track.theme.env === "city") placeStreetFurniture(track, rng, take, pin);
+
 	out.sort((a, b) => a.s - b.s);
 	return out;
+}
+
+/** Planter / kiosk radii (m) and how many planters a city lap gets. */
+const PLANTER_R = 1.2;
+const KIOSK_R = 2;
+const PLANTERS: [number, number] = [3, 2];
+/** Clear road (m) kept between a piece of furniture and any other feature. */
+const FURNITURE_GAP = 10;
+
+/**
+ * City street furniture (after everything else, so the other features of a
+ * seed are as before): planters against the kerb on straights, alternating
+ * sides, and on a wide boulevard a kiosk in the middle of the road that
+ * splits it into two lanes (pick a side early). Each leaves well over 60% of
+ * the road clear and is a solid, visible object, so it reads at speed.
+ */
+function placeStreetFurniture(
+	track: Track,
+	rng: () => number,
+	take: (a: number, b: number, gap?: number) => boolean,
+	pin: (kind: number, s: number, lat: number, param?: number) => void,
+): void {
+	const L = track.length;
+	const n = track.count;
+	const sp = track.spacing;
+	const idx = (s: number) => {
+		const i = Math.floor(mod(s, L) / sp);
+		return i >= n ? 0 : i;
+	};
+	const half = (s: number) => (track.width[idx(s)] as number) / 2;
+	const calm = (s: number, a: number, b: number, lim: number) => {
+		for (let d = a; d <= b; d += sp)
+			if (Math.abs(track.curvature[idx(s + d)] as number) > lim) return false;
+		return true;
+	};
+	// Kiosk: the widest calm stretch, if it is a boulevard.
+	let best = -1;
+	let bestW = 18.4;
+	for (let q = 0; q < n; q += Math.max(1, Math.round(4 / sp))) {
+		const s = q * sp;
+		const w = Math.min(half(s - 10), half(s), half(s + 10)) * 2;
+		if (w > bestW && calm(s, -25, 25, 1 / 200)) {
+			bestW = w;
+			best = s;
+		}
+	}
+	if (best >= 0 && take(best - KIOSK_R, best + KIOSK_R, FURNITURE_GAP))
+		pin(Feature.Bollard, best, 0, KIOSK_R);
+	// Planters.
+	const want = PLANTERS[0] + Math.floor(rng() * PLANTERS[1]);
+	let side = rng() < 0.5 ? -1 : 1;
+	let placed = 0;
+	const off = Math.floor(rng() * n);
+	for (
+		let q = 0;
+		q < n && placed < want;
+		q += Math.max(1, Math.round(4 / sp))
+	) {
+		const s = ((off + q) % n) * sp;
+		if (!calm(s, -8, 8, 1 / 70)) continue;
+		if (!take(s - PLANTER_R, s + PLANTER_R, FURNITURE_GAP)) continue;
+		pin(Feature.Bollard, s, side * (half(s) - PLANTER_R - 0.25), PLANTER_R);
+		side = -side;
+		placed++;
+	}
 }
 
 /* ------------------------------------------------------------------------ */
@@ -446,7 +531,7 @@ export function surfaceAt(track: Track, s: number, lat: number): number {
 	const L = track.length;
 	for (let i = 0; i < fs.length; i++) {
 		const f = fs[i] as TrackFeature;
-		if (f.kind === Feature.Sweeper) continue;
+		if (f.kind === Feature.Sweeper || f.kind === Feature.Bollard) continue;
 		if (mod(s - f.s, L) < f.len && Math.abs(lat - f.lat) < f.half)
 			return f.kind;
 	}
@@ -561,9 +646,15 @@ export function stepSweepers(world: World, track: Track): void {
 	const fs = trackFeatures(track);
 	for (let i = 0; i < fs.length; i++) {
 		const f = fs[i] as TrackFeature;
-		if (f.kind !== Feature.Sweeper) continue;
-		const lat = sweeperLat(f, world.tick);
-		const vlat = (sweeperLat(f, world.tick + 1) - lat) * TICK_RATE;
+		let lat: number;
+		let vlat: number;
+		if (f.kind === Feature.Sweeper) {
+			lat = sweeperLat(f, world.tick);
+			vlat = (sweeperLat(f, world.tick + 1) - lat) * TICK_RATE;
+		} else if (f.kind === Feature.Bollard) {
+			lat = f.lat;
+			vlat = 0;
+		} else continue;
 		sampleTrack(track, f.s + f.len / 2, S);
 		const bx = S.x + S.rx * lat;
 		const by = S.y + S.ry * lat;
@@ -646,6 +737,16 @@ export function botFeatureLat(
 			if (ds > 30 || !heed) continue;
 			if (Math.abs(lat - f.lat) < f.half + 2.4)
 				lat = f.lat - Math.sign(f.lat || 1) * (f.half + 2.6);
+		} else if (f.kind === Feature.Bollard) {
+			if (ds > 34 || end < -1) continue;
+			const room = f.half + KART_R + 0.9;
+			if (Math.abs(lat - f.lat) < room) {
+				const l = f.lat - room - 0.3;
+				const r = f.lat + room + 0.3;
+				const goL =
+					l > -half && (Math.abs(l - lat) <= Math.abs(r - lat) || r > half);
+				lat = goL ? l : r;
+			}
 		} else if (f.kind === Feature.Oil) {
 			if (ds > 32 || ds < 1 || !heed) continue;
 			if (Math.abs(lat - f.lat) < f.half + 1.1) {

@@ -6,7 +6,10 @@
  * Layout (bit-packed, most significant bit first), version 1:
  *
  *   header   version u3, env u2, layout u2, flags u4 (bit 0: night, reserved
- *            for time of day; bits 1-3 reserved, written 0, ignored),
+ *            for time of day; bit 1: env + 4, bit 2: layout + 4, so the
+ *            environments and layouts past the first four (skyway, city;
+ *            ribbon, streets) fit without changing older codes; bit 3
+ *            reserved, written 0),
  *            hillSeed u32, hills u4 (amplitude x hills/10), crests u2
  *            (0 auto, 1 none, 2 one, 3 two), start u1 + u12 (lap fraction of
  *            the start line x 4096; absent = the calmest stretch),
@@ -15,9 +18,9 @@
  *            0 tight .. 31 roomy), elevation i5 (0.75 m steps), width i3
  *            (0.5 m steps)                                    35 bits each
  *   features u1 present; if set u5 count, then per feature kind u4, s u12
- *            (lap fraction x 4096), lateral i4, param u4. Kinds 1-4 are
- *            feature pins (featureToPin: 1 pad, 2 mud, 3 oil, 4 sweeper
- *            gate); kind 5 is a ramp (lip at s as a fraction of the planar
+ *            (lap fraction x 4096), lateral i4, param u4. Kinds 1-4 and 6
+ *            are feature pins (featureToPin: 1 pad, 2 mud, 3 oil, 4 sweeper
+ *            gate, 6 bollard of radius 0.6 + 0.2 x param m); kind 5 is a ramp (lip at s as a fraction of the planar
  *            loop from the line, run-up 8 + param m, rise 0.5 + 0.25 x
  *            (lateral + 8) m). Absent = ramps and features are placed
  *            automatically from hillSeed (the default); present = exactly
@@ -55,8 +58,26 @@ export const SPEC_MAX_FEATURES = 31;
 /** Longest valid code in bytes (32 points and 31 features). */
 export const SPEC_MAX_BYTES = 256;
 
-const ENVS: readonly Environment[] = ["meadow", "canyon", "alpine", "coast"];
-const LAYOUTS: readonly Layout[] = ["classic", "speedway", "technical"];
+/** Code order (index = env u2 + 4 x flag bit 1); never reorder. */
+const ENVS: readonly Environment[] = [
+	"meadow",
+	"canyon",
+	"alpine",
+	"coast",
+	"skyway",
+	"city",
+];
+/** Code order (index = layout u2 + 4 x flag bit 2); never reorder. */
+const LAYOUTS: readonly Layout[] = [
+	"classic",
+	"speedway",
+	"technical",
+	"ribbon",
+	"streets",
+];
+const FLAG_NIGHT = 1;
+const FLAG_ENV_HIGH = 2;
+const FLAG_LAYOUT_HIGH = 4;
 
 /** 0 auto (as generated: one or two), 1 none, 2 one, 3 two. */
 export type CrestMode = 0 | 1 | 2 | 3;
@@ -102,10 +123,11 @@ export interface FeaturePinLike {
 
 const MUD = 2;
 const GATE = 4;
+const BOLLARD = 6;
 /** SpecFeature.kind of a ramp (not a feature pin: it shapes the road). */
 export const SPEC_RAMP = 5;
 /** Feature pin kinds a code may carry (Feature.Pad .. Feature.Sweeper). */
-export const SPEC_PIN_KINDS: readonly number[] = [1, 2, 3, 4];
+export const SPEC_PIN_KINDS: readonly number[] = [1, 2, 3, 4, BOLLARD];
 
 /** A ramp feature's run-up and rise (m). */
 export function rampSize(f: SpecFeature): { run: number; rise: number } {
@@ -133,7 +155,13 @@ export function featureToPin(f: SpecFeature, length: number): FeaturePinLike {
 		s: (f.s / SPEC_FRACTION) * length,
 		lat: f.lateral,
 		param:
-			f.kind === MUD ? 14 + 2 * f.param : f.kind === GATE ? f.param * 15 : 0,
+			f.kind === MUD
+				? 14 + 2 * f.param
+				: f.kind === GATE
+					? f.param * 15
+					: f.kind === BOLLARD
+						? 0.6 + 0.2 * f.param
+						: 0,
 	};
 }
 
@@ -151,7 +179,9 @@ export function pinToFeature(p: FeaturePinLike, length: number): SpecFeature {
 					? Math.round((p.param - 14) / 2)
 					: p.kind === GATE
 						? Math.round(p.param / 15) % 16
-						: 0,
+						: p.kind === BOLLARD
+							? Math.round((p.param - 0.6) / 0.2)
+							: 0,
 			),
 		),
 	};
@@ -336,9 +366,16 @@ export function encodeSpec(input: TrackSpec): Uint8Array {
 	if (n < SPEC_MIN_POINTS) throw new Error("a track needs at least 4 points");
 	const w = new BitWriter();
 	w.put(SPEC_VERSION, 3);
-	w.put(ENVS.indexOf(spec.env), 2);
-	w.put(LAYOUTS.indexOf(spec.layout), 2);
-	w.put(spec.night ? 1 : 0, 4);
+	const env = ENVS.indexOf(spec.env);
+	const layout = LAYOUTS.indexOf(spec.layout);
+	w.put(env & 3, 2);
+	w.put(layout & 3, 2);
+	w.put(
+		(spec.night ? FLAG_NIGHT : 0) |
+			(env >= 4 ? FLAG_ENV_HIGH : 0) |
+			(layout >= 4 ? FLAG_LAYOUT_HIGH : 0),
+		4,
+	);
 	w.put(spec.hillSeed, 32);
 	w.put(spec.hills, 4);
 	w.put(spec.crests, 2);
@@ -373,11 +410,13 @@ export function decodeSpec(code: Uint8Array): TrackSpec | null {
 	try {
 		const r = new BitReader(body, body.length * 8);
 		if (r.get(3) !== SPEC_VERSION) return null;
-		const env = ENVS[r.get(2)];
-		const layout = LAYOUTS[r.get(2)];
-		if (!env || !layout) return null;
+		const envLow = r.get(2);
+		const layoutLow = r.get(2);
 		const flags = r.get(4);
-		const night = (flags & 1) === 1;
+		const env = ENVS[envLow + (flags & FLAG_ENV_HIGH ? 4 : 0)];
+		const layout = LAYOUTS[layoutLow + (flags & FLAG_LAYOUT_HIGH ? 4 : 0)];
+		if (!env || !layout) return null;
+		const night = (flags & FLAG_NIGHT) !== 0;
 		const hillSeed = r.get(32);
 		const hills = r.get(4);
 		if (hills > SPEC_HILLS_MAX) return null;
@@ -420,7 +459,7 @@ export function decodeSpec(code: Uint8Array): TrackSpec | null {
 		};
 		// Canonical codes only (reserved bits clear, every field in range):
 		// one track has one code, so its seed and key are unique to it.
-		if (flags > 1 || !sameBytes(encodeSpec(spec), code)) return null;
+		if (flags > 7 || !sameBytes(encodeSpec(spec), code)) return null;
 		return spec;
 	} catch {
 		return null;

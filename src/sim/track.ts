@@ -65,16 +65,101 @@ const RAMP_START_BEHIND = 140;
 const RAMP_START_AHEAD = 120;
 const RAMP_CREST_GAP = 140;
 
+/** The seeded rotation (any plain seed is one of these). Order is load-bearing. */
 export const ENVIRONMENTS: readonly Environment[] = [
 	"meadow",
 	"canyon",
 	"alpine",
 	"coast",
 ];
+/** Layout families of the seeded rotation. */
 export const LAYOUTS: readonly Layout[] = ["classic", "speedway", "technical"];
+/** Environments with their own seed range (envSeed), each with its own layout. */
+export const EXTRA_ENVIRONMENTS: readonly Environment[] = ["skyway", "city"];
+export const ALL_ENVIRONMENTS: readonly Environment[] = [
+	...ENVIRONMENTS,
+	...EXTRA_ENVIRONMENTS,
+];
+export const ALL_LAYOUTS: readonly Layout[] = [...LAYOUTS, "ribbon", "streets"];
+/** The layout an extra environment's seeds get. */
+export const EXTRA_LAYOUT: Partial<Record<Environment, Layout>> = {
+	skyway: "ribbon",
+	city: "streets",
+};
+
+/**
+ * Extra environments live in their own seed range, so no seed that existed
+ * before them changes: bit 29 set (bits 30-31 clear; bit 30 marks custom
+ * tracks, trackcode.ts), bits 24-28 the index into EXTRA_ENVIRONMENTS, bits
+ * 0-23 the track number. Random and daily seeds stay in 1..99999.
+ */
+export const EXTRA_SEED_BASE = 0x20000000;
+const EXTRA_NUMBER_MASK = 0xffffff;
+/** Short names for the seed text form (`sky-42`, `city-7`). */
+const EXTRA_TAGS: Partial<Record<Environment, string>> = {
+	skyway: "sky",
+	city: "city",
+};
+
+export function isExtraSeed(seed: number): boolean {
+	return seed >>> 29 === 1;
+}
+
+/** Seed of track number `n` (0..2^24-1) of an extra environment. */
+export function envSeed(env: Environment, n: number): number {
+	const i = Math.max(0, EXTRA_ENVIRONMENTS.indexOf(env));
+	return (EXTRA_SEED_BASE | (i << 24) | (n & EXTRA_NUMBER_MASK)) >>> 0;
+}
+
+/** The extra environment of a seed in their range, else null. */
+function extraEnv(seed: number): Environment | null {
+	if (!isExtraSeed(seed)) return null;
+	const i = (seed >>> 24) & 0x1f;
+	return (
+		EXTRA_ENVIRONMENTS[i] ??
+		(EXTRA_ENVIRONMENTS[i % EXTRA_ENVIRONMENTS.length] as Environment)
+	);
+}
+
+/** A seed as text: `sky-42` / `city-7` for the extra range, else the number. */
+export function seedLabel(seed: number): string {
+	const env = extraEnv(seed >>> 0);
+	if (env && seed >>> 0 === envSeed(env, seed & EXTRA_NUMBER_MASK))
+		return `${EXTRA_TAGS[env]}-${seed & EXTRA_NUMBER_MASK}`;
+	return String(seed >>> 0);
+}
+
+/** Inverse of seedLabel (also takes a plain number); null if it is neither. */
+export function parseSeedLabel(text: string): number | null {
+	const t = text.trim().toLowerCase();
+	const m = /^([a-z]+)-(\d{1,8})$/.exec(t);
+	if (m) {
+		const env = EXTRA_ENVIRONMENTS.find((e) => EXTRA_TAGS[e] === m[1]);
+		return env ? envSeed(env, Number(m[2])) : null;
+	}
+	if (!/^\d+$/.test(t)) return null;
+	const n = Number(t);
+	return Number.isFinite(n) ? n >>> 0 : null;
+}
+
+/**
+ * A random track seed from two uniform numbers in [0, 1): every environment
+ * equally likely (a third of rolls land on skyway or city), track 1..99999.
+ */
+export function rollSeed(a: number, b: number): number {
+	const n = 1 + Math.floor(b * 99999);
+	const share = EXTRA_ENVIRONMENTS.length / ALL_ENVIRONMENTS.length;
+	if (a >= share) return n;
+	const env = EXTRA_ENVIRONMENTS[
+		Math.floor((a / share) * EXTRA_ENVIRONMENTS.length)
+	] as Environment;
+	return envSeed(env, n);
+}
 
 /** The seed's environment and layout (fixed before any candidate is built). */
 export function trackStyle(seed: number): { env: Environment; layout: Layout } {
+	const extra = extraEnv(seed >>> 0);
+	if (extra) return { env: extra, layout: EXTRA_LAYOUT[extra] as Layout };
 	const env = ENVIRONMENTS[
 		hashInt(seed, 0xe417) % ENVIRONMENTS.length
 	] as Environment;
@@ -150,6 +235,8 @@ interface Features {
 	/** Distinct corners (runs of curvature above ~1/45 m). */
 	corners: number;
 	lengthOk: boolean;
+	/** Lap length (m). */
+	length: number;
 }
 
 /** Shape knobs of a layout family. */
@@ -176,6 +263,12 @@ interface Profile {
 	score(f: Features): number;
 	/** Score that accepts a candidate at once. */
 	accept: number;
+	/** Hairpin tongue chord (m): min + span * rng (default [34, 10]). */
+	chord?: [number, number];
+	/** Banking limit (rad, default MAX_BANK). */
+	maxBank?: number;
+	/** Steepest hill grade (rise over run): the hills are scaled down to it. */
+	gradeCap?: number;
 }
 
 const PROFILES: Record<Layout, Profile> = {
@@ -236,6 +329,51 @@ const PROFILES: Record<Layout, Profile> = {
 			(f.corners >= 10 ? 1 : 0),
 		accept: 6,
 	},
+	// Skyway: long, sweeping and banked, with wide hairpins and big height
+	// changes (docs/map-concepts.md): fewer points, roomy fillets, a wide
+	// hairpin tongue, banking up to 22 degrees and hills up to 17% grade.
+	ribbon: {
+		len: [1420, 260],
+		points: [6, 3],
+		aspect: [1.1, 0.5],
+		jitter: 0.3,
+		hairpins: [1, 0.55],
+		sChance: 0.75,
+		fillet: 1.6,
+		pickMin: 0.35,
+		width: 16.4,
+		bank: 11,
+		hills: 1,
+		chord: [58, 14],
+		maxBank: (22 * PI) / 180,
+		gradeCap: 0.17,
+		score: (f) =>
+			(f.length >= 1350 && f.length <= 1800 ? 1.5 : 0) +
+			(f.sSection ? 1 : 0) +
+			(f.corners >= 5 ? 1 : 0),
+		accept: 3.5,
+	},
+	// City: the polygon is a loop of city blocks (streetsPolygon), so most
+	// corners are 90 degree street corners with tight fillets.
+	streets: {
+		len: [1080, 220],
+		points: [0, 0],
+		aspect: [1, 0],
+		jitter: 0,
+		hairpins: [0, 0],
+		sChance: 0,
+		fillet: 0.85,
+		pickMin: 0,
+		width: 14.8,
+		bank: 2.5,
+		hills: 0.4,
+		gradeCap: 0.08,
+		score: (f) =>
+			(f.length >= 950 && f.length <= 1400 ? 1 : 0) +
+			(f.corners >= 8 ? 1 : 0) +
+			(f.corners >= 11 ? 1 : 0),
+		accept: 3,
+	},
 };
 
 /** Hill amplitude (m, +-) by environment: base + span * rng. */
@@ -244,6 +382,8 @@ const HILLS: Record<Environment, [number, number]> = {
 	canyon: [12, 4],
 	alpine: [13, 4],
 	coast: [6, 5],
+	skyway: [24, 8],
+	city: [3, 2],
 };
 
 export function generateTrack(seed: number): Track {
@@ -295,6 +435,37 @@ function buildCandidate(
 		return stream();
 	};
 	const targetLen = P.len[0] + P.len[1] * rng();
+	if (layout === "streets") {
+		const poly = streetsPolygon(rng);
+		if (!poly) return null;
+		// Roughly to size first: filleting works in metres.
+		let per = 0;
+		for (let i = 0; i < poly.px.length; i++) {
+			const j = (i + 1) % poly.px.length;
+			per += dist2(
+				poly.px[i] as number,
+				poly.pz[i] as number,
+				poly.px[j] as number,
+				poly.pz[j] as number,
+			);
+		}
+		const f = targetLen / per;
+		poly.px = poly.px.map((v) => v * f);
+		poly.pz = poly.pz.map((v) => v * f);
+		const hillSeed = (sub + Math.imul(calls, 0x6d2b79f5)) >>> 0;
+		const built = buildFromPolygon(
+			seed,
+			rng,
+			poly.px,
+			poly.pz,
+			poly.picks,
+			targetLen,
+			env,
+			layout,
+		);
+		if (built) built.shape.hillSeed = hillSeed;
+		return built;
+	}
 	const n = P.points[0] + Math.floor(rng() * P.points[1]);
 	const aspect = P.aspect[0] + P.aspect[1] * rng();
 	// Mean radius in metres such that the loop comes out near the target length.
@@ -338,7 +509,8 @@ function buildCandidate(
 		}
 		// Shoulders at the loop radius, tips pushed in (or out): a U with near-parallel legs.
 		const tipR = t < 0 ? r * (0.3 + 0.15 * rng()) : r * (1.35 + 0.2 * rng());
-		const chord = 34 + 10 * rng();
+		const [c0, c1] = P.chord ?? [34, 10];
+		const chord = c0 + c1 * rng();
 		const tipHalf = chord / 2 / tipR;
 		const shoulderHalf = (chord + 4 * rng()) / 2 / r;
 		push(a - shoulderHalf, r);
@@ -397,6 +569,227 @@ function buildCandidate(
 
 function cosr(a: number): number {
 	return sin(a + PI / 2);
+}
+
+/* ------------------------------------------------------------------------ */
+/* City streets                                                              */
+
+/**
+ * A loop of city blocks: a grid of blocks with uneven column widths and row
+ * heights, a few blocks taken off the edge (notches give the left-right
+ * street jogs), and the outline of what is left as the polygon, so nearly
+ * every corner is a 90 degree street corner. One outside corner becomes a
+ * roundabout: the road veers out, sweeps 180 degrees round an island and
+ * veers back (a plaza with a monument in the middle). Unit coordinates (one
+ * block is about 1); buildFromPolygon rescales to the target length.
+ */
+function streetsPolygon(
+	rng: () => number,
+): { px: number[]; pz: number[]; picks: number[] } | null {
+	const C = 4 + Math.floor(rng() * 3);
+	const R = 3 + Math.floor(rng() * 2);
+	const xs = [0];
+	for (let i = 0; i < C; i++)
+		xs.push((xs[i] as number) + 0.7 + 0.6 * rng() + (i === 1 ? 0.4 : 0));
+	const zs = [0];
+	for (let j = 0; j < R; j++) zs.push((zs[j] as number) + 0.7 + 0.6 * rng());
+	const filled = new Uint8Array(C * R).fill(1);
+	const at = (i: number, j: number) =>
+		i >= 0 && j >= 0 && i < C && j < R ? (filled[j * C + i] as number) : 0;
+	const valid = (): boolean => {
+		let count = 0;
+		let first = -1;
+		for (let k = 0; k < C * R; k++)
+			if (filled[k]) {
+				count++;
+				if (first < 0) first = k;
+			}
+		if (count < Math.ceil(C * R * 0.6)) return false;
+		// No pinch points: two blocks touching only at a corner.
+		for (let j = -1; j < R; j++)
+			for (let i = -1; i < C; i++) {
+				const a = at(i, j);
+				const b = at(i + 1, j);
+				const c = at(i, j + 1);
+				const d = at(i + 1, j + 1);
+				if (a === d && b === c && a !== b) return false;
+			}
+		// Connected.
+		const seen = new Uint8Array(C * R);
+		const stack = [first];
+		seen[first] = 1;
+		let reached = 0;
+		while (stack.length > 0) {
+			const k = stack.pop() as number;
+			reached++;
+			const i = k % C;
+			const j = (k - i) / C;
+			for (const [di, dj] of [
+				[1, 0],
+				[-1, 0],
+				[0, 1],
+				[0, -1],
+			] as const) {
+				const ni = i + di;
+				const nj = j + dj;
+				if (!at(ni, nj) || seen[nj * C + ni]) continue;
+				seen[nj * C + ni] = 1;
+				stack.push(nj * C + ni);
+			}
+		}
+		return reached === count;
+	};
+	let notches = 2 + Math.floor(rng() * 3);
+	for (let tries = 0; tries < 60 && notches > 0; tries++) {
+		const i = Math.floor(rng() * C);
+		const j = Math.floor(rng() * R);
+		if (!at(i, j)) continue;
+		if (at(i - 1, j) && at(i + 1, j) && at(i, j - 1) && at(i, j + 1)) continue;
+		filled[j * C + i] = 0;
+		if (valid()) notches--;
+		else filled[j * C + i] = 1;
+	}
+	// Outline, counter-clockwise around the blocks (x right, z up).
+	const W = C + 1;
+	const next = new Map<number, number>();
+	let edges = 0;
+	const edge = (ai: number, aj: number, bi: number, bj: number) => {
+		next.set(aj * W + ai, bj * W + bi);
+		edges++;
+	};
+	for (let j = 0; j < R; j++)
+		for (let i = 0; i < C; i++) {
+			if (!at(i, j)) continue;
+			if (!at(i, j - 1)) edge(i, j, i + 1, j);
+			if (!at(i + 1, j)) edge(i + 1, j, i + 1, j + 1);
+			if (!at(i, j + 1)) edge(i + 1, j + 1, i, j + 1);
+			if (!at(i - 1, j)) edge(i, j + 1, i, j);
+		}
+	const loop: number[] = [];
+	const start = next.keys().next().value as number;
+	let v = start;
+	do {
+		loop.push(v);
+		const nv = next.get(v);
+		if (nv === undefined) return null;
+		v = nv;
+	} while (v !== start && loop.length <= edges);
+	if (loop.length !== edges) return null;
+	// Corners only (drop the points along straight edges).
+	let px: number[] = [];
+	let pz: number[] = [];
+	const m = loop.length;
+	for (let k = 0; k < m; k++) {
+		const a = loop[(k + m - 1) % m] as number;
+		const b = loop[k] as number;
+		const c = loop[(k + 1) % m] as number;
+		const d1 = [(b % W) - (a % W), Math.floor(b / W) - Math.floor(a / W)];
+		const d2 = [(c % W) - (b % W), Math.floor(c / W) - Math.floor(b / W)];
+		if (d1[0] === d2[0] && d1[1] === d2[1]) continue;
+		px.push(xs[b % W] as number);
+		pz.push(zs[Math.floor(b / W)] as number);
+	}
+	let picks = px.map(() => 0.15 + 0.55 * rng());
+	// The roundabout: on an outside (left, counter-clockwise) corner whose two
+	// streets are long enough for the veer out and back.
+	const n = px.length;
+	const RHO = 0.4;
+	const E = Math.SQRT2 * RHO;
+	const off = Math.floor(rng() * n);
+	for (let q = 0; q < n; q++) {
+		const k = (q + off) % n;
+		const a = (k + n - 1) % n;
+		const b = (k + 1) % n;
+		const ux = (px[k] as number) - (px[a] as number);
+		const uz = (pz[k] as number) - (pz[a] as number);
+		const wx = (px[b] as number) - (px[k] as number);
+		const wz = (pz[b] as number) - (pz[k] as number);
+		const lu = Math.sqrt(ux * ux + uz * uz);
+		const lw = Math.sqrt(wx * wx + wz * wz);
+		if (ux * wz - uz * wx <= 0 || lu < 1.3 || lw < 1.3) continue;
+		const u = [ux / lu, uz / lu] as const;
+		const w = [wx / lw, wz / lw] as const;
+		const P = [px[k] as number, pz[k] as number] as const;
+		const at2 = (ca: number, cb: number): [number, number] => [
+			P[0] + u[0] * ca + w[0] * cb,
+			P[1] + u[1] * ca + w[1] * cb,
+		];
+		const ring: [number, number][] = [at2(-E, 0)];
+		const rp = RHO * 1.08;
+		for (const deg of [225, 270, 315, 360, 405]) {
+			const t = (deg * PI) / 180;
+			ring.push(at2(RHO + rp * cosr(t), -RHO + rp * sin(t)));
+		}
+		ring.push(at2(0, E));
+		px.splice(k, 1, ...ring.map((r) => r[0]));
+		pz.splice(k, 1, ...ring.map((r) => r[1]));
+		picks.splice(k, 1, 0.3, 1, 1, 1, 1, 1, 0.3);
+		break;
+	}
+	if (rng() < 0.5) {
+		px = px.reverse();
+		pz = pz.reverse();
+		picks = picks.reverse();
+	}
+	return { px, pz, picks };
+}
+
+/**
+ * City widths: the longest straight is the boulevard (wide), another
+ * straight away from the start is a narrow lane between the buildings, both
+ * eased in over a few metres so corners keep their room.
+ */
+function streetWidths(
+	width: Float64Array,
+	kWide: Float64Array,
+	count: number,
+	spacing: number,
+	length: number,
+	rng: () => number,
+): void {
+	const runs: { a: number; len: number }[] = [];
+	let origin = 0;
+	for (let i = 1; i < count; i++)
+		if (Math.abs(kWide[i] as number) > Math.abs(kWide[origin] as number))
+			origin = i;
+	let cur = -1;
+	for (let q = 0; q <= count; q++) {
+		const i = (origin + q) % count;
+		const straight = q < count && Math.abs(kWide[i] as number) < 1 / 160;
+		if (straight && cur < 0) cur = q;
+		if (!straight && cur >= 0) {
+			runs.push({ a: origin + cur, len: (q - cur) * spacing });
+			cur = -1;
+		}
+	}
+	if (runs.length === 0) return;
+	const shape = (run: { a: number; len: number }, w: number, ease: number) => {
+		const inset = 12;
+		for (let d = inset; d <= run.len - inset; d += spacing) {
+			const i = (run.a + Math.round(d / spacing)) % count;
+			const e = Math.min(d - inset, run.len - inset - d) / ease;
+			const t = smoothstep(Math.min(1, e));
+			const was = width[i] as number;
+			const to = was + (w - was) * t;
+			width[i] = w > was ? Math.max(was, to) : Math.min(was, to);
+		}
+	};
+	runs.sort((x, y) => y.len - x.len || x.a - y.a);
+	const blvd = runs[0] as { a: number; len: number };
+	if (blvd.len > 110) shape(blvd, 19, 25);
+	const nearStart = (r: { a: number; len: number }) => {
+		const a = (r.a % count) * spacing;
+		const b = a + r.len;
+		const rel = (s: number) => mod(s + length / 2, length) - length / 2;
+		return (rel(a) > -120 && rel(a) < 100) || (rel(b) > -120 && rel(b) < 100);
+	};
+	const lanes = runs.filter(
+		(r) => r !== blvd && r.len >= 55 && r.len <= 170 && !nearStart(r),
+	);
+	if (lanes.length > 0) {
+		const lane = lanes[Math.floor(rng() * lanes.length)] as typeof blvd;
+		shape(lane, 11.5, 14);
+	}
 }
 
 /** A rounded-rectangle oval; always valid. Only used if every candidate failed. */
@@ -634,7 +1027,13 @@ export function buildFromPolygon(
 		if (h < hMin) hMin = h;
 		if (h > hMax) hMax = h;
 	}
-	const hScale = (2 * amp) / Math.max(1e-6, hMax - hMin);
+	let hScale = (2 * amp) / Math.max(1e-6, hMax - hMin);
+	if (P.gradeCap !== undefined) {
+		let g = 0;
+		for (let i = 0; i < n2; i++)
+			g = Math.max(g, Math.abs(hill((i + 1) * sp2) - hill(i * sp2)) / sp2);
+		if (g * hScale > P.gradeCap) hScale = P.gradeCap / g;
+	}
 	const hMid = (hMax + hMin) / 2;
 	// Crests sit on straight bits away from the start.
 	const crestCost = windowMax(absK, Math.round(40 / sp2), Math.round(40 / sp2));
@@ -822,6 +1221,7 @@ export function buildFromPolygon(
 	const wA = [1.8, 0.8];
 	const wF = [1 + Math.floor(rng() * 3), 4 + Math.floor(rng() * 3)];
 	const wP = [rng() * TAU, rng() * TAU];
+	const streets = layout === "streets";
 	for (let i = 0; i < count; i++) {
 		const s = i * spacing;
 		const u = s / length;
@@ -830,7 +1230,8 @@ export function buildFromPolygon(
 			w +=
 				(wA[k] as number) *
 				sin(TAU * (wF[k] as number) * u + (wP[k] as number));
-		w = clamp(w, 14, 18.5);
+		// City streets keep a steadier width (lanes and boulevards come below).
+		w = streets ? P.width + (w - P.width) * 0.3 : clamp(w, 14, 18.5);
 		// Widen through tight corners.
 		const ak = Math.abs(kWide[i] as number);
 		w += 2.5 * smoothstep((ak - 1 / 70) / (1 / 22 - 1 / 70));
@@ -843,6 +1244,7 @@ export function buildFromPolygon(
 		w = Math.max(w, 14 + 6.5 * blend);
 		width[i] = clamp(w, 14, 20.5);
 	}
+	if (streets) streetWidths(width, kWide, count, spacing, length, rng);
 	if (offsets)
 		for (let i = 0; i < count; i++) {
 			const s2 = mod(startS2 + ((i * spacing) / length) * L2, L2);
@@ -855,7 +1257,9 @@ export function buildFromPolygon(
 			if (k > 1 / 11) return null;
 			if (k * ((width[i] as number) / 2 + 1.5) > 0.78) return null;
 		}
-		if (!clearOfItself(position, width, count, spacing)) return null;
+		// The newer layouts keep a metre more, so a remix (on the code's grid) still passes.
+		const extra = layout === "ribbon" || layout === "streets" ? 1.5 : 0;
+		if (!clearOfItself(position, width, count, spacing, extra)) return null;
 	}
 
 	// Banking proportional to (widely smoothed) curvature; normal = up rotated about the tangent.
@@ -867,7 +1271,8 @@ export function buildFromPolygon(
 		const tx = tangent[o] as number;
 		const ty = tangent[o + 1] as number;
 		const tz = tangent[o + 2] as number;
-		const bank = clamp((kBank[i] as number) * P.bank, -MAX_BANK, MAX_BANK);
+		const maxBank = P.maxBank ?? MAX_BANK;
+		const bank = clamp((kBank[i] as number) * P.bank, -maxBank, maxBank);
 		const cb = cosr(bank);
 		const sb = sin(bank);
 		// Rodrigues: up*cos + (t x up)*sin + t*(t.up)*(1-cos), t x up = (-tz, 0, tx)
@@ -1015,6 +1420,7 @@ function scoreFeatures(
 		sSection,
 		corners: corners.filter((c) => Math.abs(c.angle) > 0.3).length,
 		lengthOk: length >= 900 && length <= 1500,
+		length,
 	};
 }
 
@@ -1024,6 +1430,7 @@ function clearOfItself(
 	width: Float64Array,
 	count: number,
 	spacing: number,
+	extra = 0,
 ): boolean {
 	const CELL = 40;
 	// Spatial hash of every 2nd sample.
@@ -1050,7 +1457,7 @@ function clearOfItself(
 				const list = cells.get((cxi + ox + 4096) * 8192 + (czi + oz + 4096));
 				if (!list) continue;
 				for (const j of list) {
-					const need = (wi + (width[j] as number)) / 2 + CLEARANCE;
+					const need = (wi + (width[j] as number)) / 2 + CLEARANCE + extra;
 					const di = Math.abs(i - j);
 					const ring = Math.min(di, count - di) * spacing;
 					if (ring <= need * 1.7 + 6) continue;
@@ -1290,6 +1697,30 @@ const NAME_C: Record<Environment, readonly string[]> = {
 		"cliff",
 		"mere",
 	],
+	skyway: [
+		"star",
+		"glow",
+		"lume",
+		"nova",
+		"spark",
+		"veil",
+		"halo",
+		"drift",
+		"shine",
+		"comet",
+	],
+	city: [
+		"gate",
+		"bridge",
+		"market",
+		"cross",
+		"quay",
+		"wick",
+		"borough",
+		"row",
+		"field",
+		"stead",
+	],
 };
 /** Suffixes: the environment's own, and a few that describe the layout. */
 const NAME_D: Record<Environment, readonly string[]> = {
@@ -1333,11 +1764,33 @@ const NAME_D: Record<Environment, readonly string[]> = {
 		"Strand",
 		"Lagoon",
 	],
+	skyway: [
+		"Skyway",
+		"Starlane",
+		"Ribbon",
+		"Nebula",
+		"Aurora",
+		"Orbit",
+		"Lightway",
+		"Zenith",
+	],
+	city: [
+		"Plaza",
+		"Quarter",
+		"Old Town",
+		"Arcade",
+		"Lanes",
+		"Square",
+		"Boulevard",
+		"Downtown",
+	],
 };
 const LAYOUT_D: Record<Layout, readonly string[]> = {
 	classic: ["Circuit", "Loop", "Raceway"],
 	speedway: ["Speedway", "Ring", "Sprint"],
 	technical: ["Switchbacks", "Esses", "Bends"],
+	ribbon: ["Skyway", "Spiral", "Ribbon"],
+	streets: ["Grand Prix", "Street Circuit", "Run"],
 };
 
 function pick<T>(rng: () => number, arr: readonly T[]): T {

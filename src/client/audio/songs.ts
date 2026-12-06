@@ -473,6 +473,163 @@ const COAST: SongSpec = {
 	layers: RACE_LAYERS,
 };
 
+// ---- Skyway: "Night Ribbon" -------------------------------------------------
+// 150 BPM, E minor (Aeolian, lifting to the relative major in B): driving
+// square lead and a sparkling arpeggio over four-on-the-floor, for the long
+// glowing sweeps high above the city lights.
+
+const SKYWAY: SongSpec = {
+	name: "skyway",
+	level: 1.0,
+	bpm: 150,
+	root: 64,
+	swing: 0,
+	shift: { bass: -24, pad: -12, arp: 12, keys: -12 },
+	kit: "pop",
+	inst: {
+		lead: {
+			wave: "square",
+			gain: 0.05,
+			attack: 0.004,
+			decay: 0.18,
+			sustain: 0.5,
+			release: 0.1,
+			cutoff: 2800,
+			echo: 0.3,
+		},
+		bass: PLUCK_BASS,
+		keys: BELL,
+		pad: PAD,
+		arp: SPARK,
+	},
+	intro: {
+		chords: "0:m9 8:maj7",
+		bass: "R . R . r . R . R . 5 . r . 5 .",
+		arp: "0 1 2 3 2 1 2 3",
+		pad: true,
+		drums: { kick: "X...x...X...x...", hat: "..x...x...x...x." },
+	},
+	sections: {
+		A: {
+			chords: "0:m9 8:maj7 3:maj7 10:add9 0:m9 8:maj7 5:m7 7:sus",
+			lead: "7 . 10 12 14 - 12 10 | 12 - 15 - 19 - 15 12 | 14 - 10 . 7 . 10 14 | 17 - - - 14 . 12 10 | 7 . 10 12 15 - 14 12 | 15 - 19 - 20 - 19 15 | 17 - 15 - 12 - 8 10 | 12 - - - 14 - - .",
+			bass: "R . R . r . R . R . 5 . r . 5 .",
+			arp: "0 1 2 3 2 1 2 3",
+			drums: {
+				kick: "X...x...X...x...",
+				snare: "....X.......X...",
+				hat: "..x...x...x...x.",
+			},
+		},
+		B: {
+			chords: "8:maj7 10:add9 0:m9 0:m9 8:maj7 10:add9 3:maj7 7:sus",
+			lead: "19 - - - 17 - 15 - | 17 - - 14 - - 10 . | 15 - 14 - 12 - 10 - | 7 - - - - - . . | 19 - - - 22 - 19 - | 17 - - 22 - - 26 . | 26 - 22 - 19 - 15 - | 19 - - - 17 - - .",
+			bass: "R . R 8 . R . R 5 . R . 5 . 8 .",
+			arp: "0 2 1 3 0 2 1 3",
+			keys: "x . . . x . . . x . . . x . x .",
+			pad: true,
+			drums: {
+				kick: "X...x...X...x...",
+				snare: "....X.......X.o.",
+				hat: "x.x.x.x.x.x.x.x.",
+				open: "..............x.",
+			},
+		},
+		C: {
+			chords: "0:m9 8:maj7 3:maj7 10:add9 0:m9 8:maj7 5:m7 7:sus",
+			bass: "R . . . R . . . R . . . 5 . . .",
+			arp: "0 1 2 3 4 3 2 1",
+			pad: true,
+			drums: {
+				kick: "X.......X.......",
+				hat: "..x...x...x...x.",
+			},
+		},
+	},
+	order: ["A", "B", "A", "C"],
+	layers: RACE_LAYERS,
+};
+
+// ---- City: "Old Town Shuffle" -----------------------------------------------
+// 128 BPM, C minor (Dorian, with F7): swung street funk, syncopated brassy
+// lead, keyboard stabs and a busy rim, for the corner-to-corner sprints.
+
+const CITY: SongSpec = {
+	name: "city",
+	level: 0.85,
+	bpm: 128,
+	root: 60,
+	swing: 0.14,
+	shift: { bass: -24, pad: -12, arp: 12, keys: 0 },
+	kit: "pop",
+	inst: {
+		lead: {
+			wave: "sawtooth",
+			gain: 0.04,
+			attack: 0.01,
+			decay: 0.2,
+			sustain: 0.55,
+			release: 0.08,
+			cutoff: 1700,
+			q: 2,
+			echo: 0.12,
+		},
+		bass: ROUND_BASS,
+		keys: KEYS,
+		pad: PAD,
+		arp: BELL,
+	},
+	intro: {
+		chords: "0:m7 5:7",
+		bass: "R . . r . . R . . r R . 5 . 7 .",
+		keys: ". . x . . x . . . . x . . x . .",
+		drums: {
+			kick: "X.....x...X.....",
+			rim: "....x.......x..x",
+			hat: "x.x.x.x.x.x.x.x.",
+		},
+	},
+	sections: {
+		A: {
+			chords: "0:m7 5:7 0:m7 5:7 3:maj7 2:m7 0:m7 7:7",
+			lead: "12 . 10 . 7 . . 10 . 12 . . 15 . 12 . | 9 . . 12 . 9 . 5 . . 3 . 5 . . . | 12 . 10 . 7 . . 10 . 12 . . 15 . 17 . | 15 - - 12 . . 9 . 12 . . . . . . . | 14 . . 10 . 7 . 10 . 14 . . 17 . 14 . | 12 . . 9 . 5 . 9 . 12 . . 14 . 12 . | 10 . 7 . 3 . 7 . 10 . 12 . 15 . . . | 14 - - 11 . . 7 . 11 - - - . . . .",
+			bass: "R . . r . . R . . r R . 5 . 7 .",
+			keys: ". . x . . x . . . . x . . x . .",
+			drums: {
+				kick: "X.....x...X.....",
+				snare: "....X.......X...",
+				hat: "x.x.x.x.x.x.x.x.",
+				rim: "..............x.",
+			},
+		},
+		B: {
+			chords: "3:maj7 5:7 0:m7 0:m7 3:maj7 5:7 7:sus 7:7",
+			lead: "15 - - 14 - 10 - . | 12 - 15 - 17 - 15 . | 15 - 12 - 10 - 7 - | 10 - - - . . 12 14 | 15 - - 17 - 19 - . | 17 - 15 - 12 - 9 . | 12 - - - 14 - - . | 11 - 14 - 17 - . .",
+			bass: "R . . 5 . . R . 8 . . 5 . R . .",
+			keys: ". . x . . . x . . . x . . . x .",
+			pad: true,
+			drums: {
+				kick: "X.....x...X.....",
+				snare: "....X.......X...",
+				hat: "x.x.x.x.x.x.x.x.",
+				open: "......x.......x.",
+			},
+		},
+		C: {
+			chords: "0:m7 5:7 0:m7 5:7 3:maj7 2:m7 0:m7 7:7",
+			bass: "R . . r . . R . . r R . 5 . 7 .",
+			arp: "0 . 2 . 1 . 3 . 2 . 0 . 3 . 1 .",
+			drums: {
+				kick: "X.....x...X.....",
+				rim: "....x.......x..x",
+				hat: "x.x.x.x.x.x.x.x.",
+			},
+		},
+	},
+	order: ["A", "B", "A", "C"],
+	layers: RACE_LAYERS,
+};
+
 // ---- Results: "Pit Lane" ----------------------------------------------------
 // 100 BPM, F major: calm keys and brushes after the finish sting (in C).
 
@@ -540,6 +697,8 @@ export const RACE_SONGS: Record<Environment, SongSpec> = {
 	canyon: CANYON,
 	alpine: ALPINE,
 	coast: COAST,
+	skyway: SKYWAY,
+	city: CITY,
 };
 
 /** Every song, for the tests and the scheduler's lookup by name. */
@@ -550,4 +709,6 @@ export const ALL_SONGS: SongSpec[] = [
 	CANYON,
 	ALPINE,
 	COAST,
+	SKYWAY,
+	CITY,
 ];

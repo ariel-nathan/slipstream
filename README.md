@@ -7,7 +7,7 @@ bun install
 bun dev          # http://localhost:5173 (and the online room server on :8787)
 ```
 
-Press **Race**. Every track is a seed: `?t=1234` shares one. **Today's track** (or `?t=daily`) is the same for everyone on a given UTC day.
+Press **Race**. Every track is a seed: `?t=1234` shares one, and `?t=sky-42` or `?t=city-7` picks a skyway or city track (docs/map-concepts.md). **Today's track** (or `?t=daily`) is the same for everyone on a given UTC day.
 
 ## Online
 
@@ -114,4 +114,4 @@ See [DESIGN.md](DESIGN.md) for the full design.
 - `?cloud=host:port`: cloud Worker to use (accounts, quick play, ranked; honoured on localhost pages only); `?account=2` picks a second local account
 - `?rdebug`: exposes renderer internals
 - `?webgl`: forces the WebGL 2 backend
-- `?theme=canyon`: shows any track in another environment (meadow, canyon, alpine, coast, or 0-3). Visual only: the track shape and the sim are unchanged
+- `?theme=canyon`: shows any track in another environment (meadow, canyon, alpine, coast, skyway, city, or 0-5). Visual only: the track shape and the sim are unchanged

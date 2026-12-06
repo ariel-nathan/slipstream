@@ -20,8 +20,10 @@ import {
 	parseCode,
 	type RaceRules,
 	type RuleToggle,
+	rollSeed,
 	SPEED_CLASS_NAMES,
 	sameRules,
+	seedLabel,
 	TIME_NAMES,
 	validCode,
 } from "../../sim/index.ts";
@@ -314,7 +316,7 @@ export class LobbyScreen extends Screen {
 				);
 		});
 		this.newTrack.addEventListener("click", () =>
-			this.change({ seed: 1 + Math.floor(Math.random() * 99999), code: null }),
+			this.change({ seed: rollSeed(Math.random(), Math.random()), code: null }),
 		);
 		this.daily.addEventListener("click", () =>
 			this.change({ seed: dailySeed(), code: null }),
@@ -460,7 +462,7 @@ export class LobbyScreen extends Screen {
 		const name = s.seed === l.settings.seed ? v.trackName : "…";
 		this.trackNote.textContent = s.code
 			? `${name} · custom`
-			: `${name} · #${s.seed}${daily ? " · today's" : ""}`;
+			: `${name} · #${seedLabel(s.seed)}${daily ? " · today's" : ""}`;
 		this.setBy.textContent = amHost
 			? ""
 			: rules.hostControls

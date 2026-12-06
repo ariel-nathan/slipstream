@@ -1,10 +1,13 @@
 // Road ribbon (procedural asphalt, kerbs, start line, grid boxes in one shader),
 // edge barriers, start gantry and bridge pillars. Follows width, banking
-// (via normal/right) and elevation of the Track generically.
+// (via normal/right) and elevation of the Track generically. On a track with
+// open edges (skyway) the barriers stand only where the sim has rails, and
+// the road glows (Look.road.neon) instead of standing on pillars.
 import {
 	abs,
 	attribute,
 	color,
+	cos,
 	Fn,
 	float,
 	floor,
@@ -24,6 +27,7 @@ import {
 	vec4,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import { edgeOpen, openEdges } from "../../sim/index.ts";
 import { GeoBuilder } from "./geom.ts";
 import type { Look } from "./looks.ts";
 import { CelMaterial } from "./materials.ts";
@@ -43,6 +47,7 @@ export function createRoadMaterial(): RoadMaterial {
 	const uAsphalt = uniform(new THREE.Color(0x5d6274));
 	const uKerb = uniform(new THREE.Color(0xe8403b));
 	const uKerbWhite = uniform(new THREE.Color(0xf7f4ee));
+	const uNeon = uniform(0);
 	const m = new CelMaterial();
 	m.name = "road";
 	m.colorNode = Fn(() => {
@@ -108,6 +113,27 @@ export function createRoadMaterial(): RoadMaterial {
 		const kerb = mix(kerbCol.mul(bevel), color(0x2a2833), seam);
 		return vec4(mix(asphalt, kerb, inKerb), 1);
 	})();
+	// Neon road (skyway): a slow spectrum along the lap, soft glowing edges
+	// and a faint wash across the deck. Emissive, so it blooms; every term
+	// is a smooth falloff (no hard-edged light). Zero elsewhere.
+	m.emissiveNode = Fn(() => {
+		const lat = uv().x;
+		const s = uv().y;
+		const hw = attribute("road", "vec2").x;
+		const al = abs(lat);
+		const ph = s.div(uLen.div(round(uLen.div(420)))).mul(Math.PI * 2);
+		const hue = vec3(cos(ph), cos(ph.sub(2.094)), cos(ph.add(2.094)))
+			.mul(0.5)
+			.add(0.5);
+		const edge = smoothstep(2.2, 0, abs(al.sub(hw.sub(0.6))));
+		const lanes = smoothstep(
+			0.5,
+			0,
+			abs(fract(lat.div(hw.mul(0.5)).add(0.5)).sub(0.5)),
+		).mul(smoothstep(0.6, 0.9, fract(s.div(6))).oneMinus());
+		const glow = edge.mul(edge).mul(1.6).add(lanes.mul(0.12)).add(0.1);
+		return hue.mul(glow).mul(uNeon);
+	})();
 	return {
 		material: m,
 		setTrack(length, start) {
@@ -118,6 +144,7 @@ export function createRoadMaterial(): RoadMaterial {
 			uAsphalt.value.setHex(road.asphalt);
 			uKerb.value.setHex(road.kerb);
 			uKerbWhite.value.setHex(road.kerbWhite);
+			uNeon.value = road.neon ?? 0;
 		},
 	};
 }
@@ -137,6 +164,9 @@ export function* buildTrackMeshes(
 	heightAt: (x: number, z: number) => number,
 ): Generator<void, TrackMeshes, void> {
 	const t = info.track;
+	/** Open edges (skyway): rails only where the sim has them, no ground. */
+	const edges = openEdges(t);
+	const floating = edges !== null;
 	const n = t.count;
 	const step = Math.max(1, Math.round(1 / t.spacing));
 	const sections: number[] = [];
@@ -267,6 +297,7 @@ export function* buildTrackMeshes(
 				: "white"
 			: "barrierBlue";
 		for (const side of [-1, 1]) {
+			if (edges && edgeOpen(edges, t, sMid, side)) continue;
 			const hi = info.halfWidth(i) * side;
 			const hj = info.halfWidth(j) * side;
 			const ti = T * side;
@@ -286,7 +317,8 @@ export function* buildTrackMeshes(
 			gb.quadFacing(a0, b0, b1, a1, face, inward.copy(Rv).negate());
 			gb.quadFacing(a1, b1, b2, a2, "offWhite", Nv);
 			gb.quadFacing(a2, b2, b3, a3, face, Rv);
-			gb.quadFacing(a3, b3, b4, a4, "grassDark", inward.copy(Rv).add(Nv));
+			if (!floating)
+				gb.quadFacing(a3, b3, b4, a4, "grassDark", inward.copy(Rv).add(Nv));
 		}
 	}
 
@@ -358,7 +390,7 @@ export function* buildTrackMeshes(
 	yield;
 	// ---- Pillars under elevated road.
 	const pStep = Math.max(1, Math.round(16 / t.spacing));
-	for (let i = 0; i < n; i += pStep) {
+	for (let i = floating ? n : 0; i < n; i += pStep) {
 		const x = info.px(i);
 		const z = info.pz(i);
 		const y = info.py(i);

@@ -237,7 +237,9 @@ export function* buildTerrain(
 	const nx = clamp(Math.round(sx / res), 32, cap);
 	const nz = clamp(Math.round(sz / res), 32, cap);
 	// The coast sits a little higher so inland hollows stay dry.
-	const base = info.minY + (tp.sea ? 2 : 0);
+	// Skyway: the ground is a dim far-off landscape well below the road.
+	const drop = tp.drop ?? 0;
+	const base = info.minY + (tp.sea ? 2 : 0) - drop;
 
 	// Coast: the sea fills the map beyond a shoreline on one side of the track.
 	let sea: {
@@ -341,7 +343,7 @@ export function* buildTerrain(
 				h += (sea.y - 8 - h) * f;
 			}
 			let near = 0;
-			if (fd < 80 + info.maxHalfWidth) {
+			if (drop === 0 && fd < 80 + info.maxHalfWidth) {
 				info.roadInfluence(x, z, 4, 46, inf);
 				if (inf.w > 0) {
 					const target = inf.y - 0.45;
@@ -388,7 +390,7 @@ export function* buildTerrain(
 			const fz = clamp(((z - minZ) / sz) * nz, 0, nz - 0.001);
 			return Math.floor(fz) * vx + Math.floor(fx);
 		};
-		for (let pass = 0; pass < 3; pass++) {
+		for (let pass = drop > 0 ? 3 : 0; pass < 3; pass++) {
 			for (let i = 0; i < info.count; i++) {
 				const hw = info.halfWidth(i) + 1.5;
 				const rx = t.right[i * 3] as number;

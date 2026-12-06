@@ -5,6 +5,7 @@
  * outside World (module scratch is fully rewritten every call).
  */
 import { COUNTDOWN_TICKS, DT, LAPS, MAX_LAPS, TICK_RATE } from "./constants.ts";
+import { edgeOpen, openEdges } from "./edges.ts";
 import {
 	Feature,
 	landTrick,
@@ -125,6 +126,18 @@ const SIDEWAYS_SCRUB = 5;
 const STUCK_SPEED = 1.5;
 const STUCK_TICKS = 3 * TICK_RATE;
 const AIR_RESPAWN_TICKS = 3 * TICK_RATE;
+/**
+ * Falling off an open edge: the kart counts as off the road once its centre
+ * is past the edge or this far (m) under the road; it is put back once this
+ * far (m) under, or after FALL_TICKS, FALL_BACK m back along the road. A fall
+ * costs about 2.5 s all told (docs/map-concepts.md).
+ */
+const FALL_UNDER = 1.5;
+const FALL_DEPTH = 5;
+const FALL_TICKS = Math.round(1.2 * TICK_RATE);
+const FALL_BACK = 6;
+/** Sideways speed kept per tick while falling (the kart drops, not glides). */
+const FALL_DRAG = 0.93;
 /** After the first finisher, the race ends this many ticks later at the latest. */
 export const FINISH_TIMEOUT_TICKS = 30 * TICK_RATE;
 const GRID_FIRST = 6;
@@ -733,13 +746,34 @@ function shove(k: KartState, jx: number, jz: number): void {
 
 /** Track constraints: projection, walls, ground contact, up vector. */
 function constrain(k: KartState, track: Track): void {
+	const sBefore = k.s;
 	projectInto(track, k.x, k.y, k.z, k.s, proj);
 	sampleTrack(track, proj.s, S);
 	k.s = proj.s;
 	k.lateral = proj.lateral;
 
 	const limit = S.width * 0.5 - KART_HALF_WIDTH;
-	if (proj.lateral > limit || proj.lateral < -limit) {
+	// Open edges (skyway, edges.ts): past the edge, or under the road, the
+	// kart falls: no wall, no ground, little drift sideways; it is put back
+	// on the road a few metres before where it went off (fallRespawn).
+	const edges = openEdges(track);
+	if (edges !== null) {
+		const off = Math.abs(proj.lateral) - S.width * 0.5;
+		if (off > 0 || proj.height < -FALL_UNDER) {
+			// Progress stays where it went off: a fall never moves you on.
+			k.s = sBefore;
+			k.air++;
+			k.vx *= FALL_DRAG;
+			k.vz *= FALL_DRAG;
+			if (proj.height < -FALL_DEPTH || k.air > FALL_TICKS)
+				fallRespawn(k, track);
+			return;
+		}
+	}
+	const railed =
+		edges === null ||
+		!edgeOpen(edges, track, proj.s, proj.lateral > 0 ? 1 : -1);
+	if (railed && (proj.lateral > limit || proj.lateral < -limit)) {
 		const side = proj.lateral > 0 ? 1 : -1;
 		const pen = proj.lateral - side * limit;
 		k.x -= S.rx * pen;
@@ -857,6 +891,15 @@ function watchdog(k: KartState, track: Track): void {
 	else k.stuck = 0;
 	if (k.stuck > STUCK_TICKS || k.air > AIR_RESPAWN_TICKS)
 		respawn(k, track, (k.buttons & Button.Drift) !== 0);
+}
+
+/**
+ * Back on the road after a fall: FALL_BACK m before where it went off
+ * (k.s is held there while falling).
+ */
+function fallRespawn(k: KartState, track: Track): void {
+	k.s = mod(k.s - FALL_BACK, track.length);
+	respawn(k, track, (k.buttons & Button.Drift) !== 0);
 }
 
 /** Place the kart on the centreline at its current s, facing forward, stopped, ghosted briefly. */

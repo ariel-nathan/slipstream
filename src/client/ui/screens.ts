@@ -2,6 +2,7 @@
 import {
 	type RuleToggle,
 	SPEED_CLASS_NAMES,
+	seedLabel,
 	TIME_NAMES,
 } from "../../sim/index.ts";
 import type { Action } from "../input/bindings.ts";
@@ -178,7 +179,7 @@ export class TitleScreen extends Screen {
 			? "Custom"
 			: daily
 				? `Daily · ${daily}`
-				: `#${seed}`;
+				: `#${seedLabel(seed)}`;
 		this.daily.hidden = daily !== null;
 		this.trackName.animate(
 			[

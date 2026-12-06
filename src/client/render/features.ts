@@ -360,6 +360,83 @@ export function buildFeatureMesh(
 			}
 		}
 	}
+	// Bollards (city furniture, features.ts): solid, so they read as solid. A
+	// stone planter with a clipped shrub, or (wide) a round kiosk with an
+	// awning; a hazard-striped foot ring on both so they show at speed.
+	for (const f of fs) {
+		if (f.kind !== Feature.Bollard) continue;
+		const r = f.half;
+		const base = frame(track, f.s + f.len / 2, f.lat, 0, _basis.clone());
+		for (let q = 0; q < 8; q++) {
+			const a = (q / 8) * Math.PI * 2;
+			put(
+				g,
+				new THREE.BoxGeometry(r * 0.78, 0.22, 0.16),
+				base,
+				mat(
+					Math.cos(a) * (r + 0.02),
+					0.11,
+					Math.sin(a) * (r + 0.02),
+					0,
+					Math.PI / 2 - a,
+					0,
+				),
+				q % 2 ? "ink" : "yellow",
+			);
+		}
+		if (r < 1.6) {
+			put(
+				g,
+				new THREE.CylinderGeometry(r, r, 0.9, 8),
+				base,
+				mat(0, 0.45, 0),
+				"rockDark",
+			);
+			put(
+				g,
+				new THREE.CylinderGeometry(r - 0.15, r - 0.15, 0.92, 8),
+				base,
+				mat(0, 0.46, 0),
+				"dirt",
+			);
+			put(
+				g,
+				new THREE.IcosahedronGeometry(r * 0.85, 0),
+				base,
+				mat(0, 1.45, 0, 0, 0, 0, 1, 0.8, 1),
+				"bush",
+			);
+		} else {
+			put(
+				g,
+				new THREE.CylinderGeometry(r - 0.1, r, 2.4, 10),
+				base,
+				mat(0, 1.2, 0),
+				"wall",
+			);
+			put(
+				g,
+				new THREE.CylinderGeometry(r + 0.05, r + 0.05, 0.5, 10),
+				base,
+				mat(0, 1.5, 0),
+				"standSeat",
+			);
+			put(
+				g,
+				new THREE.ConeGeometry(r + 0.5, 1.2, 10),
+				base,
+				mat(0, 3.0, 0),
+				"roof",
+			);
+			put(
+				g,
+				new THREE.SphereGeometry(0.25, 8, 6),
+				base,
+				mat(0, 3.7, 0),
+				"yellow",
+			);
+		}
+	}
 	// One pair of signs per sweeper gate (its first bumper).
 	let lastSweep = -1e9;
 	for (const f of fs) {

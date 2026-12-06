@@ -22,7 +22,10 @@ import {
 	type KartView,
 	loadTrack,
 	parseCode,
+	parseSeedLabel,
+	rollSeed,
 	START_GOOD_BOOST_TICKS,
+	seedLabel,
 	specFromSeed,
 	TICK_RATE,
 	type Track,
@@ -286,10 +289,12 @@ function parseSeed(): number | null {
 	const raw = new URLSearchParams(location.search).get("t");
 	if (raw === null || raw.trim() === "") return null;
 	if (raw.trim().toLowerCase() === "daily") return dailySeed();
+	const label = parseSeedLabel(raw);
+	if (label !== null) return label;
 	const n = Number(raw);
 	return Number.isFinite(n) ? Math.abs(Math.floor(n)) >>> 0 : null;
 }
-const randomSeed = () => 1 + Math.floor(Math.random() * 99999);
+const randomSeed = () => rollSeed(Math.random(), Math.random());
 /** ?c=CODE: a hand-made track (track code, trackcode.ts); wins over ?t=. */
 function parseTrackCode(): Uint8Array | null {
 	const raw = new URLSearchParams(location.search).get("c");
@@ -304,7 +309,7 @@ function writeSeed(seed: number) {
 		u.searchParams.set("c", toBase64Url(code));
 		u.searchParams.delete("t");
 	} else {
-		u.searchParams.set("t", String(seed));
+		u.searchParams.set("t", seedLabel(seed));
 		u.searchParams.delete("c");
 	}
 	u.searchParams.delete("room");

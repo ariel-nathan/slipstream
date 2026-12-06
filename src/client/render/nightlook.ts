@@ -32,8 +32,11 @@ export const NIGHT_LOOK = {
 } satisfies MoodOverride;
 
 export interface NightLook {
-	/** Remember the day mood: call after applying a theme. */
-	capture(day: Mood): void;
+	/**
+	 * Remember the day mood: call after applying a theme. `over` is the
+	 * environment's own night (Look.night), else the one given at creation.
+	 */
+	capture(day: Mood, over?: MoodOverride): void;
 	/** Blend to night level 0..1 (applies the blended mood). */
 	apply(level: number): void;
 }
@@ -93,9 +96,9 @@ export function createNightLook(
 	let out: Mood | null = null;
 	let level = -1;
 	return {
-		capture(m) {
+		capture(m, over) {
 			day = cloneMood(m);
-			dark = cloneMood(withMood(m, night));
+			dark = cloneMood(withMood(m, over ?? night));
 			out = cloneMood(m);
 			level = -1;
 		},

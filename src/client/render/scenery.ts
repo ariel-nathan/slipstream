@@ -1,6 +1,7 @@
 // Seeded scenery: instanced trees/rocks/bushes in spatial tiles (so far tiles
 // are frustum culled), plus a few landmarks: grandstand with a bouncing crowd,
-// flag row, the environment's landmark and drifting hot-air balloons.
+// flag row, the environment's landmark and drifting hot-air balloons, and
+// the environment's set pieces (setpieces.ts).
 import * as THREE from "three/webgpu";
 import { GeoBuilder, mat } from "./geom.ts";
 import type { Quality } from "./index.ts";
@@ -8,6 +9,7 @@ import type { Look } from "./looks.ts";
 import type { Materials } from "./materials.ts";
 import { type ColorName, KART_PAINTS, palUV } from "./palette.ts";
 import { fbm, hash2, rng } from "./rng.ts";
+import { buildSetPieces } from "./setpieces.ts";
 import { buildLandmark, scatterShapes } from "./shapes.ts";
 import type { Terrain } from "./terrain.ts";
 import type { TrackInfo } from "./trackinfo.ts";
@@ -211,6 +213,20 @@ export function* buildScenery(
 		return sky[j * skyW + i] as number;
 	};
 
+	// --- Environment set pieces (city blocks, skyway hoops; setpieces.ts).
+	const pieces = buildSetPieces(
+		info,
+		terrain,
+		mats,
+		quality,
+		look,
+		block,
+		keepOut,
+	);
+	for (const o of pieces.objects) group.add(o);
+	disposables.push(...pieces.geometries);
+	yield;
+
 	// --- Scatter.
 	const TILE = 360;
 	// Tree slots 0/1 (round/pine in the meadow) and small slots 0/1 (bush/rock).
@@ -225,9 +241,12 @@ export function* buildScenery(
 		}
 		tl[kind].push(m.clone());
 	};
+	// A look with no scatter (density 0) skips the grid: its cell would be
+	// infinite and every jittered position non-finite.
 	const cell = (low ? 13 : 8.5) / Math.sqrt(density);
+	const zEnd = density > 0 ? terrain.maxZ - 20 : -Infinity;
 	const pineBias = fbm(seed * 0.37, 1.3, seed, 1);
-	for (let z = terrain.minZ + 20; z < terrain.maxZ - 20; z += cell) {
+	for (let z = terrain.minZ + 20; z < zEnd; z += cell) {
 		for (let x = terrain.minX + 20; x < terrain.maxX - 20; x += cell) {
 			const jx =
 				x + (hash2(Math.round(x), Math.round(z), seed) - 0.5) * cell * 0.9;

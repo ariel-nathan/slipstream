@@ -4,6 +4,7 @@
  * (world, track, kart, skill). Noise is a hash of (tick, kart, seed).
  */
 import { COUNTDOWN_TICKS } from "./constants.ts";
+import { EDGE_LEFT, EDGE_RIGHT, edgeOpen, openEdges } from "./edges.ts";
 import {
 	botFeatureButtons,
 	botFeatureLat,
@@ -89,6 +90,11 @@ const LINE_FEATURE_MARGIN = 1.3;
 const LINE_MUD_MARGIN = 2.6;
 const LINE_FEATURE_LEAD = 12;
 const LINE_FEATURE_TRAIL = 6;
+/** The line's extra clearance from a street bollard and from an open edge (m). */
+const LINE_BOLLARD_MARGIN = 2.2;
+const LINE_EDGE_MARGIN = 1.6;
+/** Bots aim at least this far (m) in from an open edge. */
+const AIM_EDGE_MARGIN = 1.3;
 
 function getBotTrack(track: Track): BotTrack {
 	let bt = cache.get(track);
@@ -123,9 +129,18 @@ function buildBotTrack(track: Track): BotTrack {
 	}
 	// Keep the line off mud and oil: shrink the lane on the feature's side.
 	for (const f of trackFeatures(track) as TrackFeature[]) {
-		if (f.kind !== Feature.Mud && f.kind !== Feature.Oil) continue;
+		if (
+			f.kind !== Feature.Mud &&
+			f.kind !== Feature.Oil &&
+			f.kind !== Feature.Bollard
+		)
+			continue;
 		const margin =
-			f.kind === Feature.Mud ? LINE_MUD_MARGIN : LINE_FEATURE_MARGIN;
+			f.kind === Feature.Mud
+				? LINE_MUD_MARGIN
+				: f.kind === Feature.Bollard
+					? LINE_BOLLARD_MARGIN
+					: LINE_FEATURE_MARGIN;
 		const a = Math.floor((f.s - LINE_FEATURE_LEAD) / sp);
 		const b = Math.ceil((f.s + f.len + LINE_FEATURE_TRAIL) / sp);
 		for (let q = a; q <= b; q++) {
@@ -139,6 +154,14 @@ function buildBotTrack(track: Track): BotTrack {
 			}
 		}
 	}
+	// Open edges (skyway): keep the line well clear of the drop.
+	const edges = openEdges(track);
+	if (edges)
+		for (let i = 0; i < n; i++) {
+			const e = edges[i] as number;
+			if (e & EDGE_RIGHT) hi[i] = (hi[i] as number) - LINE_EDGE_MARGIN;
+			if (e & EDGE_LEFT) lo[i] = (lo[i] as number) + LINE_EDGE_MARGIN;
+		}
 	// Racing line: relax each point toward the midpoint of its neighbours
 	// (coarse to fine), clamped to the road -> a minimum-curvature line.
 	const off = new Float64Array(n);
@@ -360,7 +383,13 @@ export function botInput(
 	const sT = k.s + la;
 	const iT = at(sT);
 	sampleTrack(track, sT, tmp);
-	const half = tmp.width / 2 - 1.4;
+	let half = tmp.width / 2 - 1.4;
+	const edges = openEdges(track);
+	if (
+		edges &&
+		(edgeOpen(edges, track, sT, 1) || edgeOpen(edges, track, sT, -1))
+	)
+		half -= AIM_EDGE_MARGIN;
 	let lat = (bt.offset[iT] as number) * (0.7 + 0.3 * sk);
 	lat += (valueNoise(world.tick / 80, id, seed) - 0.5) * 2 * (1 - sk) * 2.2;
 	lat = botRulesLat(world, track, k, sk, lat, half);
