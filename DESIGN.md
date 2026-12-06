@@ -135,11 +135,9 @@ Desktop first (keyboard and gamepad). Phones and tablets are supported in landsc
 3. ✅ 12-kart online rooms over WebTransport (WebSocket fallback), with invite codes and links. Runs against a local room server; public hosting is still undecided. A pre-race lobby (see Online lobby): ready up, host-picked track, laps, items and bots, back to the lobby after every race.
 4. ✅ A small set of original items (Gust, Eddy, Tailwind; see Items); more tracks (each seed picks an environment: meadow, canyon, alpine or coast, and a layout: classic, speedway or technical), plus a daily track; and broadcast-camera replays (the room records every input plus a keyframe every 5 s, about 130 KB a minute, for the current and previous race; seeking decodes the nearest keyframe and steps forward). A track editor is still a maybe and isn't scheduled.
 
-### Later (backlog, not scheduled)
+### Roadmap and backlog
 
-- Driver and kart customization.
-- Deploy the cloud Worker (accounts, casual and ranked rooms, matchmaking run locally; see Cloud).
-- More to come.
+Tracked in GitHub issues, grouped by phase milestones (Worlds, Sound and feel, Community tracks, Launch). Labels: `area:*` (what it touches), `type:*` (feature, bug, chore, spec, decision) and `priority:p0` to `p2`. Issue titles start with the area in capitals, as in `TRACKS: City canals and humpback bridges`.
 
 ## Testing
 
