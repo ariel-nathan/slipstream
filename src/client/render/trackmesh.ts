@@ -126,11 +126,13 @@ export function createRoadMaterial(): RoadMaterial {
 			.mul(0.5)
 			.add(0.5);
 		const edge = smoothstep(2.2, 0, abs(al.sub(hw.sub(0.6))));
+		// Continuous along the lap: gating it every few metres drew bands across
+		// the whole deck that read as seams between road pieces.
 		const lanes = smoothstep(
 			0.5,
 			0,
 			abs(fract(lat.div(hw.mul(0.5)).add(0.5)).sub(0.5)),
-		).mul(smoothstep(0.6, 0.9, fract(s.div(6))).oneMinus());
+		);
 		const glow = edge.mul(edge).mul(1.6).add(lanes.mul(0.12)).add(0.1);
 		return hue.mul(glow).mul(uNeon);
 	})();
