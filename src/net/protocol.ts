@@ -34,8 +34,11 @@ import { decodeLooks, encodeLooks, LOOKS_BYTES, type Looks } from "./looks.ts";
  * v10: Looks gain finish, accentFinish, pattern and paint2 (LOOKS_BYTES 11 -> 15).
  * v11: track codes: settings, race info, Restart and replay chunks carry an
  *     optional code (a hand-made track; the seed is then derived from it).
+ * v12: skyway and city environments: seeds with bit 29 set build them (older
+ *     peers would build other tracks), skyway edges you can fall off, city
+ *     bollards (feature kind 6), and track codes using flag bits 1-2 for them.
  */
-export const PROTOCOL_VERSION = 11;
+export const PROTOCOL_VERSION = 12;
 
 /** Server sends a snapshot every this many ticks (60 Hz / 2 = 30 Hz). */
 export const SNAPSHOT_INTERVAL = 2;

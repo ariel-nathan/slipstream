@@ -17,6 +17,7 @@ import {
 	normalize,
 	positionLocal,
 	pow,
+	sin,
 	smoothstep,
 	step,
 	time,
@@ -41,6 +42,11 @@ export interface Sky {
 	 * setColors (nightlook.ts).
 	 */
 	setNight(level: number): void;
+	/**
+	 * Open sky (skyway, Look.space): stars always and all round, the sky
+	 * below the horizon deepening to the zenith colour, and a soft nebula band.
+	 */
+	setSpace(on: boolean): void;
 	follow(camera: THREE.Camera): void;
 	dispose(): void;
 }
@@ -62,6 +68,9 @@ export function createSky(sunDir: THREE.Vector3): Sky {
 	const uCloudShade = uniform(new THREE.Color(1.0, 0.99, 0.97));
 	const uCover = uniform(0.2);
 	const uNight = uniform(0);
+	const uSpace = uniform(0);
+	/** Stars and moon: night, or open sky. */
+	const starry = max(uNight, uSpace);
 
 	const dirNode = normalize(positionLocal);
 	const sunDisc = Fn(() => {
@@ -75,6 +84,8 @@ export function createSky(sunDir: THREE.Vector3): Sky {
 		const t = pow(smoothstep(-0.03, 0.55, y), 0.8);
 		const sd = max(dot(d, uSun), 0);
 		const base = mix(uHorizon, uZenith, t).toVar();
+		// Open sky: below the horizon deepens again (no ground line out there).
+		base.assign(mix(base, uZenith, smoothstep(0, -0.45, y).mul(uSpace)));
 		base.addAssign(uWarm.mul(pow(sd, 6).mul(uGlow)));
 		// Cel cumulus in a band above the horizon: per azimuth cell, a cloud
 		// is a union of PUFFS circles in (azimuth, elevation) with a flat
@@ -134,11 +145,25 @@ export function createSky(sunDir: THREE.Vector3): Sky {
 			starCell.x.mul(7.13).add(starCell.y.mul(157.7)).add(starCell.z.mul(31.9)),
 		);
 		const stars = smoothstep(0.9965, 0.9995, sh)
-			.mul(smoothstep(0.04, 0.35, y))
+			.mul(mix(smoothstep(0.04, 0.35, y), 1, uSpace))
 			.mul(cover.oneMinus())
-			.mul(uNight);
-		const disc = sunDisc.mul(mix(vec3(14, 12, 9), vec3(2.2, 2.4, 2.9), uNight));
+			.mul(starry);
+		const disc = sunDisc.mul(mix(vec3(14, 12, 9), vec3(2.2, 2.4, 2.9), starry));
+		// Nebula: a soft band along a tilted great circle, its brightness and
+		// hue drifting with azimuth; every edge is a smooth falloff.
+		const across = dot(d, vec3(0.32, 0.86, 0.4).normalize());
+		const along = atan(d.z, d.x);
+		const swirl = sin(along.mul(3).add(y.mul(4)))
+			.mul(0.5)
+			.add(0.5);
+		const glowBand = smoothstep(0.42, 0, across.abs())
+			.mul(swirl.mul(0.7).add(0.3))
+			.mul(uSpace);
+		const nebula = mix(vec3(0.5, 0.08, 0.55), vec3(0.06, 0.32, 0.6), swirl).mul(
+			glowBand.mul(glowBand).mul(0.5),
+		);
 		return withCloud
+			.add(nebula)
 			.add(disc.mul(cover.oneMinus()))
 			.add(vec3(1.4, 1.5, 1.9).mul(stars));
 	})();
@@ -152,7 +177,7 @@ export function createSky(sunDir: THREE.Vector3): Sky {
 	mat.colorNode = vec4(colorNode, 1);
 	mat.mrtNode = mrt({
 		emissive: vec4(
-			sunDisc.mul(mix(vec3(3, 2.6, 2), vec3(1.2, 1.3, 1.6), uNight)),
+			sunDisc.mul(mix(vec3(3, 2.6, 2), vec3(1.2, 1.3, 1.6), starry)),
 			1,
 		),
 		normal: vec4(0.5, 0.5, 1, 1),
@@ -183,6 +208,9 @@ export function createSky(sunDir: THREE.Vector3): Sky {
 		},
 		setNight(level) {
 			uNight.value = Math.max(0, Math.min(1, level));
+		},
+		setSpace(on) {
+			uSpace.value = on ? 1 : 0;
 		},
 		follow(camera) {
 			mesh.position.copy(camera.position);

@@ -27,8 +27,10 @@ import {
 	type World,
 	wakeOf,
 } from "../../sim/index.ts";
+import { trackEnv } from "../theme.ts";
 import { createGlowMaterials, glowInstances } from "./glowmat.ts";
 import { type BodyFrameOf, createKartLights } from "./kartlights.ts";
+import { LOOKS } from "./looks.ts";
 import type { Particles } from "./particles.ts";
 import { createTrackLights } from "./tracklights.ts";
 
@@ -84,6 +86,8 @@ function sparkGeometry(): THREE.BufferGeometry {
 export function createRuleFx(): RuleFx {
 	const mats = createGlowMaterials();
 	const lights = createTrackLights(mats);
+	/** Kart lights on by day too in some environments (Look.kartLights). */
+	let kartLightFloor = 0;
 	const kartLights = createKartLights(mats);
 	const sparks = glowInstances(
 		sparkGeometry(),
@@ -293,6 +297,7 @@ export function createRuleFx(): RuleFx {
 		group,
 		setTrack(track) {
 			lights.setTrack(track);
+			kartLightFloor = LOOKS[trackEnv(track)].kartLights ?? 0;
 			buildLanes(track);
 			hideSparks();
 		},
@@ -308,7 +313,12 @@ export function createRuleFx(): RuleFx {
 					const ahead = k.draft > 0 ? wakeOf(w, k) : -1;
 					if (ahead >= 0) drafted[ahead] = true;
 				}
-			kartLights.update(karts, level, drafted, frameOf);
+			kartLights.update(
+				karts,
+				Math.max(level, kartLightFloor),
+				drafted,
+				frameOf,
+			);
 			if (w?.rules.sparks && w.sparks.length)
 				updateSparks(w, track, time, fx, see(frame, track));
 			else hideSparks();

@@ -12,11 +12,11 @@
  */
 import { estimateLap } from "../../net/session.ts";
 import {
+	ALL_ENVIRONMENTS,
+	ALL_LAYOUTS,
 	buildSpec,
-	ENVIRONMENTS,
 	type Environment,
 	type Issue,
-	LAYOUTS,
 	type Layout,
 	MAX_TRACK_LENGTH,
 	MIN_TRACK_LENGTH,
@@ -66,13 +66,14 @@ const UNDO_MAX = 60;
 const LAP_DELAY_MS = 500;
 
 type Tool = "drag" | "sketch" | "features";
-/** Feature kinds to place: the features system's pins (1-4) and ramps. */
-const FEATURE_KINDS = ["1", "2", "3", "4", String(SPEC_RAMP)] as const;
+/** Feature kinds to place: the features system's pins (1-4, 6) and ramps. */
+const FEATURE_KINDS = ["1", "2", "3", "4", "6", String(SPEC_RAMP)] as const;
 const FEATURE_LABEL: Record<number, string> = {
 	1: "Pad",
 	2: "Mud",
 	3: "Oil",
 	4: "Sweeper",
+	6: "Planter",
 	[SPEC_RAMP]: "Ramp",
 };
 const FEATURE_NAME: Record<number, string> = {
@@ -80,6 +81,7 @@ const FEATURE_NAME: Record<number, string> = {
 	2: "Mud on the inside of a corner",
 	3: "Oil slick",
 	4: "Sweeper gate",
+	6: "Planter (solid; drive round it)",
 	[SPEC_RAMP]: "Ramp",
 };
 const FEATURE_COLOR: Record<number, string> = {
@@ -87,6 +89,7 @@ const FEATURE_COLOR: Record<number, string> = {
 	2: "#a8743f",
 	3: "#b58cff",
 	4: "#ff4fd8",
+	6: "#8fd16a",
 	[SPEC_RAMP]: "#ffb547",
 };
 
@@ -95,17 +98,23 @@ const ENV_LABEL: Record<Environment, string> = {
 	canyon: "Canyon",
 	alpine: "Alpine",
 	coast: "Coast",
+	skyway: "Skyway",
+	city: "City",
 };
 const LAYOUT_LABEL: Record<Layout, string> = {
 	classic: "Classic",
 	speedway: "Sweeping",
 	technical: "Twisty",
+	ribbon: "Ribbon",
+	streets: "Streets",
 };
 const ENV_EDGE: Record<Environment, string> = {
 	meadow: "#7fdc84",
 	canyon: "#f0a067",
 	alpine: "#d6e8ff",
 	coast: "#62e0e4",
+	skyway: "#c08cff",
+	city: "#ffc46b",
 };
 
 const clone = (s: TrackSpec): TrackSpec => ({
@@ -344,13 +353,13 @@ export class Editor extends Screen {
 
 	private readonly envSeg = seg(
 		"Setting",
-		ENVIRONMENTS,
+		ALL_ENVIRONMENTS,
 		(v) => ENV_LABEL[v],
 		(v) => this.change((s) => (s.env = v)),
 	);
 	private readonly layoutSeg = seg(
 		"Style",
-		LAYOUTS,
+		ALL_LAYOUTS,
 		(v) => LAYOUT_LABEL[v],
 		(v) => this.change((s) => (s.layout = v)),
 	);
@@ -1089,6 +1098,7 @@ export class Editor extends Screen {
 			this.pushUndo();
 			const f: SpecFeature = { kind: 1, s: 0, lateral: 0, param: 0 };
 			if (this.featKind === 2) f.param = 5;
+			if (this.featKind === 6) f.param = 3;
 			this.placeFeature(f, this.featKind, p.s, p.lat, t.length);
 			list.push(f);
 			hit = list.length - 1;

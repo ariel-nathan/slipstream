@@ -1,6 +1,7 @@
 // Seeded scenery: instanced trees/rocks/bushes in spatial tiles (so far tiles
 // are frustum culled), plus a few landmarks: grandstand with a bouncing crowd,
-// flag row, the environment's landmark and drifting hot-air balloons.
+// flag row, the environment's landmark and drifting hot-air balloons, and
+// the environment's set pieces (setpieces.ts).
 import * as THREE from "three/webgpu";
 import { GeoBuilder, mat } from "./geom.ts";
 import type { Quality } from "./index.ts";
@@ -8,6 +9,7 @@ import type { Look } from "./looks.ts";
 import type { Materials } from "./materials.ts";
 import { type ColorName, KART_PAINTS, palUV } from "./palette.ts";
 import { fbm, hash2, rng } from "./rng.ts";
+import { buildSetPieces } from "./setpieces.ts";
 import { buildLandmark, scatterShapes } from "./shapes.ts";
 import type { Terrain } from "./terrain.ts";
 import type { TrackInfo } from "./trackinfo.ts";
@@ -210,6 +212,20 @@ export function* buildScenery(
 		if (i < 0 || j < 0 || i >= skyW || j >= skyH) return -Infinity;
 		return sky[j * skyW + i] as number;
 	};
+
+	// --- Environment set pieces (city blocks, skyway hoops; setpieces.ts).
+	const pieces = buildSetPieces(
+		info,
+		terrain,
+		mats,
+		quality,
+		look,
+		block,
+		keepOut,
+	);
+	for (const o of pieces.objects) group.add(o);
+	disposables.push(...pieces.geometries);
+	yield;
 
 	// --- Scatter.
 	const TILE = 360;

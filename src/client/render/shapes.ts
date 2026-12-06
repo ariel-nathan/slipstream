@@ -598,5 +598,62 @@ export function buildLandmark(
 			L(prism(4.4, 3.9, 1.5), mat(4.6, 3, -1), "roof");
 			return { radius: 7, top: top + 4 };
 		}
+		case "clocktower": {
+			// Town clock tower: stone plinth, brick shaft, lit clock faces on
+			// all four sides, an open belfry and a pointed roof.
+			L(new THREE.BoxGeometry(6, 1.2, 6), mat(0, 0.6, 0), "rockDark");
+			L(new THREE.BoxGeometry(4.4, 14, 4.4), mat(0, 8, 0), "wall");
+			for (const y of [4.5, 9.5])
+				L(new THREE.BoxGeometry(4.7, 0.4, 4.7), mat(0, y, 0), "roofDark");
+			for (let k = 0; k < 4; k++) {
+				const a = (k * Math.PI) / 2;
+				const face = mat(Math.sin(a) * 2.25, 12.6, Math.cos(a) * 2.25, 0, a, 0);
+				L(
+					new THREE.CylinderGeometry(1.4, 1.4, 0.2, 16).rotateX(Math.PI / 2),
+					face,
+					"windowLit",
+					false,
+				);
+				L(
+					new THREE.BoxGeometry(0.16, 1.0, 0.1),
+					mat(Math.sin(a) * 2.4, 12.9, Math.cos(a) * 2.4, 0, a, 0),
+					"ink",
+				);
+				L(
+					new THREE.BoxGeometry(0.7, 0.14, 0.1),
+					mat(
+						Math.sin(a) * 2.4 + Math.cos(a) * 0.3,
+						12.6,
+						Math.cos(a) * 2.4 - Math.sin(a) * 0.3,
+						0,
+						a,
+						0,
+					),
+					"ink",
+				);
+				L(
+					new THREE.BoxGeometry(1.2, 2.2, 0.2),
+					mat(Math.sin(a) * 2.25, 2.4, Math.cos(a) * 2.25, 0, a, 0),
+					"woodDark",
+				);
+			}
+			for (const [x, z] of [
+				[-1.9, -1.9],
+				[1.9, -1.9],
+				[-1.9, 1.9],
+				[1.9, 1.9],
+			] as const)
+				L(new THREE.BoxGeometry(0.6, 3, 0.6), mat(x, 16.5, z), "wall");
+			L(new THREE.BoxGeometry(4.8, 0.5, 4.8), mat(0, 18.2, 0), "roofDark");
+			L(
+				new THREE.ConeGeometry(3.6, 5.5, 4).rotateY(Math.PI / 4),
+				mat(0, 21.2, 0),
+				"roof",
+			);
+			L(new THREE.SphereGeometry(0.35, 8, 6), mat(0, 24.1, 0), "yellow", false);
+			return { radius: 5, top: 24.5 };
+		}
+		case "none":
+			return { radius: 0, top: 0 };
 	}
 }

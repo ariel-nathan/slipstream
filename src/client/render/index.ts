@@ -329,6 +329,7 @@ export async function createRenderer(
 		fillPalette(palette, theme);
 		terrainMats.setTheme(theme, look);
 		roadMat.setLook(look.road);
+		sky.setSpace(look.space === true);
 		mats.sway.value = look.scenery.sway;
 		// Meadow sky: a gentle hue swing around the cyan, warmer in autumn.
 		const mood = meadow
@@ -355,7 +356,7 @@ export async function createRenderer(
 		sky.sunDir.copy(sunDir);
 		// Only the direction matters: the shadow cascades place themselves.
 		sun.position.copy(sunDir).multiplyScalar(200);
-		night.capture(mood);
+		night.capture(mood, look.night);
 	};
 
 	/**

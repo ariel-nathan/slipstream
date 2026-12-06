@@ -138,11 +138,31 @@ export interface TrackJump {
 	ramp: boolean;
 }
 
-/** Where the track is set: drives the renderer's sky, palette and scenery, and the hills. */
-export type Environment = "meadow" | "canyon" | "alpine" | "coast";
+/**
+ * Where the track is set: drives the renderer's sky, palette and scenery, and
+ * the hills. The first four are the seeded rotation; skyway (a neon road in
+ * a night sky, with open edges a kart can fall off) and city (streets between
+ * buildings) come from their own seed range (track.ts envSeed).
+ */
+export type Environment =
+	| "meadow"
+	| "canyon"
+	| "alpine"
+	| "coast"
+	| "skyway"
+	| "city";
 
-/** Shape family of the layout. */
-export type Layout = "classic" | "speedway" | "technical";
+/**
+ * Shape family of the layout. ribbon: long banked sweepers, wide hairpins and
+ * big height changes (skyway). streets: a loop of city blocks with 90 degree
+ * corners, a boulevard, a narrow lane and a roundabout (city).
+ */
+export type Layout =
+	| "classic"
+	| "speedway"
+	| "technical"
+	| "ribbon"
+	| "streets";
 
 export interface TrackTheme {
 	/** Environment theme (picked from the seed). */
