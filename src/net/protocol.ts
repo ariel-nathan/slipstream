@@ -407,47 +407,34 @@ class Writer {
 		this.buf = next;
 		this.view = new DataView(next.buffer);
 	}
-	u8(v: number): this {
-		this.need(1);
-		this.view.setUint8(this.len, v);
-		this.len += 1;
+	/** Reserve n bytes and write them at their offset (after any regrowth). */
+	private put(n: number, set: (view: DataView, at: number) => void): this {
+		this.need(n);
+		set(this.view, this.len);
+		this.len += n;
 		return this;
+	}
+	u8(v: number): this {
+		return this.put(1, (d, o) => d.setUint8(o, v));
 	}
 	i8(v: number): this {
-		this.need(1);
-		this.view.setInt8(this.len, v);
-		this.len += 1;
-		return this;
+		return this.put(1, (d, o) => d.setInt8(o, v));
 	}
 	u16(v: number): this {
-		this.need(2);
-		this.view.setUint16(this.len, v, true);
-		this.len += 2;
-		return this;
+		return this.put(2, (d, o) => d.setUint16(o, v, true));
 	}
 	i16(v: number): this {
-		this.need(2);
-		this.view.setInt16(this.len, Math.max(-32768, Math.min(32767, v)), true);
-		this.len += 2;
-		return this;
+		const c = Math.max(-32768, Math.min(32767, v));
+		return this.put(2, (d, o) => d.setInt16(o, c, true));
 	}
 	u32(v: number): this {
-		this.need(4);
-		this.view.setUint32(this.len, v >>> 0, true);
-		this.len += 4;
-		return this;
+		return this.put(4, (d, o) => d.setUint32(o, v >>> 0, true));
 	}
 	i32(v: number): this {
-		this.need(4);
-		this.view.setInt32(this.len, v, true);
-		this.len += 4;
-		return this;
+		return this.put(4, (d, o) => d.setInt32(o, v, true));
 	}
 	f64(v: number): this {
-		this.need(8);
-		this.view.setFloat64(this.len, v, true);
-		this.len += 8;
-		return this;
+		return this.put(8, (d, o) => d.setFloat64(o, v, true));
 	}
 	str(s: string): this {
 		let bytes = new TextEncoder().encode(s);
@@ -463,6 +450,12 @@ class Writer {
 	}
 	input(i: Input): this {
 		return this.i8(clampSteer(i.steer)).u8(i.buttons & 0xff);
+	}
+	/** u8 count, then each input. */
+	inputs(list: readonly Input[]): this {
+		this.u8(list.length);
+		for (const i of list) this.input(i);
+		return this;
 	}
 	done(): Uint8Array {
 		return this.buf.slice(0, this.len);
@@ -481,30 +474,25 @@ class Reader {
 	i8(): number {
 		return this.view.getInt8(this.pos++);
 	}
-	u16(): number {
-		const v = this.view.getUint16(this.pos, true);
-		this.pos += 2;
+	/** Step past n bytes, returning the value read at their start. */
+	private skip<T>(n: number, v: T): T {
+		this.pos += n;
 		return v;
+	}
+	u16(): number {
+		return this.skip(2, this.view.getUint16(this.pos, true));
 	}
 	i16(): number {
-		const v = this.view.getInt16(this.pos, true);
-		this.pos += 2;
-		return v;
+		return this.skip(2, this.view.getInt16(this.pos, true));
 	}
 	u32(): number {
-		const v = this.view.getUint32(this.pos, true);
-		this.pos += 4;
-		return v;
+		return this.skip(4, this.view.getUint32(this.pos, true));
 	}
 	i32(): number {
-		const v = this.view.getInt32(this.pos, true);
-		this.pos += 4;
-		return v;
+		return this.skip(4, this.view.getInt32(this.pos, true));
 	}
 	f64(): number {
-		const v = this.view.getFloat64(this.pos, true);
-		this.pos += 8;
-		return v;
+		return this.skip(8, this.view.getFloat64(this.pos, true));
 	}
 	str(): string {
 		const n = this.u8();
@@ -533,7 +521,24 @@ class Reader {
 		const steer = this.i8();
 		return { steer, buttons: this.u8() };
 	}
+	inputs(): Input[] {
+		const out: Input[] = [];
+		for (let n = this.u8(); n > 0; n--) out.push(this.input());
+		return out;
+	}
 }
+
+/** Ready/watch flags byte (lobby members and the Ready message). */
+const readyByte = (ready: boolean, watch: boolean) =>
+	(ready ? 1 : 0) | (watch ? 2 : 0);
+const readyFlags = (b: number) => ({
+	ready: (b & 1) !== 0,
+	watch: (b & 2) !== 0,
+});
+
+/** A non-negative integer for a u16 field (ping times). */
+const clampU16 = (v: number) =>
+	Math.max(0, Math.min(0xffff, Math.round(v) || 0));
 
 function clampSteer(s: number): number {
 	return Math.max(-127, Math.min(127, Math.round(s) || 0));
@@ -659,9 +664,9 @@ function writeLobby(w: Writer, l: LobbyState): void {
 	for (const m of members)
 		w.u16(m.id)
 			.str(m.name)
-			.u8((m.ready ? 1 : 0) | (m.watch ? 2 : 0))
+			.u8(readyByte(m.ready, m.watch))
 			.i8(m.kart)
-			.u16(Math.max(0, Math.min(0xffff, Math.round(m.ping) || 0)));
+			.u16(clampU16(m.ping));
 	writeLooksList(
 		w,
 		members.map((m) => m.looks ?? null),
@@ -681,14 +686,7 @@ function readLobby(r: Reader): LobbyState {
 		const name = r.str();
 		const flags = r.u8();
 		const kart = r.i8();
-		members.push({
-			id,
-			name,
-			ready: (flags & 1) !== 0,
-			watch: (flags & 2) !== 0,
-			kart,
-			ping: r.u16(),
-		});
+		members.push({ id, name, ...readyFlags(flags), kart, ping: r.u16() });
 	}
 	const looks = readLooksList(r, members.length);
 	members.forEach((m, i) => {
@@ -754,16 +752,13 @@ export function encodeClient(m: ClientMsg): Uint8Array {
 			if (m.looks) w.bytes(encodeLooks(m.looks));
 			break;
 		case Msg.Input:
-			w.u16(m.raceId).u32(m.latestTick).u8(m.inputs.length);
-			for (const i of m.inputs) w.input(i);
+			w.u16(m.raceId).u32(m.latestTick).inputs(m.inputs);
 			break;
 		case Msg.Ping:
-			w.f64(m.time).u16(
-				Math.max(0, Math.min(0xffff, Math.round(m.rtt ?? 0) || 0)),
-			);
+			w.f64(m.time).u16(clampU16(m.rtt ?? 0));
 			break;
 		case Msg.Ready:
-			w.u8((m.ready ? 1 : 0) | (m.watch ? 2 : 0));
+			w.u8(readyByte(m.ready, m.watch));
 			break;
 		case Msg.Settings:
 			writeSettings(w, m.settings);
@@ -805,19 +800,14 @@ export function decodeClient(data: Uint8Array): ClientMsg | null {
 			case Msg.Input: {
 				const raceId = r.u16();
 				const latestTick = r.u32();
-				const n = r.u8();
-				const inputs: Input[] = [];
-				for (let i = 0; i < n; i++) inputs.push(r.input());
-				return { type, raceId, latestTick, inputs };
+				return { type, raceId, latestTick, inputs: r.inputs() };
 			}
 			case Msg.Ping: {
 				const time = r.f64();
 				return { type, time, rtt: r.more() ? r.u16() : 0 };
 			}
-			case Msg.Ready: {
-				const flags = r.u8();
-				return { type, ready: (flags & 1) !== 0, watch: (flags & 2) !== 0 };
-			}
+			case Msg.Ready:
+				return { type, ...readyFlags(r.u8()) };
 			case Msg.Settings:
 				return { type, settings: readSettings(r) };
 			case Msg.Start:
@@ -864,9 +854,8 @@ export function encodeServer(m: ServerMsg): Uint8Array {
 				.i32(m.ack)
 				.i16(m.slack)
 				.u16(m.bots)
-				.u8(m.inputs.length);
-			for (const i of m.inputs) w.input(i);
-			w.bytes(m.world);
+				.inputs(m.inputs)
+				.bytes(m.world);
 			break;
 		case Msg.Pong:
 			w.f64(m.time).u32(m.serverTick);
@@ -904,9 +893,7 @@ export function decodeServer(data: Uint8Array): ServerMsg | null {
 				const ack = r.i32();
 				const slack = r.i16();
 				const bots = r.u16();
-				const n = r.u8();
-				const inputs: Input[] = [];
-				for (let i = 0; i < n; i++) inputs.push(r.input());
+				const inputs = r.inputs();
 				return {
 					type,
 					raceId,
