@@ -15,7 +15,8 @@ export function wrapViewAngle(d: number): number {
 	return d;
 }
 
-function lerpAngle(a: number, b: number, t: number): number {
+/** Blend angles a -> b the short way round (render-side, see wrapViewAngle). */
+export function lerpAngle(a: number, b: number, t: number): number {
 	return a + wrapViewAngle(b - a) * t;
 }
 

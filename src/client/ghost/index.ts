@@ -9,11 +9,11 @@ import {
 	isDefaultRules,
 	type KartState,
 	type KartView,
+	lerpAngle,
 	TICK_RATE,
 	type Track,
 	type World,
 } from "../../sim/index.ts";
-import { TAU } from "../../sim/math.ts";
 import type { GhostView } from "../render/ghost.ts";
 import { Flag, h, Text } from "../ui/dom.ts";
 import { GHOST_STEP, type GhostLap, POSE_FLOATS, Pose } from "./codec.ts";
@@ -25,13 +25,6 @@ const MAX_GAP = 20;
 const END_FADE = 0.6;
 /** Consecutive samples further apart than this are a respawn: no blending. */
 const JUMP = 12;
-
-function angleLerp(a: number, b: number, t: number): number {
-	let d = (b - a) % TAU;
-	if (d > Math.PI) d -= TAU;
-	if (d < -Math.PI) d += TAU;
-	return a + d * t;
-}
 
 /** Raw per-tick poses of the lap being driven. */
 class Recording {
@@ -81,7 +74,7 @@ class Recording {
 				const vb = p[b + f] as number;
 				poses[out + f] =
 					f === Pose.yaw
-						? angleLerp(va, vb, u)
+						? lerpAngle(va, vb, u)
 						: f === Pose.drift
 							? u < 0.5
 								? va
@@ -324,7 +317,7 @@ function sample(g: GhostLap, t: number, out: GhostView): void {
 	out.x = cr(Pose.x);
 	out.y = cr(Pose.y);
 	out.z = cr(Pose.z);
-	out.yaw = angleLerp(
+	out.yaw = lerpAngle(
 		p[b1 + Pose.yaw] as number,
 		p[b2 + Pose.yaw] as number,
 		u,
