@@ -44,7 +44,7 @@ export interface ReplayFrame {
 	shot: DirectorShot | null;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class ReplayViewer {
 	status: "loading" | "ready" | "missing" = "loading";

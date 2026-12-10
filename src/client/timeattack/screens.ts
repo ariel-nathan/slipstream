@@ -17,7 +17,14 @@ import { TICK_RATE } from "../../sim/index.ts";
 import { button, formatTime, h, plural, setLabel, Text } from "../ui/dom.ts";
 import { Screen } from "../ui/screens.ts";
 
-const time = (ticks: number) => formatTime(ticks / TICK_RATE);
+/** A time in ticks as m:ss.mmm. */
+export const time = (ticks: number) => formatTime(ticks / TICK_RATE);
+
+/** `ladder`: the ghost just ahead (null hides the button). */
+function showLadder(b: HTMLButtonElement, ladder: TimeEntry | null): void {
+	b.hidden = ladder === null;
+	if (ladder) setLabel(b, `Race ${ladder.name} · ${time(ladder.ticks)}`);
+}
 
 export const MEDAL_NAMES: Record<Medal, string> = {
 	gold: "Gold",
@@ -150,11 +157,8 @@ export class TimeAttackScreen extends Screen {
 		}
 	}
 
-	/** `ladder`: the ghost just ahead (null hides the button). */
 	setLadder(ladder: TimeEntry | null): void {
-		this.ladder.hidden = ladder === null;
-		if (ladder)
-			setLabel(this.ladder, `Race ${ladder.name} · ${time(ladder.ticks)}`);
+		showLadder(this.ladder, ladder);
 	}
 
 	setBusy(busy: boolean): void {
@@ -249,9 +253,7 @@ export class TimeAttackResults extends Screen {
 	}
 
 	setLadder(ladder: TimeEntry | null): void {
-		this.ladder.hidden = ladder === null;
-		if (ladder)
-			setLabel(this.ladder, `Race ${ladder.name} · ${time(ladder.ticks)}`);
+		showLadder(this.ladder, ladder);
 	}
 
 	setStatus(text: string): void {

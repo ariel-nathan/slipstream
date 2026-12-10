@@ -13,6 +13,7 @@ import {
 	type Track,
 	type World,
 } from "../../sim/index.ts";
+import { TAU } from "../../sim/math.ts";
 import type { GhostView } from "../render/ghost.ts";
 import { Flag, h, Text } from "../ui/dom.ts";
 import { GHOST_STEP, type GhostLap, POSE_FLOATS, Pose } from "./codec.ts";
@@ -24,7 +25,6 @@ const MAX_GAP = 20;
 const END_FADE = 0.6;
 /** Consecutive samples further apart than this are a respawn: no blending. */
 const JUMP = 12;
-const TAU = Math.PI * 2;
 
 function angleLerp(a: number, b: number, t: number): number {
 	let d = (b - a) % TAU;
