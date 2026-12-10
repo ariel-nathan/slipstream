@@ -167,11 +167,6 @@ export function botNeonLat(
 export const HEADLIGHT_REACH = 26;
 const HEADLIGHT_BEHIND = 5;
 
-/** Is the headlight rule hiding things right now? */
-export function lightsOut(world: World, track: Track): boolean {
-	return world.rules.headlights && isNight(world, track);
-}
-
 /**
  * Can kart k see a thing at track position (s, lat)? Always, unless the
  * headlight rule is on at night: then only inside a cone ahead (widening

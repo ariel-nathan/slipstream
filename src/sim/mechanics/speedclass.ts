@@ -12,7 +12,7 @@
  * Gale is all 1s; multiplying by exactly 1 keeps every float bit-identical,
  * so the default class drives exactly as before classes existed.
  */
-import { DRIFT_FULL_SPEED, driftYawRate, maxYawRate, VMAX } from "../tuning.ts";
+import { DRIFT_FULL_SPEED, maxYawRate, VMAX } from "../tuning.ts";
 
 export interface ClassTuning {
 	speed: number;
@@ -34,11 +34,6 @@ export function classTuning(speedClass: number): ClassTuning {
 /** Max grip yaw rate (rad/s) at forward speed v in class c. */
 export function classYawRate(c: ClassTuning, v: number): number {
 	return c.handling * maxYawRate(v / c.speed);
-}
-
-/** Drift yaw rate for arc m at forward speed v in class c. */
-export function classDriftRate(c: ClassTuning, m: number, v: number): number {
-	return c.handling * driftYawRate(m, v / c.speed);
 }
 
 /** The drift-rate ramp (0..1) at forward speed v in class c (see driftYawRate). */

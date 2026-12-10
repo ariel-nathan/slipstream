@@ -48,11 +48,6 @@ export class StepClock {
 		else this.pending = { step, bpm };
 	}
 
-	/** Step a pending tempo change takes effect on, or -1. */
-	get pendingStep(): number {
-		return this.pending ? this.pending.step : -1;
-	}
-
 	private apply(step: number, bpm: number) {
 		this.t0 = this.timeOf(step);
 		this.s0 = step;

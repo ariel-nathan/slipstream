@@ -12,7 +12,7 @@
  *
  * Board key: "<track>/<version>/<rules>", e.g. "s:72056/1.3f9a0c1e/l3.c1.t0.f0".
  *   track    "s:<seed>" (a seeded track). Custom track codes can be added as
- *            another prefix ("c:<code>"): trackKey/parseTrackKey and the
+ *            another prefix ("c:<code>"): trackKey and the
  *            Worker's track lookup are the only places that need it.
  *   version  RUN_FORMAT plus a fingerprint of the sim (simVersion()): any
  *            change to physics, the track generator or the state layout
@@ -88,14 +88,6 @@ export function parseRulesKey(key: string): TimeAttackRules | null {
 
 export function trackKey(seed: number): string {
 	return `s:${seed >>> 0}`;
-}
-
-/** The seed of a seeded-track key, or null (malformed, or another kind). */
-export function parseTrackKey(key: string): { seed: number } | null {
-	const m = /^s:(\d{1,10})$/.exec(key);
-	if (!m) return null;
-	const seed = Number(m[1]);
-	return seed <= 0xffffffff ? { seed } : null;
 }
 
 export function boardKey(

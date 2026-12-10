@@ -287,10 +287,6 @@ export function customSeed(code: Uint8Array): number {
 	return (0x40000000 | (fnv1a(code) & 0x3fffffff)) >>> 0;
 }
 
-export function isCustomSeed(seed: number): boolean {
-	return seed >>> 30 === 1;
-}
-
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 	if (a.length !== b.length) return false;
 	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
@@ -515,11 +511,6 @@ export function fromBase64Url(text: string): Uint8Array | null {
 		}
 	}
 	return out;
-}
-
-/** A spec as shareable text. */
-export function specToCode(spec: TrackSpec): string {
-	return toBase64Url(encodeSpec(spec));
 }
 
 /** The bytes of a pasted code or link (`...?c=CODE`), null if it isn't one. */

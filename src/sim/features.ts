@@ -108,9 +108,6 @@ export const OIL_STEER = 0.45;
 const OIL_SPIN = 4.6;
 /** Slower than this (m/s) a kart crawls across oil without sliding. */
 const OIL_MIN_SPEED = 8;
-/** Bots look for jumps from this many metres before a lip to this far past it. */
-const JUMP_LEAD = 8;
-const JUMP_TRAIL = 30;
 /**
  * Air tricks: after TRICK_AIR ticks in the air, Drift + a steer direction
  * (at least TRICK_STEER of full lock) starts a flat spin that way. A spin
@@ -715,14 +712,6 @@ export function tramLat(f: TrackFeature, tick: number): number {
 	const v = u - TRAM_MOVE - TRAM_DWELL;
 	if (v < TRAM_MOVE) return f.amp * (1 - 2 * ease(v / TRAM_MOVE));
 	return -f.amp;
-}
-
-/** Is s on a jump (just before its lip to a little past it)? */
-export function inJump(track: Track, s: number): boolean {
-	const L = track.length;
-	for (const j of track.jumps)
-		if (mod(s - (j.s - JUMP_LEAD), L) < JUMP_LEAD + JUMP_TRAIL) return true;
-	return false;
 }
 
 /* ------------------------------------------------------------------------ */
