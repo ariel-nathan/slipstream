@@ -18,6 +18,7 @@ import {
 	ruleFlags,
 	rulesFromBytes,
 	SPEC_MAX_BYTES,
+	sameBytes,
 	TICK_RATE,
 } from "../sim/index.ts";
 import { decodeLooks, encodeLooks, LOOKS_BYTES, type Looks } from "./looks.ts";
@@ -171,9 +172,7 @@ export function sameCode(
 	a: Uint8Array | null | undefined,
 	b: Uint8Array | null | undefined,
 ): boolean {
-	const x = a ?? EMPTY;
-	const y = b ?? EMPTY;
-	return x.length === y.length && x.every((v, i) => v === y[i]);
+	return sameBytes(a ?? EMPTY, b ?? EMPTY);
 }
 const EMPTY = new Uint8Array(0);
 

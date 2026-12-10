@@ -31,11 +31,13 @@ import {
 	NEUTRAL_INPUT,
 	type RaceRules,
 	type ReplayChunk,
+	sameBytes,
 	sameSnapshotKart,
 	stepWorld,
 	TICK_RATE,
 	type Track,
 	type World,
+	wrapViewAngle,
 } from "../sim/index.ts";
 import type { Looks } from "./looks.ts";
 import {
@@ -663,7 +665,7 @@ export class NetClient {
 		if (
 			predicted &&
 			!remoteChanged &&
-			bytesEqual(encodeWorld(predicted), s.world)
+			sameBytes(encodeWorld(predicted), s.world)
 		) {
 			this.stats.hits++;
 			if (this.racer >= 0) this.stats.localExact++;
@@ -698,7 +700,7 @@ export class NetClient {
 			o.x += a.x - b.x;
 			o.y += a.y - b.y;
 			o.z += a.z - b.z;
-			o.yaw += wrapAngle(a.yaw - b.yaw);
+			o.yaw += wrapViewAngle(a.yaw - b.yaw);
 			if (Math.hypot(o.x, o.y, o.z) > SNAP_DISTANCE)
 				o.x = o.y = o.z = o.yaw = 0;
 			if (k === this.racer)
@@ -830,18 +832,4 @@ export class NetClient {
 		}
 		return out;
 	}
-}
-
-function wrapAngle(a: number): number {
-	const TAU = Math.PI * 2;
-	let d = a % TAU;
-	if (d > Math.PI) d -= TAU;
-	if (d < -Math.PI) d += TAU;
-	return d;
-}
-
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-	if (a.length !== b.length) return false;
-	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-	return true;
 }
