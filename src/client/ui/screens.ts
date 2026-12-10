@@ -10,6 +10,7 @@ import type { Action } from "../input/bindings.ts";
 import { actionGlyph, menuGlyph, steerGlyphs } from "../input/glyphs.ts";
 import type { Device } from "../input/index.ts";
 import {
+	boundSwitch,
 	button,
 	chip,
 	copyFlash,
@@ -18,6 +19,8 @@ import {
 	formatTime,
 	h,
 	ordinal,
+	Seg,
+	settingRow,
 	Text,
 } from "./dom.ts";
 import { kartColor } from "./minimap.ts";
@@ -289,7 +292,7 @@ export class SettingsScreen extends Screen {
 		const section = (t: string) => rows.append(h("div", "section", t));
 
 		section("Display");
-		const graphics = this.row(
+		const graphics = settingRow(
 			"Graphics",
 			this.segmented("graphics", [
 				["auto", "Auto"],
@@ -302,22 +305,26 @@ export class SettingsScreen extends Screen {
 		this.graphicsNote = graphics.querySelector(".row-note") as HTMLElement;
 		rows.append(
 			graphics,
-			this.row("Calm mode", this.toggle("calm"), "No flashing or camera shake"),
-			this.row("Show FPS", this.toggle("showFps")),
+			settingRow(
+				"Calm mode",
+				this.toggle("calm"),
+				"No flashing or camera shake",
+			),
+			settingRow("Show FPS", this.toggle("showFps")),
 		);
 		section("Driving");
 		rows.append(
-			this.row(
+			settingRow(
 				"Auto-accelerate",
 				this.toggle("autoAccel"),
 				"Keyboard and gamepad. Touch always accelerates.",
 			),
-			this.row(
+			settingRow(
 				"Items",
 				this.toggle("items"),
 				"Pick-ups on the track. Off for pure racing. From the next race.",
 			),
-			this.row(
+			settingRow(
 				"Ghost",
 				this.toggle("ghost"),
 				"Race your best lap on this track",
@@ -325,36 +332,38 @@ export class SettingsScreen extends Screen {
 		);
 		section("Race rules");
 		rows.append(
-			this.row(
+			settingRow(
 				"Speed class",
-				this.ruleSeg(
+				this.seg(
 					SPEED_CLASS_NAMES.map((n, i) => [i, n]),
 					() => this.s.rules.speedClass,
 					(v) => {
 						this.s.rules.speedClass = v;
 					},
+					"rules",
 				),
 				SPEED_CLASS_NOTE,
 			),
-			this.row(
+			settingRow(
 				"Time of day",
-				this.ruleSeg(
+				this.seg(
 					TIME_NAMES.map((n, i) => [i, n]),
 					() => this.s.rules.time,
 					(v) => {
 						this.s.rules.time = v;
 					},
+					"rules",
 				),
 				TIME_NOTE,
 			),
 			...RULE_INFO.map(([key, label, note]) =>
-				this.row(label, this.ruleToggle(key), note),
+				settingRow(label, this.ruleToggle(key), note),
 			),
 			h("div", "row-note rules-foot", "Solo races. From the next race."),
 		);
 		section("Touch");
 		rows.append(
-			this.row(
+			settingRow(
 				"Steering",
 				this.segmented("touchSteer", [
 					["follow", "Follow"],
@@ -362,7 +371,7 @@ export class SettingsScreen extends Screen {
 				]),
 				"Follow: drag anywhere. Halves: hold a side of the screen.",
 			),
-			this.row(
+			settingRow(
 				"Button size",
 				this.segmented("touchSize", [
 					["s", "S"],
@@ -370,7 +379,7 @@ export class SettingsScreen extends Screen {
 					["l", "L"],
 				]),
 			),
-			this.row(
+			settingRow(
 				"Button opacity",
 				this.segmented("touchOpacity", [
 					[0.45, "Faint"],
@@ -378,7 +387,7 @@ export class SettingsScreen extends Screen {
 					[1, "Solid"],
 				]),
 			),
-			this.row(
+			settingRow(
 				"Left-handed",
 				this.toggle("touchLeft"),
 				"Buttons on the left, steer on the right",
@@ -388,14 +397,14 @@ export class SettingsScreen extends Screen {
 		rows.append(this.controlsSlot);
 		section("Sound");
 		rows.append(
-			this.row("Volume", this.slider("volume", "Volume")),
-			this.row("Music", this.slider("musicVolume", "Music volume")),
-			this.row("Mute", this.toggle("muted")),
+			settingRow("Volume", this.slider("volume", "Volume")),
+			settingRow("Music", this.slider("musicVolume", "Music volume")),
+			settingRow("Mute", this.toggle("muted")),
 		);
 		section("Profile");
 		rows.append(
-			this.row("Driver name", this.nameInput()),
-			this.row(
+			settingRow("Driver name", this.nameInput()),
+			settingRow(
 				"First-race tips",
 				this.resetTips(),
 				"Show the driving tips again",
@@ -431,23 +440,6 @@ export class SettingsScreen extends Screen {
 		this.onChange(this.s, key);
 	}
 
-	private row(label: string, control: HTMLElement, note = ""): HTMLElement {
-		// Switches and choice groups are named by their row's label.
-		if (control.matches('[role="switch"], [role="radiogroup"]'))
-			control.setAttribute("aria-label", label);
-		return h(
-			"div",
-			"row",
-			h(
-				"div",
-				"row-l",
-				h("div", "row-label", label),
-				...(note ? [h("div", "row-note", note)] : []),
-			),
-			h("div", "row-c", control),
-		);
-	}
-
 	private toggle(
 		key:
 			| "calm"
@@ -458,98 +450,57 @@ export class SettingsScreen extends Screen {
 			| "ghost"
 			| "touchLeft",
 	): HTMLElement {
-		const b = h("button", {
-			class: "switch",
-			type: "button",
-			role: "switch",
-			"aria-checked": String(this.s[key]),
-		});
-		b.append(h("span", "knob"));
-		b.addEventListener("click", () => {
-			this.s[key] = !this.s[key];
-			b.setAttribute("aria-checked", String(this.s[key]));
-			this.emit(key);
-		});
-		return b;
+		return boundSwitch(
+			() => this.s[key],
+			(on) => {
+				this.s[key] = on;
+			},
+			() => this.emit(key),
+		).el;
 	}
 
 	/** A switch for one race-rule toggle (settings.rules). */
 	private ruleToggle(key: RuleToggle): HTMLElement {
-		const b = h("button", {
-			class: "switch",
-			type: "button",
-			role: "switch",
-			"aria-checked": String(this.s.rules[key]),
-		});
-		b.append(h("span", "knob"));
-		b.addEventListener("click", () => {
-			this.s.rules[key] = !this.s.rules[key];
-			b.setAttribute("aria-checked", String(this.s.rules[key]));
-			this.emit("rules");
-		});
-		this.syncs.push(() =>
-			b.setAttribute("aria-checked", String(this.s.rules[key])),
+		const t = boundSwitch(
+			() => this.s.rules[key],
+			(on) => {
+				this.s.rules[key] = on;
+			},
+			() => this.emit("rules"),
 		);
-		return b;
+		this.syncs.push(t.sync);
+		return t.el;
 	}
 
-	/** A choice group for a numeric race rule (speed class, time of day). */
-	private ruleSeg(
-		options: [number, string][],
-		get: () => number,
-		set: (v: number) => void,
+	/** A choice group: `get`/`set` read and write the value, `key` is emitted. */
+	private seg<T>(
+		options: [T, string][],
+		get: () => T,
+		set: (v: T) => void,
+		key: keyof Settings,
 	): HTMLElement {
-		const g = h("div", { class: "seg", role: "radiogroup" });
-		const btns: HTMLButtonElement[] = [];
-		const sync = () => {
-			for (const [i, [value]] of options.entries())
-				btns[i]?.setAttribute("aria-checked", String(get() === value));
-		};
-		for (const [value, label] of options) {
-			const b = h("button", { type: "button", role: "radio" }, label);
-			b.addEventListener("click", () => {
-				if (get() === value) return;
-				set(value);
-				sync();
-				this.emit("rules");
-			});
-			btns.push(b);
-			g.append(b);
-		}
+		const seg: Seg<T> = new Seg(undefined, options, (v) => {
+			set(v);
+			seg.set(v);
+			this.emit(key);
+		});
+		const sync = () => seg.set(get());
 		sync();
 		this.syncs.push(sync);
-		return g;
+		return seg.el;
 	}
 
 	private segmented<
 		K extends "graphics" | "touchSteer" | "touchSize" | "touchOpacity",
 	>(key: K, options: [Settings[K], string][]): HTMLElement {
-		const g = h("div", { class: "seg", role: "radiogroup" });
-		const btns: HTMLButtonElement[] = [];
-		for (const [value, label] of options) {
-			const b = h(
-				"button",
-				{
-					type: "button",
-					role: "radio",
-					"aria-checked": String(this.s[key] === value),
-				},
-				label,
-			);
-			b.addEventListener("click", () => {
-				if (this.s[key] === value) return;
-				this.s[key] = value;
-				for (const o of btns) o.setAttribute("aria-checked", String(o === b));
-				this.emit(key);
-			});
-			btns.push(b);
-			g.append(b);
-		}
-		this.syncs.push(() => {
-			for (const [i, [value]] of options.entries())
-				btns[i]?.setAttribute("aria-checked", String(this.s[key] === value));
-		});
-		return g;
+		return this.seg(
+			options,
+			() => this.s[key],
+			(v) => {
+				this.s[key] = v;
+			},
+			key,
+		);
 	}
 
 	/** Radio groups re-read the settings (changed outside this screen). */

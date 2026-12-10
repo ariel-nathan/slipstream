@@ -26,7 +26,7 @@ import {
 	stickGlyph,
 } from "../input/glyphs.ts";
 import type { Controls } from "../input/index.ts";
-import { chip, h } from "./dom.ts";
+import { boundSwitch, chip, h, Seg, settingRow } from "./dom.ts";
 import {
 	type KeyboardSteer,
 	MOUSE_SENS_MAX,
@@ -117,17 +117,18 @@ export class ControlsPanel {
 				),
 			);
 		}
+		const vibration = boundSwitch(
+			() => this.s.vibration,
+			(on) => {
+				this.s.vibration = on;
+			},
+			() => this.onChange("vibration"),
+		);
 		this.el.append(
-			h(
-				"div",
-				"row",
-				h(
-					"div",
-					"row-l",
-					h("div", "row-label", "Vibration"),
-					h("div", "row-note", "Gamepad rumble, or the phone on touch"),
-				),
-				h("div", "row-c", this.vibration()),
+			settingRow(
+				"Vibration",
+				vibration.el,
+				"Gamepad rumble, or the phone on touch",
 			),
 			h("div", "row bind-foot", this.reset),
 		);
@@ -185,63 +186,16 @@ export class ControlsPanel {
 
 	/** Keyboard steering preset, mouse steering and its sensitivity. */
 	private steering(): HTMLElement[] {
-		const row = (
-			label: string,
-			control: HTMLElement,
-			...note: (Node | string)[]
-		) =>
-			h(
-				"div",
-				"row",
-				h(
-					"div",
-					"row-l",
-					h("div", "row-label", label),
-					...(note.length ? [h("div", "row-note", ...note)] : []),
-				),
-				h("div", "row-c", control),
-			);
-
-		const seg = h("div", {
-			class: "seg",
-			role: "radiogroup",
-			"aria-label": "Keyboard steering",
-		});
 		const opts: [KeyboardSteer, string][] = [
 			["smooth", "Smooth"],
 			["classic", "Classic"],
 		];
-		for (const [value, label] of opts) {
-			const b = h(
-				"button",
-				{
-					type: "button",
-					role: "radio",
-					"aria-checked": String(this.s.keyboardSteer === value),
-				},
-				label,
-			);
-			b.addEventListener("click", () => {
-				if (this.s.keyboardSteer === value) return;
-				this.s.keyboardSteer = value;
-				for (const o of seg.children)
-					o.setAttribute("aria-checked", String(o === b));
-				this.onChange("keyboardSteer");
-			});
-			seg.append(b);
-		}
-
-		const sw = h(
-			"button",
-			{
-				class: "switch",
-				type: "button",
-				role: "switch",
-				"aria-label": "Mouse steering",
-				"aria-checked": String(this.s.mouseSteer),
-			},
-			h("span", "knob"),
-		);
+		const seg: Seg<KeyboardSteer> = new Seg(undefined, opts, (v) => {
+			this.s.keyboardSteer = v;
+			seg.set(v);
+			this.onChange("keyboardSteer");
+		});
+		seg.set(this.s.keyboardSteer);
 		const pos = sensToPos(this.s.mouseSens);
 		const out = h("span", "slider-v wide", "");
 		const input = h("input", {
@@ -263,24 +217,27 @@ export class ControlsPanel {
 			sync();
 			this.onChange("mouseSens");
 		});
-		const sensRow = row("Mouse sensitivity", h("div", "slider", input, out));
+		const sensRow = settingRow(
+			"Mouse sensitivity",
+			h("div", "slider", input, out),
+		);
 		sensRow.hidden = !this.s.mouseSteer;
-		sw.addEventListener("click", () => {
-			this.s.mouseSteer = !this.s.mouseSteer;
-			sw.setAttribute("aria-checked", String(this.s.mouseSteer));
-			sensRow.hidden = !this.s.mouseSteer;
-			this.onChange("mouseSteer");
-		});
+		const sw = boundSwitch(
+			() => this.s.mouseSteer,
+			(on) => {
+				this.s.mouseSteer = on;
+				sensRow.hidden = !on;
+			},
+			() => this.onChange("mouseSteer"),
+		);
 
 		return [
-			row(
+			settingRow(
 				"Keyboard steering",
-				seg,
+				seg.el,
 				"Keys and d-pad. Smooth: gentle taps, less lock at speed.",
 			),
-			row(
-				"Mouse steering",
-				sw,
+			settingRow("Mouse steering", sw.el, [
 				mouseGlyph("move"),
 				" steer · ",
 				mouseGlyph("left"),
@@ -289,29 +246,9 @@ export class ControlsPanel {
 				" drift · ",
 				mouseGlyph("middle"),
 				" centre",
-			),
+			]),
 			sensRow,
 		];
-	}
-
-	private vibration(): HTMLElement {
-		const b = h(
-			"button",
-			{
-				class: "switch",
-				type: "button",
-				role: "switch",
-				"aria-label": "Vibration",
-				"aria-checked": String(this.s.vibration),
-			},
-			h("span", "knob"),
-		);
-		b.addEventListener("click", () => {
-			this.s.vibration = !this.s.vibration;
-			b.setAttribute("aria-checked", String(this.s.vibration));
-			this.onChange("vibration");
-		});
-		return b;
 	}
 
 	private chip(action: Action, kind: Kind): HTMLButtonElement {

@@ -29,7 +29,16 @@ import {
 } from "../../sim/index.ts";
 import { dailySeed } from "../daily.ts";
 import { inviteUrl } from "../online.ts";
-import { button, chip, copyFlash, h, setLabel } from "./dom.ts";
+import {
+	button,
+	chip,
+	copyFlash,
+	h,
+	Seg,
+	setLabel,
+	settingRow,
+	switchButton,
+} from "./dom.ts";
 import { kartColor } from "./minimap.ts";
 import { RULE_INFO, rulesSummary } from "./rulehud.ts";
 import { Screen } from "./screens.ts";
@@ -72,39 +81,6 @@ function listNames(names: string[]): string {
 function botsLabel(n: number): string {
 	if (n <= 0) return "Off";
 	return n >= MAX_BOTS ? "Fill" : `Up to ${n}`;
-}
-
-/** A segmented control (keyboard/pad: left/right moves the choice). */
-class Seg {
-	readonly el: HTMLElement;
-	private btns: [number, HTMLButtonElement][] = [];
-	constructor(
-		label: string,
-		options: [number, string][],
-		onPick: (v: number) => void,
-	) {
-		this.el = h("div", {
-			class: "seg",
-			role: "radiogroup",
-			"aria-label": label,
-		});
-		for (const [v, text] of options) {
-			const b = h(
-				"button",
-				{ type: "button", role: "radio", "aria-checked": "false" },
-				text,
-			);
-			b.addEventListener("click", () => {
-				if (b.getAttribute("aria-checked") !== "true") onPick(v);
-			});
-			this.btns.push([v, b]);
-			this.el.append(b);
-		}
-	}
-	set(value: number): void {
-		for (const [v, b] of this.btns)
-			b.setAttribute("aria-checked", String(v === value));
-	}
 }
 
 export class LobbyScreen extends Screen {
@@ -170,17 +146,7 @@ export class LobbyScreen extends Screen {
 		(laps) => this.change({ laps }),
 	);
 	private lapsVal = h("span", "lobby-val");
-	private items = h(
-		"button",
-		{
-			class: "switch",
-			type: "button",
-			role: "switch",
-			"aria-label": "Items",
-			"aria-checked": "true",
-		},
-		h("span", "knob"),
-	);
+	private items = switchButton(true, "Items");
 	private itemsVal = h("span", "lobby-val");
 	private bots = new Seg("Bots", BOTS, (bots) => this.change({ bots }));
 	private botsVal = h("span", "lobby-val");
@@ -229,11 +195,10 @@ export class LobbyScreen extends Screen {
 
 	constructor() {
 		super("lobby modal", "lobby");
-		this.botsRow = this.row(
+		this.botsRow = settingRow(
 			"Bots",
+			[this.bots.el, this.botsVal],
 			"Fill the empty seats",
-			this.bots.el,
-			this.botsVal,
 		);
 		this.el.append(
 			h(
@@ -263,19 +228,17 @@ export class LobbyScreen extends Screen {
 						h("div", "row-c", this.trackCtl),
 					),
 					this.codeRow,
-					this.row("Laps", "", this.laps.el, this.lapsVal),
-					this.row(
+					settingRow("Laps", [this.laps.el, this.lapsVal]),
+					settingRow(
 						"Items",
+						[this.items, this.itemsVal],
 						"Gusts, eddies and tailwinds",
-						this.items,
-						this.itemsVal,
 					),
 					this.botsRow,
-					this.row(
+					settingRow(
 						"Rules",
+						[this.ruleCtl, this.rulesVal],
 						"Speed class, time of day, extra mechanics",
-						this.ruleCtl,
-						this.rulesVal,
 					),
 				),
 				this.status,
@@ -532,25 +495,6 @@ export class LobbyScreen extends Screen {
 	private changeRules(patch: Partial<RaceRules>): void {
 		const base = cleanRules(this.settings()?.rules);
 		this.change({ rules: { ...base, ...patch } });
-	}
-
-	private row(
-		label: string,
-		note: string,
-		control: HTMLElement,
-		value: HTMLElement,
-	): HTMLElement {
-		return h(
-			"div",
-			"row",
-			h(
-				"div",
-				"row-l",
-				h("div", "row-label", label),
-				...(note ? [h("div", "row-note", note)] : []),
-			),
-			h("div", "row-c", control, value),
-		);
 	}
 
 	/** `seat`: index in the next grid (its colour), -1 = watching. */
