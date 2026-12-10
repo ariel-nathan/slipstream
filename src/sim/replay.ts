@@ -232,8 +232,7 @@ export class ReplayPlayer {
 		const key = r.keyframe(w.tick);
 		if (key && !sameBytes(encodeWorld(w), key)) {
 			this.desyncs++;
-			const fixed = decodeWorld(key);
-			this.world = fixed;
+			this.world = decodeWorld(key);
 		}
 	}
 }
