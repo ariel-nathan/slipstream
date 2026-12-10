@@ -85,7 +85,7 @@ const DRAIN_FRACTION = 0.25;
 /** Leads bigger than this (ticks) are cut at once instead of drained. */
 const MAX_DRAIN_TICKS = 30;
 const PING_INTERVAL_MS = 1000;
-/** A replay request with no answer by then resolves null (old server, dropped). */
+/** A replay request with no answer by then resolves null (lost or dropped). */
 const REPLAY_TIMEOUT_MS = 5000;
 
 type Snapshot = Extract<ServerMsg, { type: typeof Msg.Snapshot }>;

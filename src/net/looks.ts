@@ -1,7 +1,7 @@
 /**
  * Kart and driver looks: purely cosmetic, never part of the sim or World.
  * Shared by the client (garage, renderer), the room server (relays each
- * player's looks) and later the account backend, so it stays tiny and
+ * player's looks) and the account backend (cloud/src/db.ts), so it stays tiny and
  * dependency-free. Everything is a small integer index; `cleanLooks` turns
  * any untrusted value into a valid Looks.
  *

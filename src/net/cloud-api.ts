@@ -75,7 +75,7 @@ export interface PublicRoom {
 	players: number;
 	capacity: number;
 	seed: number;
-	/** "countdown" | "racing" | "finished" (or "lobby" once rooms have one). */
+	/** "lobby", or the race's sim phase: "countdown" | "racing" | "finished". */
 	phase: string;
 }
 

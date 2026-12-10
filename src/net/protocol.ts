@@ -94,7 +94,7 @@ export const Msg = {
 
 /**
  * What a room is for. "private": made from an invite code, the host picks
- * the settings. "casual" / "ranked" (made by a matchmaker, later) lock the
+ * the settings. "casual" / "ranked" (made by the matchmaker) lock the
  * settings; ranked also races without bots.
  */
 export const ROOM_KINDS = ["private", "casual", "ranked"] as const;
@@ -131,7 +131,6 @@ export interface RoomSettings {
 	items: boolean;
 	/** Bots to add to the grid (MAX_BOTS = fill every empty seat). */
 	bots: number;
-	/**
 	/**
 	 * Optional mechanics (v8; absent = defaults). cleanSettings always fills
 	 * it in; ranked rooms always race the defaults.
@@ -238,7 +237,7 @@ export interface RaceInfo {
 	 * race, null for a bot seat (clients derive bot looks from the seed).
 	 */
 	looks: (Looks | null)[];
-	/** v8: the race's track code (null: the seed's generated track). */
+	/** v11: the race's track code (null: the seed's generated track). */
 	code?: Uint8Array | null;
 }
 

@@ -6,7 +6,8 @@
  * - createLocalSession: solo. The Room runs in a Web Worker over a
  *   MessageChannel; if the worker cannot start, it runs in this thread.
  * - createOnlineSession: the Room runs on the Bun server (scripts/server.ts),
- *   reached over WebTransport (datagrams + one reliable stream) or WebSocket.
+ *   reached over WebTransport (datagrams + one reliable stream) or WebSocket,
+ *   or in a Cloudflare RoomDO (cloud/src/room-do.ts) over WebSocket.
  *
  * The main thread never steps the authoritative sim, it only predicts.
  */

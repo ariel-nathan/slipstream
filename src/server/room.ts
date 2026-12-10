@@ -1,8 +1,8 @@
 /**
  * Authoritative race room. Transport-agnostic (talks to `Connection`s) and
  * clock-agnostic: the host calls `advance(nowMs)` and the room steps the sim
- * at exactly TICK_RATE via an accumulator. Runs in the solo Web Worker and on
- * the Bun server alike.
+ * at exactly TICK_RATE via an accumulator. Runs in the solo Web Worker, on
+ * the Bun server and in the Cloudflare RoomDO (cloud/src/room-do.ts) alike.
  *
  * - Up to `karts` (<= MAX_KARTS) seats; bots fill empty seats and take over
  *   for players who disconnect. Finished karts are driven by botInput.
