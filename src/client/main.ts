@@ -344,6 +344,7 @@ try {
 		import("../net/session.ts"),
 		import("./render/index.ts"),
 	]);
+	performance.mark("slipstream:modules");
 	session = await createLocalSession({
 		seed,
 		code,
@@ -353,6 +354,7 @@ try {
 		rules: settings.rules,
 		looks: playerLooks,
 	});
+	performance.mark("slipstream:session");
 	renderer = await createRenderer(canvas, session.track, {
 		quality: graphics.tier,
 		calm: settings.calm,
@@ -1637,6 +1639,7 @@ graphics.onChange();
 hud.minimap.setTrack(track);
 showTrackName();
 title.setReady(true);
+performance.mark("slipstream:title");
 const readyAt = performance.now();
 if (document.activeElement === document.body || !document.activeElement)
 	title.focusPrimary();
@@ -1790,6 +1793,12 @@ let fps = 0;
 
 /** Debug: ?autopilot lets the bot brain drive the player's kart (testing). */
 const AUTOPILOT = new URLSearchParams(location.search).has("autopilot");
+/** Debug: ?perf shows frame time, draw calls and triangles (render/stats.ts). */
+let perf: import("./render/stats.ts").PerfStats | null = null;
+if (new URLSearchParams(location.search).has("perf"))
+	void import("./render/stats.ts").then((m) => {
+		perf = new m.PerfStats(true);
+	});
 
 if (new URLSearchParams(location.search).has("debug"))
 	Object.assign(window, {
@@ -1845,6 +1854,7 @@ if (new URLSearchParams(location.search).has("debug"))
 
 function frame(now: number) {
 	requestAnimationFrame(frame);
+	perf?.begin(now);
 	const frameMs = now - lastNow;
 	const dt = Math.min(0.25, Math.max(0, frameMs / 1000));
 	lastNow = now;
@@ -2190,6 +2200,7 @@ function frame(now: number) {
 		fps,
 		settings.showFps ? `${gpuLabel} · ${graphics.label()}` : gpuLabel,
 	);
+	perf?.end(renderer.stats?.());
 }
 /**
  * If the title runs below SLOW_FPS for a few seconds, the browser is almost
