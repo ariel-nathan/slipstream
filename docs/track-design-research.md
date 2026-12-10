@@ -54,7 +54,7 @@ Bots aim for pads within 45 m, keep off mud and oil (their racing line is pushed
 ## Left out
 
 - **Gliding.** Not built. Flights stay short and confined, which the research favours [20].
-- **Branching shortcuts.** The track is one curve with walls at the road edge (see DESIGN.md), so a true alternate route would need a second curve. The mud cut on the inside of a corner plays the shortcut's role: a choice that pays only with a boost.
+- **Branching shortcuts** (on most tracks). The track is one curve with walls at the road edge (see DESIGN.md), so a true alternate route needs a second curve. Only city tracks have one, the alley (`src/sim/branch.ts`, docs/map-concepts.md). Elsewhere the mud cut on the inside of a corner plays the shortcut's role: a choice that pays only with a boost.
 
 ## References
 
