@@ -40,6 +40,11 @@ function ago(ms: number): string {
 	return `${Math.floor(s / 86400)} d ago`;
 }
 
+/** The error's message (or `fallback`) as an empty-list note. */
+function failed(e: unknown, fallback: string): HTMLElement {
+	return h("p", "cloud-empty", e instanceof Error ? e.message : fallback);
+}
+
 function ratingLine(p: Profile): string {
 	return p.tier === "Placement"
 		? `Placement ${p.ranked.races}/5`
@@ -328,13 +333,7 @@ export class CloudUi {
 			try {
 				this.renderRooms(list, await this.cloud.rooms());
 			} catch (e) {
-				list.replaceChildren(
-					h(
-						"p",
-						"cloud-empty",
-						e instanceof Error ? e.message : "Couldn't load rooms.",
-					),
-				);
+				list.replaceChildren(failed(e, "Couldn't load rooms."));
 			}
 		};
 		refresh.addEventListener("click", () => void load());
@@ -395,13 +394,7 @@ export class CloudUi {
 			// with it), so no second GET.
 			this.renderProfile(body, await this.cloud.ensure());
 		} catch (e) {
-			body.replaceChildren(
-				h(
-					"p",
-					"cloud-empty",
-					e instanceof Error ? e.message : "Couldn't load the profile.",
-				),
-			);
+			body.replaceChildren(failed(e, "Couldn't load the profile."));
 			if (this.cloud.signedOut) this.renderSignedOut(body);
 		}
 	}
@@ -413,14 +406,8 @@ export class CloudUi {
 		// Disabled together while one of them waits.
 		const keys: HTMLButtonElement[] = [];
 		if (passkeysSupported()) {
-			const signIn = button("Sign in with a passkey", "btn");
+			const signIn = this.signInButton("btn", note, keys);
 			keys.push(signIn);
-			signIn.addEventListener("click", () =>
-				this.passkey(note, keys, async () => {
-					await signInPasskey(this.cloud);
-					return "Signed in.";
-				}),
-			);
 			actions.append(signIn);
 		}
 		const guest = button("Play as a new guest", "btn btn-ghost");
@@ -457,14 +444,7 @@ export class CloudUi {
 				);
 				keys.push(secure);
 			}
-			const signIn = button("Sign in with a passkey", "btn btn-ghost");
-			signIn.addEventListener("click", () =>
-				this.passkey(note, keys, async () => {
-					await signInPasskey(this.cloud);
-					return "Signed in.";
-				}),
-			);
-			keys.push(signIn);
+			keys.push(this.signInButton("btn btn-ghost", note, keys));
 			actions.append(...keys);
 		}
 		const placement = p.tier === "Placement";
@@ -526,6 +506,22 @@ export class CloudUi {
 			h("span", "cloud-match-delta", delta),
 			h("span", "cloud-match-when", ago(m.at)),
 		);
+	}
+
+	/** "Sign in with a passkey"; `keys` are disabled while it waits. */
+	private signInButton(
+		cls: string,
+		note: HTMLElement,
+		keys: HTMLButtonElement[],
+	): HTMLButtonElement {
+		const b = button("Sign in with a passkey", cls);
+		b.addEventListener("click", () =>
+			this.passkey(note, keys, async () => {
+				await signInPasskey(this.cloud);
+				return "Signed in.";
+			}),
+		);
+		return b;
 	}
 
 	private async passkey(
