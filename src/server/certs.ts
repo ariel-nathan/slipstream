@@ -43,9 +43,8 @@ export async function ensureDevCert(dir = ".certs"): Promise<DevCert> {
 	return made;
 }
 
-export async function createSelfSignedCert(
-	commonName = "localhost",
-): Promise<DevCert> {
+/** A fresh self-signed certificate for CN=localhost. */
+export async function createSelfSignedCert(): Promise<DevCert> {
 	const keys = (await crypto.subtle.generateKey(
 		{ name: "ECDSA", namedCurve: "P-256" },
 		true,
@@ -64,7 +63,7 @@ export async function createSelfSignedCert(
 	const serial = crypto.getRandomValues(new Uint8Array(16));
 	serial[0] = (serial[0] ?? 0) & 0x7f; // positive
 	const ecdsaWithSha256 = seq(oid([1, 2, 840, 10045, 4, 3, 2]));
-	const name = seq(set(seq(oid([2, 5, 4, 3]), tlv(0x0c, utf8(commonName)))));
+	const name = seq(set(seq(oid([2, 5, 4, 3]), tlv(0x0c, utf8("localhost")))));
 	const san = seq(
 		oid([2, 5, 29, 17]),
 		tlv(0x04, seq(tlv(0x82, utf8("localhost")), tlv(0x87, [127, 0, 0, 1]))),

@@ -369,9 +369,8 @@ export function trimRun(run: Run, ticks: number): Run {
 export function botRun(
 	track: Track,
 	skill: number,
-	rules: TimeAttackRules = TIME_ATTACK_RULES,
 ): { run: Run; finishTick: number } | null {
-	const w = runWorld(track, rules);
+	const w = runWorld(track, TIME_ATTACK_RULES);
 	const kart = w.karts[0];
 	if (!kart) return null;
 	const steer: number[] = [];
@@ -412,13 +411,10 @@ const BRONZE = 1.12;
  * (no randomness: bots are a function of world, track and skill). Gold is
  * the best bot run, silver 5 % slower, bronze 12 %. ~30 ms.
  */
-export function medalTimes(
-	track: Track,
-	rules: TimeAttackRules = TIME_ATTACK_RULES,
-): MedalTimes {
+export function medalTimes(track: Track): MedalTimes {
 	let best = Infinity;
 	for (const skill of STAFF_SKILLS) {
-		const r = botRun(track, skill, rules);
+		const r = botRun(track, skill);
 		if (r) best = Math.min(best, r.finishTick - COUNTDOWN_TICKS);
 	}
 	// A track no bot can finish (shouldn't happen): generous fixed targets.

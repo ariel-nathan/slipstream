@@ -545,9 +545,8 @@ export class Room {
 		return Math.max(0, ticks * TICK_MS - this.acc);
 	}
 
-	/** Start a new race now (optionally on a new seed). */
-	restart(seed?: number): void {
-		if (seed !== undefined) this.setSeed(seed);
+	/** Start a new race now. */
+	restart(): void {
 		if (this.lobbyOn) this.startRace();
 		else this.newRace();
 	}
