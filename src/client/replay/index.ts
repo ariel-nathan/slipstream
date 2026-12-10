@@ -95,15 +95,6 @@ export class ReplayViewer {
 		return !!r && !r.complete && this.playing && this.tickF >= r.end;
 	}
 
-	/** Keyframe mismatches seen while playing (debug). */
-	get desyncs(): number {
-		return this.player?.desyncs ?? 0;
-	}
-
-	get bytes(): number {
-		return this.replay?.bytes ?? 0;
-	}
-
 	togglePlay(): void {
 		if (!this.playing && this.complete && this.tickF >= this.endTick())
 			this.seek(0);
