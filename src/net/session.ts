@@ -11,6 +11,8 @@
  *
  * The main thread never steps the authoritative sim, it only predicts.
  */
+
+import type { TransportInfo } from "../server/main.ts";
 import type {
 	Input,
 	RaceRules,
@@ -432,11 +434,6 @@ export async function createOnlineSession(
 	if (!hello.items) base.searchParams.set("items", "0");
 	if (hello.track) base.searchParams.set("track", hello.track);
 	return connectSession(webSocketConnection(base.href), opts.name, opts.looks);
-}
-
-/** GET /transport response (mirrors src/server/main.ts TransportInfo). */
-interface TransportInfo {
-	webtransport: { port: number; path: string; certHash: string } | null;
 }
 
 /** Wrap any Connection to a Room as a Session. */

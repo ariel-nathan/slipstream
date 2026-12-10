@@ -20,7 +20,12 @@ import { existsSync } from "node:fs";
 import { join, normalize, resolve } from "node:path";
 import type { ServerWebSocket } from "bun";
 import type { TransportHello } from "../net/framing.ts";
-import { decodeClient, Msg, PROTOCOL_VERSION } from "../net/protocol.ts";
+import {
+	decodeClient,
+	Msg,
+	PROTOCOL_VERSION,
+	roomCode,
+} from "../net/protocol.ts";
 import type { Connection } from "../net/transport.ts";
 import { fromBase64Url, MAX_KARTS } from "../sim/index.ts";
 import { ensureDevCert } from "./certs.ts";
@@ -291,11 +296,6 @@ export function startServer(opts: ServerOptions = {}) {
 			server.stop(true);
 		},
 	};
-}
-
-function roomCode(raw: unknown): string | null {
-	const code = String(raw ?? "").toUpperCase();
-	return /^[A-Z0-9]{1,12}$/.test(code) ? code : null;
 }
 
 /**

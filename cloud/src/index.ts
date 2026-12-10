@@ -30,6 +30,7 @@ import type {
 	SessionResponse,
 	TicketResponse,
 } from "../../src/net/cloud-api.ts";
+import { roomCode } from "../../src/net/protocol.ts";
 import {
 	allowGuest,
 	createAccount,
@@ -84,12 +85,6 @@ const METHODS: Record<string, string[]> = {
 	"/api/passkey/login/options": ["POST"],
 	"/api/passkey/login/verify": ["POST"],
 };
-
-/** Same rule as the Bun server's room codes. */
-function roomCode(raw: unknown): string | null {
-	const code = String(raw ?? "").toUpperCase();
-	return /^[A-Z0-9]{1,12}$/.test(code) ? code : null;
-}
 
 /**
  * Allowed page origin (CORS, WebAuthn), or null. Any http://localhost:*

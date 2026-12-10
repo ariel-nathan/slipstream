@@ -11,9 +11,9 @@
  * them shows the run exactly as it was driven.
  *
  * Board key: "<track>/<version>/<rules>", e.g. "s:72056/1.3f9a0c1e/l3.c1.t0.f0".
- *   track    "s:<seed>" (a seeded track). Custom track codes can be added as
- *            another prefix ("c:<code>"): trackKey and the
- *            Worker's track lookup are the only places that need it.
+ *   track    "s:<seed>" (a seeded track; sim trackKey). trackKey already
+ *            names a custom track code "c:<hash>": boards for codes only
+ *            need the Worker's track lookup to accept that prefix.
  *   version  RUN_FORMAT plus a fingerprint of the sim (simVersion()): any
  *            change to physics, the track generator or the state layout
  *            starts fresh boards, because old inputs no longer replay to
@@ -41,6 +41,8 @@ import {
 	type Track,
 	type World,
 } from "../sim/index.ts";
+
+export { trackKey } from "../sim/index.ts";
 
 /** Bumped when the run encoding or the verifier's rules change. */
 export const RUN_FORMAT = 1;
@@ -84,10 +86,6 @@ export function parseRulesKey(key: string): TimeAttackRules | null {
 	return key === rulesKey(TIME_ATTACK_RULES)
 		? { laps: TIME_ATTACK_RULES.laps, race: { ...TIME_ATTACK_RULES.race } }
 		: null;
-}
-
-export function trackKey(seed: number): string {
-	return `s:${seed >>> 0}`;
 }
 
 export function boardKey(

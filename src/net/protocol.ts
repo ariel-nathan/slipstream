@@ -97,6 +97,12 @@ export const Msg = {
  * the settings. "casual" / "ranked" (made by the matchmaker) lock the
  * settings; ranked also races without bots.
  */
+/** A room code as both servers accept it (upper-cased), or null. */
+export function roomCode(raw: unknown): string | null {
+	const code = String(raw ?? "").toUpperCase();
+	return /^[A-Z0-9]{1,12}$/.test(code) ? code : null;
+}
+
 export const ROOM_KINDS = ["private", "casual", "ranked"] as const;
 export type RoomKind = (typeof ROOM_KINDS)[number];
 
