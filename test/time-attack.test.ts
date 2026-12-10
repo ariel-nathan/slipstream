@@ -5,7 +5,6 @@
 import { expect, test } from "bun:test";
 import { verifySubmission } from "../cloud/src/time-verify.ts";
 import { dailySeed } from "../src/client/daily.ts";
-import { decodeServer, encodeClient, Msg } from "../src/net/protocol.ts";
 import {
 	checkRun,
 	checkSeededRun,
@@ -20,9 +19,9 @@ import {
 	trimRun,
 	unpackRun,
 } from "../src/net/time-attack.ts";
-import type { Connection } from "../src/net/transport.ts";
 import { Room } from "../src/server/room.ts";
-import { COUNTDOWN_TICKS, generateTrack, Replay } from "../src/sim/index.ts";
+import { COUNTDOWN_TICKS, generateTrack } from "../src/sim/index.ts";
+import { fetchReplay } from "./wire.ts";
 
 const NOW = Date.UTC(2026, 11, 5, 12);
 const SEED = dailySeed(new Date(NOW));
@@ -46,37 +45,8 @@ function recordRun(seed: number): { run: Run; finishTick: number } {
 		},
 	});
 	for (let now = 0; finishTick < 0; now += 250) room.advance(now);
-	const inbox: Uint8Array[] = [];
-	let deliver: (d: Uint8Array) => void = () => {};
-	const conn: Connection = {
-		send: (d) => inbox.push(d),
-		onMessage: (h) => {
-			deliver = (d) => h(d, true);
-		},
-		onClose: () => {},
-		close: () => {},
-	};
-	room.join(conn);
-	deliver(encodeClient({ type: Msg.Join, name: "me", time: 0 }));
-	const welcome = decodeServer(inbox[0] as Uint8Array);
-	if (welcome?.type !== Msg.Welcome) throw new Error("no welcome");
-	let replay: Replay | null = null;
-	while ((replay?.end ?? 0) < finishTick) {
-		inbox.length = 0;
-		deliver(
-			encodeClient({
-				type: Msg.ReplayRequest,
-				raceId: welcome.race.raceId,
-				from: replay?.end ?? 0,
-			}),
-		);
-		const m = inbox.map(decodeServer).find((x) => x?.type === Msg.Replay);
-		if (m?.type !== Msg.Replay || !m.chunk) throw new Error("no replay");
-		replay ??= new Replay(m.chunk.seed, m.chunk.kartCount);
-		replay.append(m.chunk);
-	}
+	const { replay: r } = fetchReplay(room, (r) => r.end >= finishTick);
 	room.close();
-	const r = replay as Replay;
 	const steer = new Int8Array(finishTick);
 	const buttons = new Uint8Array(finishTick);
 	const input = { steer: 0, buttons: 0 };

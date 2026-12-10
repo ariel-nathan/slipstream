@@ -1,13 +1,7 @@
 // Track codes: the byte format, the spec -> track path (remixing seeds) and
 // the drivability checks, plus a room refusing a code nobody could race.
 import { expect, test } from "bun:test";
-import {
-	decodeServer,
-	encodeClient,
-	Msg,
-	type ServerMsg,
-} from "../src/net/protocol.ts";
-import type { Connection } from "../src/net/transport.ts";
+import { Msg } from "../src/net/protocol.ts";
 import { Room } from "../src/server/room.ts";
 import {
 	checkTrack,
@@ -25,7 +19,6 @@ import {
 	sampleTrack,
 	specFromSeed,
 	specOffset,
-	TICK_RATE,
 	type Track,
 	type TrackSpec,
 	toBase64Url,
@@ -33,6 +26,7 @@ import {
 	trackFromSpec,
 	trackKey,
 } from "../src/sim/index.ts";
+import { clock, connect } from "./wire.ts";
 
 /** A figure eight: its middle legs cross. */
 const eight: TrackSpec = {
@@ -188,51 +182,24 @@ test("a room refuses a code nobody could race and takes a good one", () => {
 		0,
 	);
 	const room = new Room({ seed: 9, code: bad, lobby: true });
-	let now = 0;
-	const run = (ticks: number) => {
-		for (let i = 0; i < ticks; i++) {
-			now += 1000 / TICK_RATE;
-			room.advance(now);
-		}
-	};
-	const got: ServerMsg[] = [];
-	let toRoom: (d: Uint8Array, reliable: boolean) => void = () => {};
-	const conn: Connection = {
-		send: (d) => {
-			const m = decodeServer(d);
-			if (m) got.push(m);
-		},
-		onMessage: (fn) => {
-			toRoom = fn;
-		},
-		onClose: () => {},
-		close: () => {},
-	};
-	room.join(conn);
-	toRoom(encodeClient({ type: Msg.Join, name: "Ada", time: 0 }), true);
-	const lastRace = () => {
-		for (let i = got.length - 1; i >= 0; i--) {
-			const m = got[i];
-			if (m?.type === Msg.Race || m?.type === Msg.Welcome) return m.race;
-		}
-		throw new Error("no race");
-	};
-	expect(lastRace().seed).toBe(9);
-	expect(lastRace().code ?? null).toBeNull();
+	const run = clock(room);
+	const ada = connect(room, "Ada");
+	expect(ada.race().seed).toBe(9);
+	expect(ada.race().code ?? null).toBeNull();
 
 	const settings = (code: Uint8Array) =>
-		encodeClient({
+		ada.send({
 			type: Msg.Settings,
 			settings: { seed: 9, laps: 2, items: true, bots: 3, code },
 		});
-	toRoom(settings(bad), true);
+	settings(bad);
 	run(10);
 	expect(room.lobby.settings.code).toBeNull();
 	expect(room.lobby.settings.laps).toBe(3); // the whole change was refused
 
-	toRoom(settings(good), true);
+	settings(good);
 	run(10);
 	expect(room.lobby.settings.seed).toBe(customSeed(good));
-	expect(lastRace().seed).toBe(customSeed(good));
-	expect(lastRace().code).toEqual(good);
+	expect(ada.race().seed).toBe(customSeed(good));
+	expect(ada.race().code).toEqual(good);
 });

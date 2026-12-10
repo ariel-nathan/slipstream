@@ -1,22 +1,16 @@
 // Replays: the Room records a 12-bot race, a client fetches it over the wire
 // in chunks, and the rebuilt race matches the original byte for byte.
 import { expect, test } from "bun:test";
-import {
-	decodeServer,
-	encodeClient,
-	Msg,
-	REPLAY_CHUNK_TICKS,
-} from "../src/net/protocol.ts";
-import type { Connection } from "../src/net/transport.ts";
+import { REPLAY_CHUNK_TICKS } from "../src/net/protocol.ts";
 import { Room } from "../src/server/room.ts";
 import {
 	encodeWorld,
 	generateTrack,
 	KEYFRAME_TICKS,
-	Replay,
 	ReplayPlayer,
 	TICK_RATE,
 } from "../src/sim/index.ts";
+import { fetchReplay } from "./wire.ts";
 
 test("a recorded bot race replays byte-identically from inputs and keyframes, also after seeks", () => {
 	const SEED = 4242;
@@ -40,34 +34,7 @@ test("a recorded bot race replays byte-identically from inputs and keyframes, al
 	expect(finalTick % KEYFRAME_TICKS).not.toBe(0);
 
 	// A spectator asks for the replay, chunk by chunk, as the client does.
-	const inbox: Uint8Array[] = [];
-	let deliver: (d: Uint8Array) => void = () => {};
-	const conn: Connection = {
-		send: (d) => inbox.push(d),
-		onMessage: (h) => {
-			deliver = (d) => h(d, true);
-		},
-		onClose: () => {},
-		close: () => {},
-	};
-	room.join(conn);
-	deliver(encodeClient({ type: Msg.Join, name: "viewer", time: 0 }));
-	const welcome = decodeServer(inbox[0] as Uint8Array);
-	if (welcome?.type !== Msg.Welcome) throw new Error("no welcome");
-	const raceId = welcome.race.raceId;
-	let replay: Replay | null = null;
-	let chunks = 0;
-	while (!replay?.complete) {
-		inbox.length = 0;
-		deliver(
-			encodeClient({ type: Msg.ReplayRequest, raceId, from: replay?.end ?? 0 }),
-		);
-		const m = inbox.map(decodeServer).find((x) => x?.type === Msg.Replay);
-		if (m?.type !== Msg.Replay || !m.chunk) throw new Error("no replay");
-		replay ??= new Replay(m.chunk.seed, m.chunk.kartCount);
-		expect(replay.append(m.chunk)).toBe(true);
-		chunks++;
-	}
+	const { replay, chunks } = fetchReplay(room);
 	expect(replay.end).toBe(finalTick);
 	expect(chunks).toBe(Math.ceil(finalTick / REPLAY_CHUNK_TICKS));
 	const track = generateTrack(replay.seed);
