@@ -1,6 +1,6 @@
 /**
- * Unified input: keyboard, gamepad (standard mapping) and touch produce one
- * sim Input per frame, plus edge-triggered menu actions for UI navigation.
+ * Unified input: keyboard, gamepad (standard mapping), mouse steering and
+ * touch produce one sim Input per frame, plus edge-triggered menu actions for UI navigation.
  */
 import { Button, type Input } from "../../sim/index.ts";
 import type { KeyboardSteer, TouchSteer } from "../ui/settings.ts";

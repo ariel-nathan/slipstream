@@ -127,7 +127,7 @@ export class Tips {
 		);
 	}
 
-	/** Forget everything shown (settings "Reset tips"). */
+	/** Tips already shown, from settings (empty after "Reset tips"). */
 	resetSeen(seen: readonly string[] = []): void {
 		this.seen = new Set(seen);
 	}
