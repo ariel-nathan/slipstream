@@ -12,6 +12,8 @@ import type { Device } from "../input/index.ts";
 import {
 	button,
 	chip,
+	copyFlash,
+	flashText,
 	formatGap,
 	formatTime,
 	h,
@@ -134,20 +136,10 @@ export class TitleScreen extends Screen {
 			this.online.classList.add("btn-soon");
 			this.online.append(h("span", "btn-tag", "Soon"));
 		}
-		this.share.addEventListener("click", () => {
-			void navigator.clipboard?.writeText(location.href).then(
-				() => this.flashShare("Copied"),
-				() => this.flashShare("Copy failed"),
-			);
-		});
+		this.share.addEventListener("click", () =>
+			copyFlash(this.share, location.href, "Copy link"),
+		);
 		this.setDevice("keyboard");
-	}
-
-	private flashShare(text: string) {
-		this.share.textContent = text;
-		setTimeout(() => {
-			this.share.textContent = "Copy link";
-		}, 1400);
 	}
 
 	/**
@@ -599,11 +591,8 @@ export class SettingsScreen extends Screen {
 		b.addEventListener("click", () => {
 			this.s.tips = [];
 			this.emit("tips");
-			b.textContent = "Tips reset";
+			flashText(b, "Tips reset", "Reset tips");
 			sync();
-			setTimeout(() => {
-				b.textContent = "Reset tips";
-			}, 1400);
 		});
 		// Re-check whenever the screen opens (tips are learned mid-race).
 		this.syncTips = sync;

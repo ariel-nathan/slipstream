@@ -5,24 +5,10 @@
  */
 import type { NetSession } from "../../net/session.ts";
 import { canRestart, inviteUrl, playerCount } from "../online.ts";
-import { button, chip, h, setLabel } from "./dom.ts";
+import { button, chip, copyFlash, h, setLabel } from "./dom.ts";
 import { kartColor } from "./minimap.ts";
 import { type PauseScreen, type ResultsScreen, Screen } from "./screens.ts";
 import { cleanName } from "./settings.ts";
-
-/** Copy `text`, then flash the outcome on the button for a moment. */
-function copy(b: HTMLButtonElement, text: string, idle: string) {
-	void navigator.clipboard?.writeText(text).then(
-		() => flash(b, "Copied", idle),
-		() => flash(b, "Copy failed", idle),
-	);
-}
-function flash(b: HTMLButtonElement, text: string, idle: string) {
-	b.textContent = text;
-	setTimeout(() => {
-		b.textContent = idle;
-	}, 1400);
-}
 
 /** Title → Online: driver name, create a room, or join one by code. */
 export class OnlineScreen extends Screen {
@@ -209,7 +195,7 @@ class RoomCard {
 			this.note,
 		);
 		this.copyBtn.addEventListener("click", () =>
-			copy(this.copyBtn, inviteUrl(this.room), "Copy link"),
+			copyFlash(this.copyBtn, inviteUrl(this.room), "Copy link"),
 		);
 	}
 

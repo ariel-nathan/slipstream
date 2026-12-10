@@ -44,6 +44,22 @@ export function chip(label: string, cls = "chip-btn"): HTMLButtonElement {
 	return h("button", { class: cls, type: "button" }, label);
 }
 
+/** Show `text` on `b` for a moment, then `idle`. */
+export function flashText(b: HTMLElement, text: string, idle: string): void {
+	b.textContent = text;
+	setTimeout(() => {
+		b.textContent = idle;
+	}, 1400);
+}
+
+/** Copy `text`, then flash the outcome on the button for a moment. */
+export function copyFlash(b: HTMLElement, text: string, idle: string): void {
+	void navigator.clipboard?.writeText(text).then(
+		() => flashText(b, "Copied", idle),
+		() => flashText(b, "Copy failed", idle),
+	);
+}
+
 /** A text node target that only touches the DOM when the value changes. */
 export class Text {
 	private last: string | null = null;

@@ -29,7 +29,7 @@ import {
 } from "../../sim/index.ts";
 import { dailySeed } from "../daily.ts";
 import { inviteUrl } from "../online.ts";
-import { button, chip, h, setLabel } from "./dom.ts";
+import { button, chip, copyFlash, h, setLabel } from "./dom.ts";
 import { kartColor } from "./minimap.ts";
 import { RULE_INFO, rulesSummary } from "./rulehud.ts";
 import { Screen } from "./screens.ts";
@@ -289,15 +289,9 @@ export class LobbyScreen extends Screen {
 				),
 			),
 		);
-		this.copyBtn.addEventListener("click", () => {
-			const b = this.copyBtn;
-			void navigator.clipboard
-				?.writeText(inviteUrl(this.view?.code ?? ""))
-				.then(
-					() => this.flash(b, "Copied"),
-					() => this.flash(b, "Copy failed"),
-				);
-		});
+		this.copyBtn.addEventListener("click", () =>
+			copyFlash(this.copyBtn, inviteUrl(this.view?.code ?? ""), "Copy link"),
+		);
 		this.newTrack.addEventListener("click", () =>
 			this.change({ seed: rollSeed(Math.random(), Math.random()), code: null }),
 		);
@@ -597,12 +591,5 @@ export class LobbyScreen extends Screen {
 			h("span", "lobby-ping", m.ping > 0 ? `${m.ping} ms` : ""),
 			h("span", `lobby-state ${state[0]}`, state[1] ?? ""),
 		);
-	}
-
-	private flash(b: HTMLButtonElement, text: string): void {
-		b.textContent = text;
-		setTimeout(() => {
-			b.textContent = "Copy link";
-		}, 1400);
 	}
 }
