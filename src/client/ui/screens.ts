@@ -197,54 +197,53 @@ export class TitleScreen extends Screen {
 	}
 
 	setDevice(d: Device): void {
-		const sep = () => h("i", "sep", "·");
 		this.hint.classList.toggle("hint-touch", d === "touch");
-		if (d === "touch")
-			this.hint.replaceChildren(
-				"Drag to steer",
-				sep(),
-				"Hold Drift, release to boost",
-			);
-		else {
-			const g = (a: Action) => actionGlyph(a, d);
-			const item = (label: string, ...glyphs: HTMLElement[]) =>
-				h("span", "", ...glyphs, ` ${label}`);
-			const items =
-				d === "gamepad"
-					? [
-							item("race", menuGlyph("confirm", d)),
-							item("go", g("accel")),
-							item("brake", g("brake")),
-							item("drift", g("drift")),
-							item("item", g("item")),
-							item("reset", g("reset")),
-						]
-					: [
-							item("race", menuGlyph("confirm", d)),
-							item("steer", ...steerGlyphs()),
-							item("go / brake", g("accel"), g("brake")),
-							item("drift", g("drift")),
-							item("item", g("item")),
-							item("reset", g("reset")),
-							item("pause", menuGlyph("pause", d)),
-						];
-			this.hint.replaceChildren(
-				...items.flatMap((el, i) => (i ? [sep(), el] : [el])),
-			);
-		}
+		const g = (a: Action) => actionGlyph(a, d);
+		this.hint.replaceChildren(
+			...hintRow(
+				...(d === "touch"
+					? ["Drag to steer", "Hold Drift, release to boost"]
+					: d === "gamepad"
+						? [
+								hint("race", menuGlyph("confirm", d)),
+								hint("go", g("accel")),
+								hint("brake", g("brake")),
+								hint("drift", g("drift")),
+								hint("item", g("item")),
+								hint("reset", g("reset")),
+							]
+						: [
+								hint("race", menuGlyph("confirm", d)),
+								hint("steer", ...steerGlyphs()),
+								hint("go / brake", g("accel"), g("brake")),
+								hint("drift", g("drift")),
+								hint("item", g("item")),
+								hint("reset", g("reset")),
+								hint("pause", menuGlyph("pause", d)),
+							]),
+			),
+		);
 	}
+}
+
+/** One key hint: its glyphs, then what it does. */
+export const hint = (label: string, ...glyphs: HTMLElement[]): HTMLElement =>
+	h("span", "", ...glyphs, ` ${label}`);
+
+/** Hints in a line, "·" between them. */
+export function hintRow(...items: (Node | string)[]): (Node | string)[] {
+	return items.flatMap((el, i) => (i ? [h("i", "sep", "·"), el] : [el]));
 }
 
 /** "(A) select · (B) back" under a menu, in the active device's glyphs. */
 export function setMenuHint(el: HTMLElement, d: Device, back: string): void {
-	if (d === "touch") {
-		el.replaceChildren();
-		return;
-	}
 	el.replaceChildren(
-		h("span", "", menuGlyph("confirm", d), " select"),
-		h("i", "sep", "·"),
-		h("span", "", menuGlyph(d === "gamepad" ? "back" : "pause", d), ` ${back}`),
+		...(d === "touch"
+			? []
+			: hintRow(
+					hint("select", menuGlyph("confirm", d)),
+					hint(back, menuGlyph(d === "gamepad" ? "back" : "pause", d)),
+				)),
 	);
 }
 

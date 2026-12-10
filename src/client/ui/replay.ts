@@ -12,7 +12,7 @@ import { keyGlyph, menuGlyph, padGlyph } from "../input/glyphs.ts";
 import type { Device } from "../input/index.ts";
 import { Flag, h, ordinal, Text } from "./dom.ts";
 import { kartColor } from "./minimap.ts";
-import { Screen } from "./screens.ts";
+import { hint, hintRow, Screen } from "./screens.ts";
 
 const SVG = "http://www.w3.org/2000/svg";
 const SKIP = 10;
@@ -264,35 +264,30 @@ export class ReplayScreen extends Screen {
 	}
 
 	setDevice(d: Device): void {
-		const sep = () => h("i", "sep", "·");
-		const item = (label: string, ...g: HTMLElement[]) =>
-			h("span", "", ...g, ` ${label}`);
 		const items =
 			d === "touch"
 				? []
 				: d === "gamepad"
 					? [
-							item("play", padGlyph(GP.A)),
-							item("10 s", padGlyph(GP.LB), padGlyph(GP.RB)),
-							item("speed", padGlyph(GP.X)),
-							item("follow me", padGlyph(GP.Y)),
-							item("exit", menuGlyph("back", d)),
+							hint("play", padGlyph(GP.A)),
+							hint("10 s", padGlyph(GP.LB), padGlyph(GP.RB)),
+							hint("speed", padGlyph(GP.X)),
+							hint("follow me", padGlyph(GP.Y)),
+							hint("exit", menuGlyph("back", d)),
 						]
 					: [
-							item("play", keyGlyph("Space")),
-							item("10 s", keyGlyph("ArrowLeft"), keyGlyph("ArrowRight")),
-							item(
+							hint("play", keyGlyph("Space")),
+							hint("10 s", keyGlyph("ArrowLeft"), keyGlyph("ArrowRight")),
+							hint(
 								"speed",
 								keyGlyph("Digit1"),
 								keyGlyph("Digit2"),
 								keyGlyph("Digit4"),
 							),
-							item("follow me", keyGlyph("KeyF")),
-							item("exit", menuGlyph("pause", d)),
+							hint("follow me", keyGlyph("KeyF")),
+							hint("exit", menuGlyph("pause", d)),
 						];
-		this.hint.replaceChildren(
-			...items.flatMap((el, i) => (i ? [sep(), el] : [el])),
-		);
+		this.hint.replaceChildren(...hintRow(...items));
 	}
 
 	/** Play/pause button: Pause while playing, Play while paused. */
