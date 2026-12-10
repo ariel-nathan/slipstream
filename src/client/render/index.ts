@@ -53,6 +53,7 @@ import { createRuleFx, type RulesFrame } from "./rulesfx.ts";
 import { buildScenery, type Scenery } from "./scenery.ts";
 import { createSunShadows } from "./shadows.ts";
 import { createSky, SKY_RADIUS } from "./sky.ts";
+import type { RenderStats } from "./stats.ts";
 import {
 	buildTerrain,
 	createTerrainMaterials,
@@ -160,6 +161,8 @@ export interface Renderer {
 	readonly busy?: boolean;
 	resize(width: number, height: number, pixelRatio: number): void;
 	dispose(): void;
+	/** Optional: draw calls, triangles and GPU time of the last frame (?perf). */
+	stats?(): RenderStats;
 	/**
 	 * Optional feature flags for the shell. orbit: focus < 0 gives a cinematic
 	 * orbit. gpu: backend and adapter ("WebGPU · nvidia ampere"). software: the
@@ -220,6 +223,8 @@ export async function createRenderer(
 		trackTimestamp: params.has("gputime"),
 	});
 	await renderer.init();
+	// Boot milestones for the browser's performance timeline (cheap).
+	performance.mark("slipstream:gpu");
 	const pipelines = asyncPipelines(renderer);
 	// Neutral curve: below ~0.76 colours pass through untouched, so creams,
 	// pastels and accents keep their hue (ACES pushed them grey / orange).
@@ -494,6 +499,7 @@ export async function createRenderer(
 		const w = stepBuild(12);
 		if (w) {
 			showWorld(w);
+			performance.mark("slipstream:world");
 			break;
 		}
 		await yieldTask();
@@ -517,40 +523,88 @@ export async function createRenderer(
 	 * `offscreen` renders the frames into a target instead of the canvas (the
 	 * canvas is still hidden at boot, but not on a new track); the canvas
 	 * output pass is then the only pipeline left, see `syncFrame`.
+	 *
+	 * `staged`: a new world, not shown yet (track switch). It is compiled out
+	 * of sight: it replaces the shown world only in the warm-up's own
+	 * off-screen frames, and the canvas frames in between keep drawing the
+	 * shown world. The shared effects were primed by an earlier warm-up
+	 * (priming them now would show them on screen).
 	 */
-	const warm = async (offscreen: boolean) => {
-		particles.primeForCompile();
-		items.prime(orbitAt.x, orbitAt.y, orbitAt.z);
-		featureRig.prime(orbitAt.x, orbitAt.y, orbitAt.z);
-		rulesFx.prime(orbitAt.x, orbitAt.y, orbitAt.z);
-		ghost.prime();
+	const warm = async (offscreen: boolean, staged?: World) => {
+		const swap = (on: boolean) => {
+			if (!staged) return;
+			staged.group.visible = on;
+			if (world) world.group.visible = !on;
+		};
+		if (!staged) {
+			particles.primeForCompile();
+			items.prime(orbitAt.x, orbitAt.y, orbitAt.z);
+			featureRig.prime(orbitAt.x, orbitAt.y, orbitAt.z);
+			rulesFx.prime(orbitAt.x, orbitAt.y, orbitAt.z);
+			ghost.prime();
+		}
 		const culled: THREE.Object3D[] = [];
-		scene.traverse((o) => {
+		(staged?.group ?? scene).traverse((o) => {
 			if (o.frustumCulled) {
 				o.frustumCulled = false;
 				culled.push(o);
 			}
 		});
 		try {
-			await post.compile();
+			// compileAsync() leaves the scene pass's target and MRT set on the
+			// renderer until it ends, so the canvas frames drawn meanwhile (staged)
+			// would go wrong: a staged world is compiled by the frames below
+			// alone. Each takes the scene as it is when called.
+			if (!staged) await post.compile();
 			if (offscreen) warmTarget ??= new THREE.RenderTarget(16, 16);
 			for (let i = 0; i < 6; i++) {
 				const started = pipelines.started;
 				if (offscreen) renderer.setRenderTarget(warmTarget);
+				swap(true);
 				post.pipeline.render();
+				swap(false);
 				if (offscreen) renderer.setRenderTarget(null);
 				await pipelines.settled();
 				if (pipelines.started === started) break;
 			}
 		} catch (e) {
+			swap(false);
 			console.warn("[render] precompile failed", e);
 		}
 		for (const o of culled) o.frustumCulled = true;
-		particles.clear();
-		ghost.group.visible = false;
+		if (!staged) {
+			particles.clear();
+			ghost.group.visible = false;
+		}
 	};
 	/** Pending warm-up after a world / quality switch (frames hold meanwhile). */
 	let warming: Promise<void> | null = null;
+	/**
+	 * New track: the built world, compiling out of sight (`warm` with
+	 * `staged`) while the shown world keeps drawing. `stale`: replaced by a
+	 * newer track meanwhile; freed once its warm-up ends.
+	 */
+	let staged: { world: World; done: boolean; stale: boolean } | null = null;
+	const stage = (w: World) => {
+		w.group.visible = false;
+		scene.add(w.group);
+		const s = { world: w, done: false, stale: false };
+		staged = s;
+		const p = warm(true, w).finally(() => {
+			s.done = true;
+			if (warming === p) {
+				warming = null;
+				applyQuality();
+			}
+		});
+		warming = p;
+	};
+	/**
+	 * A quality switch rebuilds the post chain and the world: the last frame
+	 * holds until both are built and compiled (the old world can't be drawn
+	 * with a post chain that isn't compiled yet).
+	 */
+	let holdView = false;
 	/** Stop holding frames after this time even if a compile is still out. */
 	let holdUntil = 0;
 	/**
@@ -577,6 +631,7 @@ export async function createRenderer(
 		makeParticles();
 		if (ready) disposeWorld(ready);
 		ready = null;
+		holdView = true;
 		building = buildWorld(currentTrack);
 	};
 	const startWarm = () => {
@@ -602,6 +657,7 @@ export async function createRenderer(
 		bootWarm.then(() => false),
 		new Promise<boolean>((r) => setTimeout(() => r(true), BOOT_WARM_MS)),
 	]);
+	performance.mark("slipstream:warm");
 	if (bootTimedOut) {
 		warming = bootWarm;
 		holdUntil = 0;
@@ -699,16 +755,41 @@ export async function createRenderer(
 		if (Math.abs(lat) < lim + 6 && p.y < roadY) p.y = roadY;
 	};
 
+	/** GPU time of a recent frame (?gputime: timestamp queries). */
+	let gpuMs = Number.NaN;
+	let resolving = false;
+	const timeGpu = params.has("gputime")
+		? () => {
+				if (resolving) return;
+				resolving = true;
+				renderer
+					.resolveTimestampsAsync()
+					.then((ms) => {
+						if (typeof ms === "number") gpuMs = ms;
+					})
+					.catch(() => {})
+					.finally(() => {
+						resolving = false;
+					});
+			}
+		: null;
+
 	let overlay: THREE.Object3D | null = null;
 	let time = 0;
 	/** Visual animation clock (slows during hitstop; never drives poses). */
 	let animTime = 0;
 	return {
 		capabilities: { orbit: true, ...describeGpu(renderer) },
+		stats: () => ({
+			drawCalls: renderer.info.render.drawCalls,
+			triangles: renderer.info.render.triangles,
+			gpuMs,
+		}),
 		get busy() {
 			return (
 				building !== null ||
 				ready !== null ||
+				staged !== null ||
 				warming !== null ||
 				wantQuality !== options.quality
 			);
@@ -716,66 +797,90 @@ export async function createRenderer(
 		render(frame) {
 			const dt = Math.max(0, Math.min(frame.dt, 0.1));
 			time += dt;
-			// New world or quality: hold the last frame until it is built
-			// (a slice per frame) and its pipelines are compiled.
+			// New world: built a slice per frame, then compiled out of sight
+			// (`stage`); the shown world keeps drawing, camera moving, until the
+			// swap. Quality: the last frame holds until both are ready.
 			if (building) {
 				const built = stepBuild(10);
-				if (!built) return;
-				ready = built;
+				if (built) ready = built;
+				else if (holdView) return;
 			}
-			if (ready) {
-				// Showing it retires the shown world, whose pipelines a warm-up
-				// still in flight may be compiling: wait for that to settle.
-				if (warming) return;
-				showWorld(ready);
+			// Showing or staging a world waits for a warm-up still in flight
+			// (it may be compiling the shown world's pipelines).
+			if (ready && !warming) {
+				if (holdView) {
+					holdView = false;
+					showWorld(ready);
+					startWarm();
+				} else stage(ready);
 				ready = null;
-				startWarm();
 			}
-			if (warming && performance.now() < holdUntil) return;
+			if (staged?.done) {
+				const s = staged;
+				staged = null;
+				if (s.stale) {
+					scene.remove(s.world.group);
+					disposeWorld(s.world);
+				} else {
+					s.world.group.visible = true;
+					showWorld(s.world);
+				}
+			}
+			if (holdView && ready) return;
+			if (warming && !staged && performance.now() < holdUntil) return;
 			const w = world;
 			if (!w) return;
+			/**
+			 * The next world is on its way: the frame's karts, items and rules
+			 * belong to it, so they keep their last pose; only the camera moves
+			 * (a shot or the orbit; the chase camera waits).
+			 */
+			const pending = building !== null || ready !== null || staged !== null;
 			if (debug?.freeze) {
 				post.pipeline.render();
+				timeGpu?.();
 				return;
 			}
 			const k = frame.focus >= 0 ? frame.karts[frame.focus] : undefined;
 			// Calm mode or no focused kart (title orbit): no impacts.
-			if (options.calm || !k) impacts.clear();
+			if (options.calm || !k || pending) impacts.clear();
 			impacts.advance(debug?.impactHold ? 0 : dt);
 			const adt = dt * impacts.animScale;
 			animTime += adt;
-			karts.update(
-				frame.karts,
-				dt,
-				animTime,
-				particles,
-				impacts.animScale,
-				frame.looks,
-				frame.cheer,
-			);
-
-			const rules = frame.rules ?? null;
-			night.apply(rules?.night ?? 0);
-			mats.night.value = rules?.night ?? 0;
-			terrainMats.night.value = rules?.night ?? 0;
-			rulesFx.update(
-				rules,
-				w.track,
-				frame.karts,
-				animTime,
-				particles,
-				karts.frame,
-			);
-			const see = rulesFx.see(rules, w.track);
-			items.update(
-				frame.items && see ? { ...frame.items, see } : (frame.items ?? null),
-				w.track,
-				animTime,
-				particles,
-			);
-			featureRig.update(frame.items ?? null, w.track, animTime, particles);
+			if (!pending) {
+				karts.update(
+					frame.karts,
+					dt,
+					animTime,
+					particles,
+					impacts.animScale,
+					frame.looks,
+					frame.cheer,
+				);
+				const rules = frame.rules ?? null;
+				night.apply(rules?.night ?? 0);
+				mats.night.value = rules?.night ?? 0;
+				terrainMats.night.value = rules?.night ?? 0;
+				rulesFx.update(
+					rules,
+					w.track,
+					frame.karts,
+					animTime,
+					particles,
+					karts.frame,
+				);
+				const see = rulesFx.see(rules, w.track);
+				items.update(
+					frame.items && see ? { ...frame.items, see } : (frame.items ?? null),
+					w.track,
+					animTime,
+					particles,
+				);
+				featureRig.update(frame.items ?? null, w.track, animTime, particles);
+			}
 			particles.update(adt, camera.position);
-			if (!k) {
+			// While pending the orbit stays where it is (the karts are elsewhere).
+			if (!k && !pending) {
 				const lead =
 					frame.leader !== undefined ? frame.karts[frame.leader] : undefined;
 				if (lead) orbitAt.set(lead.x, lead.y, lead.z);
@@ -794,7 +899,7 @@ export async function createRenderer(
 					camera.fov = shot.fov;
 					camera.updateProjectionMatrix();
 				}
-			} else
+			} else if (!(pending && k))
 				chase.update({
 					kart: k,
 					velocity: k ? karts.velocity(frame.focus) : undefined,
@@ -805,14 +910,14 @@ export async function createRenderer(
 					keepInside,
 					skyline: w.scenery.skyline,
 				});
-			if (k && !shot) impacts.applyCamera(camera, k);
+			if (k && !shot && !pending) impacts.applyCamera(camera, k);
 			if (debug?.cam) {
 				const [px = 0, py = 0, pz = 0] = debug.cam.pos;
 				const [lx = 0, ly = 0, lz = 0] = debug.cam.look;
 				camera.position.set(px, py, pz);
 				camera.lookAt(lx, ly, lz);
 			}
-			ghost.update(frame.ghost ?? null, k, camera.position, dt);
+			if (!pending) ghost.update(frame.ghost ?? null, k, camera.position, dt);
 			sky.follow(camera);
 			mats.viewPos.value.copy(camera.position);
 			shadows.update(camera);
@@ -823,6 +928,7 @@ export async function createRenderer(
 			post.pipeline.render();
 			pipelines.sync = false;
 			syncFrame = false;
+			timeGpu?.();
 			if (retired && --retired.frames <= 0) {
 				disposeWorld(retired.world);
 				retired = null;
@@ -845,6 +951,8 @@ export async function createRenderer(
 			impacts.clear();
 			if (ready) disposeWorld(ready);
 			ready = null;
+			// A staged world may still be compiling: freed once that ends.
+			if (staged) staged.stale = true;
 			building = buildWorld(t);
 		},
 		setOverlay(o) {
@@ -873,6 +981,8 @@ export async function createRenderer(
 			warmTarget?.dispose();
 			if (ready) disposeWorld(ready);
 			ready = null;
+			if (staged) disposeWorld(staged.world);
+			staged = null;
 			if (world) disposeWorld(world);
 			if (retired) disposeWorld(retired.world);
 			post.dispose();

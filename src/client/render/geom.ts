@@ -150,6 +150,60 @@ export class GeoBuilder {
 	}
 }
 
+/**
+ * The same triangles, indexed: vertices whose attributes all agree to within
+ * MERGE (float noise: the two faces of a flat quad get normals that differ in
+ * the 7th digit) are stored once. Draws the same picture; for geometry drawn
+ * thousands of times (scatter, crowd) the GPU runs the vertex shader far
+ * less often. Index i stands for vertex i of the input, so draw ranges carry
+ * over.
+ */
+const MERGE = 1e-5;
+export function indexed(src: THREE.BufferGeometry): THREE.BufferGeometry {
+	if (src.index) return src;
+	const names = Object.keys(src.attributes);
+	const attrs = names.map((n) => src.getAttribute(n) as THREE.BufferAttribute);
+	const count = (attrs[0] as THREE.BufferAttribute).count;
+	const keyOf = new Map<string, number>();
+	const index = new Uint32Array(count);
+	const firsts: number[] = [];
+	const parts: number[] = [];
+	for (let i = 0; i < count; i++) {
+		parts.length = 0;
+		for (const a of attrs)
+			for (let c = 0; c < a.itemSize; c++)
+				parts.push(Math.round((a.array[i * a.itemSize + c] as number) / MERGE));
+		const key = parts.join(",");
+		let k = keyOf.get(key);
+		if (k === undefined) {
+			k = firsts.length;
+			keyOf.set(key, k);
+			firsts.push(i);
+		}
+		index[i] = k;
+	}
+	const out = new THREE.BufferGeometry();
+	names.forEach((n, j) => {
+		const a = attrs[j] as THREE.BufferAttribute;
+		const size = a.itemSize;
+		const arr = new Float32Array(firsts.length * size);
+		firsts.forEach((i, k) => {
+			for (let c = 0; c < size; c++)
+				arr[k * size + c] = a.array[i * size + c] as number;
+		});
+		out.setAttribute(n, new THREE.BufferAttribute(arr, size));
+	});
+	out.setIndex(
+		new THREE.BufferAttribute(
+			firsts.length < 65536 ? Uint16Array.from(index) : index,
+			1,
+		),
+	);
+	out.boundingSphere = src.boundingSphere;
+	out.boundingBox = src.boundingBox;
+	return out;
+}
+
 /** Normal matrix helper for code that transforms normals by hand. */
 export function normalMatrix(m: THREE.Matrix4): THREE.Matrix3 {
 	return _n.getNormalMatrix(m);
