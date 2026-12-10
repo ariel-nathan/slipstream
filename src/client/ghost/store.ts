@@ -33,22 +33,17 @@ function write(store: Store, keep: string): void {
 	let size = 0;
 	for (const k of keys) size += store[k]?.data.length ?? 0;
 	for (;;) {
-		while (size > BUDGET) {
-			const k = keys.find((x) => x !== keep && store[x]);
-			if (!k) break;
-			size -= store[k]?.data.length ?? 0;
-			delete store[k];
-		}
-		try {
-			localStorage.setItem(KEY, JSON.stringify(store));
-			return;
-		} catch {
-			// Quota: drop the oldest other seed and retry; give up when none left.
-			const k = keys.find((x) => x !== keep && store[x]);
-			if (!k) return;
-			size -= store[k]?.data.length ?? 0;
-			delete store[k];
-		}
+		const k = keys.find((x) => x !== keep && store[x]);
+		// Over budget, or refused (quota): drop the oldest other seed and retry;
+		// give up when none is left.
+		if (size <= BUDGET || !k)
+			try {
+				localStorage.setItem(KEY, JSON.stringify(store));
+				return;
+			} catch {}
+		if (!k) return;
+		size -= store[k]?.data.length ?? 0;
+		delete store[k];
 	}
 }
 
