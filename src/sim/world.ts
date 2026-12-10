@@ -85,6 +85,7 @@ import {
 	GRACE_TICKS,
 	GRAVITY,
 	GRIP,
+	KART_RADIUS,
 	maxYawRate,
 	REVERSE_ACCEL,
 	REVERSE_MAX,
@@ -114,7 +115,6 @@ const SLOPE_GRAVITY = 0.6;
  * slope's pull is within COAST friction: no creeping downhill.
  */
 const HOLD_SPEED = 0.5;
-const KART_RADIUS = 1.1;
 const KART_HALF_WIDTH = 0.8;
 const KART_RESTITUTION = 0.35;
 /** Inverse-mass factor for being pushed forward (vs 1 sideways or backward). */

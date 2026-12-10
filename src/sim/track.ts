@@ -37,10 +37,10 @@ const GATE_COUNT = 12;
 const MAX_ATTEMPTS = 400;
 const MAX_BANK = (12 * PI) / 180;
 /** Extra clearance (m) between non-neighbouring parts of the road. */
-const CLEARANCE = 7;
+export const CLEARANCE = 7;
 /** Start straight window behind / ahead of the line (m) that must be calm. */
-const START_BACK = 60;
-const START_AHEAD = 45;
+export const START_BACK = 60;
+export const START_AHEAD = 45;
 /*
  * Ramps (docs/track-design-research.md). Run-up length (m) and lip slope:
  * min + span * rng. The road falls back to its base level over RAMP_FALL m
