@@ -391,7 +391,9 @@ export class CloudUi {
 		const body = h("div", "cloud-profile", h("p", "cloud-empty", "Loading…"));
 		this.openSub("Profile", body);
 		try {
-			this.renderProfile(body, await this.cloud.refreshProfile());
+			// Signing in always fetches the profile fresh (every path answers
+			// with it), so no second GET.
+			this.renderProfile(body, await this.cloud.ensure());
 		} catch (e) {
 			body.replaceChildren(
 				h(

@@ -228,7 +228,7 @@ async function connect(
 			throw new RoomError("unreachable", code);
 		}
 	}
-	const url = c && ticket ? c.roomSocketUrl(ticket) : serverUrl();
+	const url = c && ticket ? c.socketUrl(ticket) : serverUrl();
 	const pending = createOnlineSession(url, code, opts);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let timedOut = false;

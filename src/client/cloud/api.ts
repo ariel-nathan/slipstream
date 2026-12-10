@@ -178,14 +178,6 @@ export class Cloud {
 		return locks ? locks.request(this.key, fn) : fn();
 	}
 
-	/**
-	 * The profile, fresh from the cloud. Signing in always fetches it (every
-	 * path answers with it), so that is all this takes: no second GET.
-	 */
-	refreshProfile(): Promise<Profile> {
-		return this.ensure();
-	}
-
 	async rename(name: string): Promise<Profile> {
 		await this.ensure();
 		return this.setProfile(
@@ -208,9 +200,9 @@ export class Cloud {
 		return this.call<TicketResponse>("POST", "/api/ticket", { room });
 	}
 
-	/** WebSocket URL for room traffic with `ticket` (forces WebSocket). */
-	roomSocketUrl(ticket: string): string {
-		const u = new URL("/ws", this.base);
+	/** WebSocket URL with `ticket`: room traffic (forces WebSocket), or `path`. */
+	socketUrl(ticket: string, path = "/ws"): string {
+		const u = new URL(path, this.base);
 		u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
 		u.searchParams.set("ticket", ticket);
 		return u.href;
@@ -229,10 +221,7 @@ export class Cloud {
 			"POST",
 			"/api/ranked/ticket",
 		);
-		const u = new URL("/api/ranked", this.base);
-		u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
-		u.searchParams.set("ticket", ticket);
-		const ws = new WebSocket(u);
+		const ws = new WebSocket(this.socketUrl(ticket, "/api/ranked"));
 		let settle: ((err: CloudError | null, t?: TicketResponse) => void) | null =
 			null;
 		const match = new Promise<TicketResponse>((resolve, reject) => {
