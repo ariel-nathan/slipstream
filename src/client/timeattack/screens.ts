@@ -14,7 +14,7 @@ import {
 	type TimeEntry,
 } from "../../net/time-attack.ts";
 import { TICK_RATE } from "../../sim/index.ts";
-import { formatTime, h, Text } from "../ui/dom.ts";
+import { button, formatTime, h, setLabel, Text } from "../ui/dom.ts";
 import { Screen } from "../ui/screens.ts";
 
 const time = (ticks: number) => formatTime(ticks / TICK_RATE);
@@ -24,19 +24,6 @@ export const MEDAL_NAMES: Record<Medal, string> = {
 	silver: "Silver",
 	bronze: "Bronze",
 };
-
-function button(label: string, cls = "btn", primary = false) {
-	return h(
-		"button",
-		{ class: cls, type: "button", "data-primary": primary },
-		h("span", "btn-label", label),
-	);
-}
-
-function setLabel(b: HTMLButtonElement, text: string): void {
-	const l = b.querySelector(".btn-label");
-	if (l) l.textContent = text;
-}
 
 /** "Top 4%" (at least 1 %). */
 export function topPercent(p: number): string {

@@ -14,7 +14,7 @@ import {
 } from "../../net/looks.ts";
 import type { Device } from "../input/index.ts";
 import { randomLooks } from "../looks.ts";
-import { h } from "./dom.ts";
+import { button, h } from "./dom.ts";
 import { Screen, setMenuHint } from "./screens.ts";
 
 const PAINT_NAMES = [
@@ -62,25 +62,9 @@ const STYLES: Record<StyleKey, string[]> = {
 const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}`;
 
 export class GarageScreen extends Screen {
-	readonly done = h(
-		"button",
-		{ class: "btn btn-primary", type: "button", "data-primary": true },
-		h("span", "btn-label", "Done"),
-	);
-	readonly random = h(
-		"button",
-		{ class: "btn", type: "button" },
-		h("span", "btn-label", "Randomise"),
-	);
-	readonly copy = h(
-		"button",
-		{
-			class: "btn",
-			type: "button",
-			title: "Copy a link that gives anyone this kart",
-		},
-		h("span", "btn-label", "Share"),
-	);
+	readonly done = button("Done", "btn btn-primary", true);
+	readonly random = button("Randomise");
+	readonly copy = button("Share");
 	readonly hint = h("div", "menu-hint");
 	readonly panel: HTMLElement;
 	/** Called after every change (the looks object is updated in place). */
@@ -145,6 +129,7 @@ export class GarageScreen extends Screen {
 			h("div", "panel-foot", this.hint, this.copy, this.random, this.done),
 		);
 		this.el.append(h("div", "g-scrim"), this.panel);
+		this.copy.title = "Copy a link that gives anyone this kart";
 
 		this.copy.addEventListener("click", () => {
 			const url = new URL(location.href);

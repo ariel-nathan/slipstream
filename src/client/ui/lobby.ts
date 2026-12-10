@@ -29,7 +29,7 @@ import {
 } from "../../sim/index.ts";
 import { dailySeed } from "../daily.ts";
 import { inviteUrl } from "../online.ts";
-import { h } from "./dom.ts";
+import { button, chip, h, setLabel } from "./dom.ts";
 import { kartColor } from "./minimap.ts";
 import { RULE_INFO, rulesSummary } from "./rulehud.ts";
 import { Screen } from "./screens.ts";
@@ -62,23 +62,6 @@ const KIND_LABEL: Record<RoomKind, string> = {
 	casual: "Casual room",
 	ranked: "Ranked room",
 };
-
-function button(label: string, cls = "btn", primary = false) {
-	return h(
-		"button",
-		{ class: cls, type: "button", "data-primary": primary },
-		h("span", "btn-label", label),
-	);
-}
-
-function setLabel(b: HTMLButtonElement, text: string) {
-	const l = b.querySelector(".btn-label");
-	if (l && l.textContent !== text) l.textContent = text;
-}
-
-function chip(label: string) {
-	return h("button", { class: "chip-btn", type: "button" }, label);
-}
 
 /** Names as a sentence: "Ada", "Ada and Bo", "Ada, Bo and Cy". */
 function listNames(names: string[]): string {

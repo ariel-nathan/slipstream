@@ -13,7 +13,7 @@ import {
 	joinRoom,
 	joinWithTicket,
 } from "../online.ts";
-import { h } from "../ui/dom.ts";
+import { button, chip, h } from "../ui/dom.ts";
 import type { OnlineScreen } from "../ui/online.ts";
 import type { TitleScreen } from "../ui/screens.ts";
 import { CANCELLED, type Cloud, CloudError } from "./api.ts";
@@ -30,14 +30,6 @@ export interface CloudHooks {
 	driverName(): string;
 	/** The account's name changed (e.g. signed in on this device): adopt it. */
 	adoptName(name: string): void;
-}
-
-function button(label: string, cls = "btn", primary = false) {
-	return h(
-		"button",
-		{ class: cls, type: "button", "data-primary": primary },
-		h("span", "btn-label", label),
-	);
 }
 
 function ordinalPlace(n: number): string {
@@ -61,7 +53,7 @@ function ratingLine(p: Profile): string {
 }
 
 /** Name and rating; a button that opens the profile. */
-function chip(cls: string) {
+function profileChip(cls: string) {
 	const name = h("span", "cloud-chip-name", "…");
 	const rating = h("span", "cloud-chip-rating", "");
 	const el = h(
@@ -91,8 +83,8 @@ export class CloudUi {
 	private readonly quick = button("Quick play", "btn btn-primary", true);
 	private readonly ranked = button("Ranked", "btn");
 	private readonly browse = button("Browse rooms", "btn");
-	private readonly onlineChip = chip("cloud-chip-online");
-	private readonly titleChip = chip("cloud-chip-title");
+	private readonly onlineChip = profileChip("cloud-chip-online");
+	private readonly titleChip = profileChip("cloud-chip-title");
 	private search: { cancel: () => void } | null = null;
 	/** Bumped by every cancel: a search that sees it changed stops. */
 	private searchGen = 0;
@@ -338,11 +330,7 @@ export class CloudUi {
 
 	private async showRooms(): Promise<void> {
 		const list = h("div", "cloud-rooms", h("p", "cloud-empty", "Loading…"));
-		const refresh = h(
-			"button",
-			{ class: "chip-btn", type: "button" },
-			"Refresh",
-		);
+		const refresh = chip("Refresh");
 		const load = async () => {
 			try {
 				this.renderRooms(list, await this.cloud.rooms());
@@ -383,11 +371,7 @@ export class CloudUi {
 		}
 		list.replaceChildren(
 			...rooms.map((r) => {
-				const join = h(
-					"button",
-					{ class: "chip-btn", type: "button" },
-					r.players >= r.capacity ? "Full" : "Join",
-				);
+				const join = chip(r.players >= r.capacity ? "Full" : "Join");
 				join.disabled = r.players >= r.capacity;
 				join.addEventListener("click", () => void this.joinPublic(r.code));
 				const phase =
@@ -596,7 +580,7 @@ export class CloudUi {
 		if (kind === "busy") parts.push(h("i", "spinner"));
 		parts.push(h("span", "", text));
 		if (action && onAction) {
-			const b = h("button", { class: "chip-btn", type: "button" }, action);
+			const b = chip(action);
 			b.addEventListener("click", onAction);
 			parts.push(b);
 		}

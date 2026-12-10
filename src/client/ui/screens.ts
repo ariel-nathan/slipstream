@@ -9,7 +9,15 @@ import { SOLO } from "../edition.ts";
 import type { Action } from "../input/bindings.ts";
 import { actionGlyph, menuGlyph, steerGlyphs } from "../input/glyphs.ts";
 import type { Device } from "../input/index.ts";
-import { formatGap, formatTime, h, ordinal, Text } from "./dom.ts";
+import {
+	button,
+	chip,
+	formatGap,
+	formatTime,
+	h,
+	ordinal,
+	Text,
+} from "./dom.ts";
 import { kartColor } from "./minimap.ts";
 import { defaultFocus, usable } from "./nav.ts";
 import { RULE_INFO, SPEED_CLASS_NOTE, TIME_NOTE } from "./rulehud.ts";
@@ -52,22 +60,6 @@ export class Screen {
 	}
 }
 
-function button(
-	label: string,
-	cls = "btn",
-	primary = false,
-): HTMLButtonElement {
-	return h(
-		"button",
-		{ class: cls, type: "button", "data-primary": primary },
-		h("span", "btn-label", label),
-	);
-}
-
-function chip(label: string): HTMLButtonElement {
-	return h("button", { class: "chip-btn", type: "button" }, label);
-}
-
 /** Swap a chip's label for a moment ("Copied"). */
 export function flashChip(b: HTMLButtonElement, text: string): void {
 	const was = b.dataset.label ?? b.textContent ?? "";
@@ -88,23 +80,11 @@ export class TitleScreen extends Screen {
 	readonly settings = button("Settings", "btn btn-ghost");
 	/** Open the track editor on this track. */
 	readonly remix = chip("Remix");
-	readonly share = h(
-		"button",
-		{ class: "chip-btn", type: "button" },
-		"Copy link",
-	);
+	readonly share = chip("Copy link");
 	/** Jump to today's shared track (hidden while it's already showing). */
-	readonly daily = h(
-		"button",
-		{ class: "chip-btn", type: "button" },
-		"Today's track",
-	);
+	readonly daily = chip("Today's track");
 	/** Daily Time Attack on today's track (src/client/timeattack/). */
-	readonly timeAttack = h(
-		"button",
-		{ class: "chip-btn chip-ta", type: "button" },
-		"Daily time attack",
-	);
+	readonly timeAttack = chip("Daily time attack", "chip-btn chip-ta");
 	private trackName = h("div", "track-name", "…");
 	private seed = h("span", "track-seed", "");
 	private hint = h("div", "hint");
@@ -200,11 +180,7 @@ export class TitleScreen extends Screen {
 	showNotice(text: string, action?: { label: string; run: () => void }): void {
 		this.notice.textContent = text;
 		if (action) {
-			const b = h(
-				"button",
-				{ class: "chip-btn notice-btn", type: "button" },
-				action.label,
-			);
+			const b = chip(action.label, "chip-btn notice-btn");
 			b.addEventListener("click", () => {
 				action.run();
 				b.remove();
@@ -615,11 +591,8 @@ export class SettingsScreen extends Screen {
 	}
 
 	private resetTips(): HTMLElement {
-		const b = h(
-			"button",
-			{ class: "chip-btn", type: "button", "aria-label": "Reset tips" },
-			"Reset tips",
-		);
+		const b = chip("Reset tips");
+		b.setAttribute("aria-label", "Reset tips");
 		const sync = () => {
 			b.disabled = this.s.tips.length === 0;
 		};

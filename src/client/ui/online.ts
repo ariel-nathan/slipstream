@@ -5,23 +5,10 @@
  */
 import type { NetSession } from "../../net/session.ts";
 import { canRestart, inviteUrl, playerCount } from "../online.ts";
-import { h } from "./dom.ts";
+import { button, chip, h, setLabel } from "./dom.ts";
 import { kartColor } from "./minimap.ts";
 import { type PauseScreen, type ResultsScreen, Screen } from "./screens.ts";
 import { cleanName } from "./settings.ts";
-
-function button(label: string, cls = "btn", primary = false) {
-	return h(
-		"button",
-		{ class: cls, type: "button", "data-primary": primary },
-		h("span", "btn-label", label),
-	);
-}
-
-function setLabel(b: HTMLButtonElement, text: string) {
-	const l = b.querySelector(".btn-label");
-	if (l) l.textContent = text;
-}
 
 /** Copy `text`, then flash the outcome on the button for a moment. */
 function copy(b: HTMLButtonElement, text: string, idle: string) {
@@ -67,11 +54,7 @@ export class OnlineScreen extends Screen {
 	/** A ranked search runs: the private room controls are locked. */
 	private held = false;
 	private retry: (() => void) | null = null;
-	private retryBtn = h(
-		"button",
-		{ class: "chip-btn", type: "button" },
-		"Try again",
-	);
+	private retryBtn = chip("Try again");
 
 	onCreate: () => void = () => {};
 	onJoin: (code: string) => void = () => {};
@@ -205,11 +188,7 @@ export class LostScreen extends Screen {
 class RoomCard {
 	readonly el = h("div", "room-card");
 	private code = h("span", "room-code");
-	private copyBtn = h(
-		"button",
-		{ class: "chip-btn", type: "button" },
-		"Copy link",
-	);
+	private copyBtn = chip("Copy link");
 	private count = h("span", "room-count");
 	private list = h("div", "room-players");
 	private note = h("p", "room-note", "");

@@ -26,7 +26,7 @@ import {
 	stickGlyph,
 } from "../input/glyphs.ts";
 import type { Controls } from "../input/index.ts";
-import { h } from "./dom.ts";
+import { chip, h } from "./dom.ts";
 import {
 	type KeyboardSteer,
 	MOUSE_SENS_MAX,
@@ -59,11 +59,7 @@ export class ControlsPanel {
 	private chips: { action: Action; kind: Kind; el: HTMLButtonElement }[] = [];
 	private listening: HTMLButtonElement | null = null;
 	private pauseNote = h("div", "row-note");
-	private reset = h(
-		"button",
-		{ class: "chip-btn", type: "button" },
-		"Reset to defaults",
-	);
+	private reset = chip("Reset to defaults");
 
 	private readonly b: Bindings;
 

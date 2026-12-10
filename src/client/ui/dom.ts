@@ -20,6 +20,30 @@ export function h<K extends keyof HTMLElementTagNameMap>(
 	return el;
 }
 
+/** A menu button; its text lives in a .btn-label span (see setLabel). */
+export function button(
+	label: string,
+	cls = "btn",
+	primary = false,
+): HTMLButtonElement {
+	return h(
+		"button",
+		{ class: cls, type: "button", "data-primary": primary },
+		h("span", "btn-label", label),
+	);
+}
+
+/** Relabel a button() (writes only when the text changes). */
+export function setLabel(b: HTMLButtonElement, text: string): void {
+	const l = b.querySelector(".btn-label");
+	if (l && l.textContent !== text) l.textContent = text;
+}
+
+/** A small text button. */
+export function chip(label: string, cls = "chip-btn"): HTMLButtonElement {
+	return h("button", { class: cls, type: "button" }, label);
+}
+
 /** A text node target that only touches the DOM when the value changes. */
 export class Text {
 	private last: string | null = null;
