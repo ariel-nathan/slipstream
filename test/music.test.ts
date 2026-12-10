@@ -3,7 +3,7 @@ import { compileSong, type SongSpec } from "../src/client/audio/pattern.ts";
 import { StepClock } from "../src/client/audio/sequencer.ts";
 import { ALL_SONGS } from "../src/client/audio/songs.ts";
 
-/** Runs the clock like the scheduler: windows of `look` s every `every` s. */
+/** Runs the clock like the scheduler: 0.3 s lookahead windows every `every` s. */
 function drive(c: StepClock, from: number, to: number, every = 0.05) {
 	const out: { step: number; t: number }[] = [];
 	for (let now = from; now < to; now += every)
