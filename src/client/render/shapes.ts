@@ -1,9 +1,9 @@
 // Low-poly scenery shapes for every environment, built from primitives into
 // palette-UV geometry (geom.ts). Trees and small props are combined in pairs
-// per environment with a "variant" attribute, exactly like the original
-// meadow set, so every environment shares the foliage program.
+// per environment into one buffer with a draw range per shape, so every
+// environment shares the foliage program and the vertex data.
 import * as THREE from "three/webgpu";
-import { GeoBuilder, mat } from "./geom.ts";
+import { GeoBuilder, indexed, mat } from "./geom.ts";
 import type { Landmark, Look, SmallShape, TreeShape } from "./looks.ts";
 import type { ColorName } from "./palette.ts";
 import { rng } from "./rng.ts";
@@ -349,7 +349,18 @@ function smallShape(name: SmallShape): THREE.BufferGeometry {
 	}
 }
 
-/** Concatenate geometries, tagging each one's vertices with "variant" = index. */
+/** Where shape `i` of a combined geometry sits: its draw range and bounds. */
+export interface Variant {
+	start: number;
+	count: number;
+	sphere: THREE.Sphere;
+}
+
+/**
+ * Concatenate geometries into one indexed buffer (geom.ts `indexed`);
+ * userData.variants holds each shape's draw range, so each shape is drawn on
+ * its own.
+ */
 export function combine(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
 	const names = ["position", "normal", "uv"] as const;
 	const out = new THREE.BufferGeometry();
@@ -366,17 +377,24 @@ export function combine(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
 		}
 		out.setAttribute(name, new THREE.BufferAttribute(arr, size));
 	}
-	const variant = new Float32Array(total);
+	const variants: Variant[] = [];
 	let o = 0;
-	geos.forEach((g, i) => {
+	for (const g of geos) {
 		const c = g.getAttribute("position").count;
-		variant.fill(i, o, o + c);
+		g.computeBoundingSphere();
+		variants.push({
+			start: o,
+			count: c,
+			sphere: (g.boundingSphere as THREE.Sphere).clone(),
+		});
 		o += c;
 		g.dispose();
-	});
-	out.setAttribute("variant", new THREE.BufferAttribute(variant, 1));
+	}
 	out.computeBoundingSphere();
-	return out;
+	const result = indexed(out);
+	out.dispose();
+	result.userData.variants = variants;
+	return result;
 }
 
 const pairs = new Map<string, THREE.BufferGeometry>();

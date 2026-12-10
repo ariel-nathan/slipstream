@@ -61,6 +61,7 @@ import {
 	time,
 	uniform,
 	uv,
+	varying,
 	vec2,
 	vec3,
 	vec4,
@@ -547,9 +548,15 @@ export function createMaterials(palette: THREE.DataTexture): Materials {
 
 	// Foliage: vertices above ~0.5 m sway; leaf texels are shifted to one of 4
 	// consecutive leaf variants by an instance hash (trunks sit outside that range).
+	// The hash is of "iid", the instance's number within its scenery tile
+	// (scenery.ts): each shape draws as its own mesh, so the instance index
+	// alone would renumber them. An integer varying, so it reaches the
+	// fragment stage exact (flat).
 	const foliage = toon(palette);
 	foliage.name = "foliage";
-	const h = hash(instanceIndex.add(17));
+	const h = hash(
+		varying(attribute("iid", "float").toUint(), "vFoliageId").add(17),
+	);
 	// Main camera position (not the shadow camera's) so shadows sway in step.
 	const viewPos = uniform(new THREE.Vector3());
 	/** Per-environment sway amount (0 for rock spires and cacti). */
@@ -569,13 +576,7 @@ export function createMaterials(palette: THREE.DataTexture): Materials {
 		// sub-pixel motion reads as shimmer.
 		const near = smoothstep(110, 45, p.sub(viewPos).length());
 		const s = w.mul(k).mul(near).mul(sway);
-		// Several shapes share one geometry; collapse those that are not this
-		// instance's kind (one draw call per tile instead of one per shape).
-		const keep = step(
-			attribute("variant", "float").sub(attribute("kind", "float")).abs(),
-			0.5,
-		);
-		return p.add(vec3(s, 0, s.mul(0.6))).mul(keep);
+		return p.add(vec3(s, 0, s.mul(0.6)));
 	})();
 	foliage.colorNode = Fn(() => {
 		const u = uv();

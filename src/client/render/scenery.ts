@@ -3,14 +3,14 @@
 // flag row, the environment's landmark and drifting hot-air balloons, and
 // the environment's set pieces (setpieces.ts).
 import * as THREE from "three/webgpu";
-import { GeoBuilder, mat } from "./geom.ts";
+import { GeoBuilder, indexed, mat } from "./geom.ts";
 import type { Quality } from "./index.ts";
 import type { Look } from "./looks.ts";
 import type { Materials } from "./materials.ts";
 import { type ColorName, KART_PAINTS, palUV } from "./palette.ts";
 import { fbm, hash2, rng } from "./rng.ts";
 import { buildSetPieces } from "./setpieces.ts";
-import { buildLandmark, scatterShapes } from "./shapes.ts";
+import { buildLandmark, scatterShapes, type Variant } from "./shapes.ts";
 import type { Terrain } from "./terrain.ts";
 import type { TrackInfo } from "./trackinfo.ts";
 
@@ -35,19 +35,21 @@ let shapes: Shapes | null = null;
 /** Shared base shapes (built once, reused across tracks). */
 function getShapes(): Shapes {
 	if (shapes) return shapes;
-	const person = new GeoBuilder()
-		.add(
-			new THREE.CylinderGeometry(0.2, 0.26, 0.62, 6),
-			mat(0, 0.31, 0),
-			"crowd0",
-			{
-				paint: 2,
-			},
-		)
-		.add(new THREE.IcosahedronGeometry(0.17, 1), mat(0, 0.8, 0), "skin", {
-			flat: false,
-		})
-		.build();
+	const person = indexed(
+		new GeoBuilder()
+			.add(
+				new THREE.CylinderGeometry(0.2, 0.26, 0.62, 6),
+				mat(0, 0.31, 0),
+				"crowd0",
+				{
+					paint: 2,
+				},
+			)
+			.add(new THREE.IcosahedronGeometry(0.17, 1), mat(0, 0.8, 0), "skin", {
+				flat: false,
+			})
+			.build(),
+	);
 	// Balloon: lathe profile in 12 coloured gores (alternating paint / white).
 	const prof: THREE.Vector2[] = [];
 	for (let k = 0; k <= 12; k++) {
@@ -303,8 +305,6 @@ export function* buildScenery(
 		}
 		yield;
 	}
-	// One instanced mesh per tile and group (trees / small stuff). The shared
-	// base attributes are referenced, not copied; only "kind" is per tile.
 	const groups: [THREE.BufferGeometry, [Kind, number][], boolean, string][] = [
 		[
 			pair.trees,
@@ -325,38 +325,43 @@ export function* buildScenery(
 			"small",
 		],
 	];
+	// One instanced mesh per tile and shape. The pair geometries hold both
+	// shapes of a group back to back; each mesh draws only its shape's range
+	// (the base attributes are referenced, not copied). "iid" numbers a tile's
+	// instances as one mesh per group would: the foliage hash (leaf colour,
+	// sway phase) stays the same for every tree.
 	for (const tl of tiles.values()) {
 		for (const [base, kinds, shadow, name] of groups) {
-			const mats4: THREE.Matrix4[] = [];
-			const kindVals: number[] = [];
+			let iid = 0;
 			for (const [kind, v] of kinds) {
-				for (const m of tl[kind]) {
-					mats4.push(m);
-					kindVals.push(v);
+				const list = tl[kind];
+				if (list.length === 0) continue;
+				const range = (base.userData.variants as Variant[])[v] as Variant;
+				const cap = Math.max(list.length, INSTANCE_CAPACITY);
+				const g = new THREE.BufferGeometry();
+				for (const a of ["position", "normal", "uv"]) {
+					g.setAttribute(a, base.getAttribute(a));
 				}
+				g.setIndex(base.index);
+				g.setDrawRange(range.start, range.count);
+				const ids = new Float32Array(list.length);
+				for (let k = 0; k < ids.length; k++) ids[k] = iid + k;
+				iid += list.length;
+				g.setAttribute("iid", new THREE.InstancedBufferAttribute(ids, 1));
+				g.boundingSphere = range.sphere;
+				tileGeos.push(g);
+				const im = new THREE.InstancedMesh(g, mats.foliage, cap);
+				im.count = list.length;
+				list.forEach((m, k) => {
+					im.setMatrixAt(k, m);
+				});
+				im.instanceMatrix.needsUpdate = true;
+				im.computeBoundingSphere();
+				im.castShadow = shadow;
+				im.receiveShadow = true;
+				im.name = `scatter-${name}`;
+				group.add(im);
 			}
-			if (mats4.length === 0) continue;
-			const cap = Math.max(mats4.length, INSTANCE_CAPACITY);
-			const g = new THREE.BufferGeometry();
-			for (const a of ["position", "normal", "uv", "variant"]) {
-				g.setAttribute(a, base.getAttribute(a));
-			}
-			const kindArr = new Float32Array(cap);
-			kindArr.set(kindVals);
-			g.setAttribute("kind", new THREE.InstancedBufferAttribute(kindArr, 1));
-			g.boundingSphere = base.boundingSphere;
-			tileGeos.push(g);
-			const im = new THREE.InstancedMesh(g, mats.foliage, cap);
-			im.count = mats4.length;
-			mats4.forEach((m, k) => {
-				im.setMatrixAt(k, m);
-			});
-			im.instanceMatrix.needsUpdate = true;
-			im.computeBoundingSphere();
-			im.castShadow = shadow;
-			im.receiveShadow = true;
-			im.name = `scatter-${name}`;
-			group.add(im);
 		}
 		yield;
 	}
@@ -680,9 +685,10 @@ export function* buildScenery(
 		dispose() {
 			for (const g of disposables) g.dispose();
 			for (const g of tileGeos) {
-				// Detach borrowed attributes so only this tile's own buffer is freed.
-				for (const a of ["position", "normal", "uv", "variant"])
-					g.deleteAttribute(a);
+				// Detach the borrowed index and attributes so only this tile's own
+				// buffer is freed (the shapes are shared across tracks).
+				g.setIndex(null);
+				for (const a of ["position", "normal", "uv"]) g.deleteAttribute(a);
 				g.dispose();
 			}
 			// The meshes themselves (InstancedMesh included) are disposed by the
