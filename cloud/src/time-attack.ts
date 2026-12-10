@@ -29,7 +29,7 @@ import {
 	trackKey,
 } from "../../src/net/time-attack.ts";
 import { sessionName } from "./db.ts";
-import { type Env, error, json } from "./env.ts";
+import { type Env, error, json, methodNotAllowed } from "./env.ts";
 import { verifySubmission } from "./time-verify.ts";
 import { bearer, randomId } from "./tokens.ts";
 
@@ -268,17 +268,10 @@ export async function timeAttackRoute(
 	if (path === "/api/time") {
 		if (req.method === "POST") return submit(req, env);
 		if (req.method === "GET") return board(req, env, url);
-		return json(
-			{ error: "method not allowed" },
-			{ status: 405, headers: { allow: "GET, POST" } },
-		);
+		return methodNotAllowed(["GET", "POST"]);
 	}
 	if (path.startsWith("/api/time/ghost/")) {
-		if (req.method !== "GET")
-			return json(
-				{ error: "method not allowed" },
-				{ status: 405, headers: { allow: "GET" } },
-			);
+		if (req.method !== "GET") return methodNotAllowed(["GET"]);
 		return ghost(
 			env,
 			decodeURIComponent(path.slice("/api/time/ghost/".length)),
