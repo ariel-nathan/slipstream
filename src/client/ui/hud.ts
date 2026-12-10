@@ -23,7 +23,21 @@ export interface HudState {
 }
 
 const GAUGE_MAX_KMH = 160;
-/** Pop label per drift tier (driftLevel 1..3). */
+
+/** Cancel every running animation on el. */
+function stop(el: Element): void {
+	for (const a of el.getAnimations()) a.cancel();
+}
+
+/** Calm mode: a plain fade in by `inAt` and out from `outAt`. */
+function fade(inAt: number, outAt: number): Keyframe[] {
+	return [
+		{ opacity: 0 },
+		{ opacity: 1, offset: inAt },
+		{ opacity: 1, offset: outAt },
+		{ opacity: 0 },
+	];
+}
 
 /** Result of the launch at GO (see sim startTier). */
 export type StartResult = "perfect" | "good" | "stall";
@@ -86,14 +100,13 @@ export class Hud {
 		svg.setAttribute("viewBox", "0 0 120 120");
 		svg.setAttribute("class", "gauge");
 		const arcD = "M 22.6 97.4 A 53 53 0 1 1 97.4 97.4";
-		const track = document.createElementNS(svgNS, "path");
-		track.setAttribute("d", arcD);
-		track.setAttribute("pathLength", "100");
-		track.setAttribute("class", "gauge-track");
-		const fill = document.createElementNS(svgNS, "path");
-		fill.setAttribute("d", arcD);
-		fill.setAttribute("pathLength", "100");
-		fill.setAttribute("class", "gauge-fill");
+		const [track, fill] = ["gauge-track", "gauge-fill"].map((cls) => {
+			const p = document.createElementNS(svgNS, "path");
+			p.setAttribute("d", arcD);
+			p.setAttribute("pathLength", "100");
+			p.setAttribute("class", cls);
+			return p;
+		}) as [SVGPathElement, SVGPathElement];
 		svg.append(track, fill);
 
 		this.pips = h("div", "pips", h("i", "p1"), h("i", "p2"), h("i", "p3"));
@@ -202,12 +215,7 @@ export class Hud {
 		el.classList.toggle("go", go);
 		el.dataset.n = text;
 		const frames: Keyframe[] = this.calm
-			? [
-					{ opacity: 0 },
-					{ opacity: 1, offset: 0.15 },
-					{ opacity: 1, offset: 0.7 },
-					{ opacity: 0 },
-				]
+			? fade(0.15, 0.7)
 			: go
 				? [
 						{ opacity: 0, transform: "scale(0.6) skewX(-8deg)" },
@@ -221,9 +229,7 @@ export class Hud {
 						{ opacity: 1, transform: "scale(0.94) skewX(-8deg)", offset: 0.75 },
 						{ opacity: 0, transform: "scale(0.8) skewX(-8deg)" },
 					];
-		el.getAnimations().forEach((a) => {
-			a.cancel();
-		});
+		stop(el);
 		el.animate(frames, {
 			duration: go ? 1000 : 900,
 			easing: "cubic-bezier(.2,.7,.2,1)",
@@ -238,16 +244,9 @@ export class Hud {
 			h("div", "banner-t", title),
 			...(sub ? [h("div", "banner-s", sub)] : []),
 		);
-		el.getAnimations().forEach((a) => {
-			a.cancel();
-		});
+		stop(el);
 		const frames: Keyframe[] = this.calm
-			? [
-					{ opacity: 0 },
-					{ opacity: 1, offset: 0.1 },
-					{ opacity: 1, offset: 0.85 },
-					{ opacity: 0 },
-				]
+			? fade(0.1, 0.85)
 			: [
 					{
 						opacity: 0,
@@ -284,16 +283,9 @@ export class Hud {
 		const el = this.startEl;
 		el.className = `startpop ${result}`;
 		el.textContent = START_TEXT[result];
-		el.getAnimations().forEach((a) => {
-			a.cancel();
-		});
+		stop(el);
 		const frames: Keyframe[] = this.calm
-			? [
-					{ opacity: 0 },
-					{ opacity: 1, offset: 0.12 },
-					{ opacity: 1, offset: 0.8 },
-					{ opacity: 0 },
-				]
+			? fade(0.12, 0.8)
 			: result === "stall"
 				? [
 						{ opacity: 0, transform: "translateX(-50%) skewX(-8deg)" },
@@ -357,10 +349,7 @@ export class Hud {
 	}
 
 	clearTransient(): void {
-		for (const el of [this.countdownEl, this.bannerEl, this.startEl])
-			el.getAnimations().forEach((a) => {
-				a.cancel();
-			});
+		for (const el of [this.countdownEl, this.bannerEl, this.startEl]) stop(el);
 		this.wrong.set(false);
 		this.lastPlace = 0;
 	}
