@@ -496,6 +496,8 @@ function refreshNames() {
 }
 
 function syncTrack() {
+	// The editor shows its own road until it closes.
+	if (overlay === "editor") return;
 	// A replay keeps its own track while the room may have moved on.
 	const want = mode === "replay" && replay ? replay.track : session.track;
 	if (want === track) return;
@@ -521,6 +523,7 @@ function setSeed(next: number) {
 	seed = next;
 	code = null;
 	writeSeed(seed);
+	relabelRemix();
 }
 
 /** Race a hand-made track from now on. */
@@ -528,6 +531,17 @@ function setCode(next: Uint8Array) {
 	code = next;
 	seed = customSeed(next);
 	writeSeed(seed);
+}
+
+/** The editor's track is being raced: Remix goes back to the editor. */
+function relabelRemix() {
+	const e = code !== null && editedCode !== null && sameBytes(code, editedCode);
+	pause.remix.textContent = e ? "Back to editor" : "Remix";
+	results.remix.textContent = e ? "Back to editor" : "Remix track";
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+	return a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
 // ---- Screen flow ------------------------------------------------------------
@@ -1138,6 +1152,12 @@ async function swapToSolo() {
 
 let editor: Editor | null = null;
 let editorLoading = false;
+/** The editor's road the renderer was last given (null: the race's own). */
+let editorShown: Track | null = null;
+/** A parked kart on the editor's road, for scale. */
+const editorKart = emptyKartView();
+/** The code last test-driven from the editor. */
+let editedCode: Uint8Array | null = null;
 
 /** The current track as an editable spec (a seed's track is remixed). */
 function currentSpec(): TrackSpec {
@@ -1160,25 +1180,42 @@ async function openEditor(spec: TrackSpec) {
 		}
 	}
 	if (room) return;
-	// The attract race runs on behind the editor (it covers the view).
+	// The editor draws the 3D world itself: the attract race waits, paused.
 	if (mode !== "title" || overlay) goTitle();
 	title.hide();
 	overlay = "editor";
+	editorShown = null;
+	setPaused(true);
+	renderer.setOverlay?.(editor.scene.group);
 	editor.open(spec);
+	if (location.search.includes("debug"))
+		(globalThis as Record<string, unknown>).__slipstreamEditor = editor;
+}
+
+/** Out of the editor; `restore`: back to the race's own road. */
+function leaveEditor(restore: boolean) {
+	editor?.hide();
+	renderer.setOverlay?.(null);
+	overlay = null;
+	if (restore && editorShown && editorShown !== track) renderer.setTrack(track);
+	editorShown = null;
 }
 
 function closeEditor() {
-	editor?.hide();
-	overlay = null;
+	leaveEditor(true);
+	setPaused(false);
 	title.show();
 }
 
 /** Editor -> race: a solo race on the hand-made track, right now. */
 function testDrive(next: Uint8Array) {
-	editor?.hide();
-	overlay = null;
+	// The renderer keeps the editor's road until the race's own copy of it
+	// replaces it (syncTrack), so the view doesn't flash back to the title's.
+	leaveEditor(false);
 	if (controls.device === "touch") immersive();
 	setCode(next);
+	editedCode = next;
+	relabelRemix();
 	session.restart(seed, settings.items, settings.rules, code);
 	markRestart();
 	enterRace();
@@ -1978,7 +2015,23 @@ function frame(now: number) {
 				? (timeAttack.ghost?.frame(curr, local, alpha) ?? null)
 				: ghost.frame(curr, track, local, alpha, settings.ghost)
 			: null;
-	if (inGarage) {
+	if (overlay === "editor" && editor) {
+		// The editor: its road in the world, its camera, a kart for scale.
+		const wt = editor.world;
+		if (wt && wt !== editorShown) {
+			editorShown = wt;
+			renderer.setTrack(wt);
+		}
+		const shot = editor.frame(dt, renderer.busy === true, settings.calm);
+		const pt = editorShown;
+		renderer.render({
+			karts: pt ? [showroomKart(pt, 0, editorKart)] : [],
+			focus: -1,
+			dt,
+			camera: shot,
+			looks: [playerLooks],
+		});
+	} else if (inGarage) {
 		// Garage: only the player's kart, parked and turning on the grid.
 		garageSpin += dt * garageTurn;
 		shown = [showroomKart(track, garageSpin, garageKart)];

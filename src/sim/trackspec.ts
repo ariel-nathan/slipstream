@@ -25,6 +25,7 @@ import {
 	quantizeSpec,
 	rampFeature,
 	rampSize,
+	SPEC_BANK_STEP,
 	SPEC_ELEV_STEP,
 	SPEC_EXTENT,
 	SPEC_FRACTION,
@@ -293,18 +294,20 @@ function buildTrack(
 }
 
 /**
- * Per-corner elevation and width offsets, blended along the loop with a
- * cosine ease between the planar arc lengths nearest each corner.
+ * Per-corner elevation and width offsets and banking gain, blended along the
+ * loop with a cosine ease between the planar arc lengths nearest each corner.
+ * Banking is left out (generated banking) unless some corner is banked.
  */
 function cornerOffsets(
 	pts: SpecPoint[],
 	x: Float64Array,
 	z: Float64Array,
 	cum: Float64Array,
-): { elev(s: number): number; width(s: number): number } {
+): ReturnType<CustomShape["offsets"]> {
 	const m = x.length;
 	const L = cum[m] as number;
-	const flat = pts.every((p) => p.elev === 0 && p.width === 0);
+	const banked = pts.some((p) => (p.bank ?? 0) !== 0);
+	const flat = !banked && pts.every((p) => p.elev === 0 && p.width === 0);
 	if (flat) return { elev: () => 0, width: () => 0 };
 	const knots = pts.map((p) => {
 		let best = 0;
@@ -322,11 +325,12 @@ function cornerOffsets(
 			s: cum[best] as number,
 			elev: p.elev * SPEC_ELEV_STEP,
 			width: p.width * SPEC_WIDTH_STEP,
+			bank: 1 + (p.bank ?? 0) * SPEC_BANK_STEP,
 		};
 	});
 	knots.sort((a, b) => a.s - b.s);
 	const n = knots.length;
-	const blend = (s: number, key: "elev" | "width"): number => {
+	const blend = (s: number, key: "elev" | "width" | "bank"): number => {
 		const u = mod(s, L);
 		let j = 0;
 		while (j < n && (knots[j]?.s as number) <= u) j++;
@@ -337,7 +341,11 @@ function cornerOffsets(
 		const w = (1 - sin(PI * t + PI / 2)) / 2;
 		return a[key] + (b[key] - a[key]) * w;
 	};
-	return { elev: (s) => blend(s, "elev"), width: (s) => blend(s, "width") };
+	return {
+		elev: (s) => blend(s, "elev"),
+		width: (s) => blend(s, "width"),
+		...(banked ? { bank: (s: number) => blend(s, "bank") } : {}),
+	};
 }
 
 // ---------------------------------------------------------------- checks
