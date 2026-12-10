@@ -94,13 +94,46 @@ test("a track has one code, and the code a short stable key", () => {
 	expect(trackKey(customSeed(code), code)).toBe(key as string);
 	expect(trackKey(42, null)).toBe("s:42");
 	expect(codeKey(encodeSpec(specFromSeed(7)))).not.toBe(key);
-	// The same spec with a reserved flag bit set (valid CRC) is not a second
-	// spelling of the track: it is refused.
+	// The same spec with the banking flag set but no banked corner (valid
+	// CRC) is not a second spelling of the track: it is refused.
 	const odd = code.slice();
 	odd[0] = (odd[0] as number) | 1;
 	odd[odd.length - 1] = crc8(odd.subarray(0, odd.length - 1));
 	expect(decodeSpec(odd)).toBeNull();
 	expect(codeKey(odd)).toBeNull();
+});
+
+test("banked corners round-trip and tilt the road; unbanked codes don't change", () => {
+	const plain = specFromSeed(1234);
+	const code = encodeSpec(plain);
+	// Zero banks are the same spec, byte for byte.
+	const zeros = {
+		...plain,
+		points: plain.points.map((p) => ({ ...p, bank: 0 })),
+	};
+	expect(encodeSpec(zeros)).toEqual(code);
+	const banked: TrackSpec = {
+		...plain,
+		points: plain.points.map((p, i) => ({ ...p, bank: i === 1 ? 7 : -8 })),
+	};
+	const bytes = encodeSpec(banked);
+	expect(bytes.length).toBeGreaterThan(code.length);
+	expect(decodeSpec(bytes)).toEqual(quantizeSpec(banked));
+	expect(decodeSpec(code)).toEqual(quantizeSpec(plain));
+	// Steeper banking somewhere, and the road stays put in plan.
+	const a = trackFromSpec(plain) as Track;
+	const b = trackFromSpec(banked) as Track;
+	let tilt = 0;
+	for (let i = 0; i < a.count; i++)
+		tilt = Math.max(
+			tilt,
+			Math.abs(
+				Math.acos(b.normal[i * 3 + 1] as number) -
+					Math.acos(a.normal[i * 3 + 1] as number),
+			),
+		);
+	expect(tilt).toBeGreaterThan(0.05);
+	expect(b.length).toBeCloseTo(a.length, 6);
 });
 
 /** FNV-1a over the track's sample arrays. */

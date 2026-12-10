@@ -36,6 +36,8 @@ import type {
 const GATE_COUNT = 12;
 const MAX_ATTEMPTS = 400;
 const MAX_BANK = (12 * PI) / 180;
+/** Steepest banking a hand-made banked corner may reach (the skyway's). */
+const EDIT_MAX_BANK = (22 * PI) / 180;
 /** Extra clearance (m) between non-neighbouring parts of the road. */
 export const CLEARANCE = 7;
 /** Start straight window behind / ahead of the line (m) that must be calm. */
@@ -220,12 +222,20 @@ export interface CustomShape {
 	ramps: ShapeRamp[] | null;
 	/** Seed of the ramp stream (generated tracks use the track seed's). */
 	rampSeed: number;
-	/** Elevation and width offsets (m) by planar arc length on the dense loop. */
+	/**
+	 * Elevation and width offsets (m) by planar arc length on the dense loop,
+	 * and optionally a banking gain (1 = as generated; banking may then reach
+	 * EDIT_MAX_BANK).
+	 */
 	offsets(
 		x: Float64Array,
 		z: Float64Array,
 		cum: Float64Array,
-	): { elev(s: number): number; width(s: number): number };
+	): {
+		elev(s: number): number;
+		width(s: number): number;
+		bank?(s: number): number;
+	};
 }
 
 /** Layout features found by scoreFeatures. */
@@ -1437,13 +1447,18 @@ export function buildFromPolygon(
 	const kBank = smooth(smooth(curvature, 8), 8);
 	const normal = new Float64Array(count * 3);
 	const right = new Float64Array(count * 3);
+	// Hand-made banking (track codes): a gain on the generated banking.
+	const bankGain = offsets?.bank;
 	for (let i = 0; i < count; i++) {
 		const o = i * 3;
 		const tx = tangent[o] as number;
 		const ty = tangent[o + 1] as number;
 		const tz = tangent[o + 2] as number;
-		const maxBank = P.maxBank ?? MAX_BANK;
-		const bank = clamp((kBank[i] as number) * P.bank, -maxBank, maxBank);
+		const maxBank = bankGain ? EDIT_MAX_BANK : (P.maxBank ?? MAX_BANK);
+		const gain = bankGain
+			? bankGain(mod(startS2 + ((i * spacing) / length) * L2, L2))
+			: 1;
+		const bank = clamp((kBank[i] as number) * P.bank * gain, -maxBank, maxBank);
 		const cb = cosr(bank);
 		const sb = sin(bank);
 		// Rodrigues: up*cos + (t x up)*sin + t*(t.up)*(1-cos), t x up = (-tz, 0, tx)

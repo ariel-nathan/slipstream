@@ -41,8 +41,11 @@ import { decodeLooks, encodeLooks, LOOKS_BYTES, type Looks } from "./looks.ts";
  * v13: city canals and humpback bridges (new city tracks), the alley (a
  *     second road: kart branch in the world encoding v9) and crossing trams
  *     (feature kind 7).
+ * v14: track codes may carry per-corner banking (flag bit 3, the 3D editor).
+ *     An older peer can't decode such a code and would race the seed's
+ *     generated track instead, so it must not mix in.
  */
-export const PROTOCOL_VERSION = 13;
+export const PROTOCOL_VERSION = 14;
 
 /** Server sends a snapshot every this many ticks (60 Hz / 2 = 30 Hz). */
 export const SNAPSHOT_INTERVAL = 2;

@@ -178,6 +178,12 @@ World) and its town and city courses. The sources are listed at the end.
   - `KartState.branch` is sim state, so `PROTOCOL_VERSION` is 13 and the
     world `ENCODE_VERSION` is 9.
   - The ghost codec is unchanged.
+- **Banking (the 3D editor).** Flag bit 3 adds a signed 4-bit bank per
+  corner after the points (gain 1 + bank x 0.25 on the generated banking,
+  capped at 22 degrees). It is set only when some corner is banked, so
+  every older code encodes and decodes byte for byte as before, and
+  unbanked tracks take the same arithmetic path. `PROTOCOL_VERSION` is 14:
+  an older peer can't decode a banked code.
 
 ## Left for later
 
