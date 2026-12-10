@@ -119,6 +119,8 @@ export interface CameraShot {
 	ly: number;
 	lz: number;
 	fov: number;
+	/** Extra clear air (m) before the haze starts, for far overviews. */
+	clear?: number;
 }
 
 export type { GhostView } from "./ghost.ts";
@@ -140,6 +142,11 @@ export interface Renderer {
 	effect?(kind: KartEffect, kart: number): void;
 	/** Replace the track (new race). */
 	setTrack(track: Track): void;
+	/**
+	 * Optional: extra objects drawn in the world, such as the track editor's
+	 * handles and glows (null removes them). The caller owns and frees them.
+	 */
+	setOverlay?(object: THREE.Object3D | null): void;
 	/**
 	 * Optional: world Y a camera must stay above at (x, z) to clear the
 	 * terrain and scenery of `track`; null while another track is shown.
@@ -296,6 +303,8 @@ export async function createRenderer(
 	let buildTimes = { terrain: 0, track: 0, scenery: 0 };
 	let currentTrack = track;
 	const orbitAt = new THREE.Vector3();
+	/** The mood's haze start (a camera shot may push it out). */
+	let fogStart = CEL.fogStart.value;
 
 	/**
 	 * Time-of-day look (looks.ts Mood): the cel light and shadow tint, fog,
@@ -314,7 +323,8 @@ export async function createRenderer(
 		CEL.softness.value = m.light.softness;
 		renderer.toneMappingExposure = m.light.exposure;
 		CEL.fogColor.value.setHex(m.fog.color);
-		CEL.fogStart.value = m.fog.start;
+		fogStart = m.fog.start;
+		CEL.fogStart.value = fogStart;
 		// 90% of the way to `max` by `dense` metres.
 		CEL.fogDensity.value = Math.LN10 / Math.max(1, m.fog.dense - m.fog.start);
 		CEL.fogMax.value = m.fog.max;
@@ -689,6 +699,7 @@ export async function createRenderer(
 		if (Math.abs(lat) < lim + 6 && p.y < roadY) p.y = roadY;
 	};
 
+	let overlay: THREE.Object3D | null = null;
 	let time = 0;
 	/** Visual animation clock (slows during hitstop; never drives poses). */
 	let animTime = 0;
@@ -772,6 +783,7 @@ export async function createRenderer(
 					ChaseCamera.startOf(currentTrack, orbitAt);
 			}
 			const shot = frame.camera;
+			CEL.fogStart.value = fogStart + (shot?.clear ?? 0);
 			if (shot) {
 				chase.cut();
 				const ground = w.terrain.heightAt(shot.x, shot.z) + 0.5;
@@ -834,6 +846,11 @@ export async function createRenderer(
 			if (ready) disposeWorld(ready);
 			ready = null;
 			building = buildWorld(t);
+		},
+		setOverlay(o) {
+			if (overlay) scene.remove(overlay);
+			overlay = o;
+			if (o) scene.add(o);
 		},
 		setOptions(o) {
 			const { quality, ...rest } = o;

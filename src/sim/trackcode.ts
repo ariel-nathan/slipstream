@@ -8,8 +8,9 @@
  *   header   version u3, env u2, layout u2, flags u4 (bit 0: night, reserved
  *            for time of day; bit 1: env + 4, bit 2: layout + 4, so the
  *            environments and layouts past the first four (skyway, city;
- *            ribbon, streets) fit without changing older codes; bit 3
- *            reserved, written 0),
+ *            ribbon, streets) fit without changing older codes; bit 3:
+ *            per-corner banking follows the points, set only when some
+ *            corner's bank is not 0, so every older code is unchanged),
  *            hillSeed u32, hills u4 (amplitude x hills/10), crests u2
  *            (0 auto, 1 none, 2 one, 3 two), start u1 + u12 (lap fraction of
  *            the start line x 4096; absent = the calmest stretch),
@@ -17,6 +18,9 @@
  *   points   x i11, z i11 (0.5 m grid, +-512 m), pick u5 (corner roominess:
  *            0 tight .. 31 roomy), elevation i5 (0.75 m steps), width i3
  *            (0.5 m steps)                                    35 bits each
+ *   banking  only with flag bit 3: bank i4 per point, in point order
+ *            (banking gain 1 + bank / 4 on the generated banking, see
+ *            SpecPoint.bank)
  *   features u1 present; if set u5 count, then per feature kind u4, s u12
  *            (lap fraction x 4096), lateral i4, param u4. Kinds 1-4 and 6
  *            are feature pins (featureToPin: 1 pad, 2 mud, 3 oil, 4 sweeper
@@ -49,6 +53,14 @@ export const SPEC_ELEV_MAX = 15;
 export const SPEC_WIDTH_STEP = 0.5;
 export const SPEC_WIDTH_MIN = -4;
 export const SPEC_WIDTH_MAX = 3;
+/**
+ * Banking knob per corner (stored integer range): the generated banking
+ * (proportional to curvature) times 1 + bank x SPEC_BANK_STEP, so 0 is as
+ * generated, -4 flat and below that the road leans out of the corner.
+ */
+export const SPEC_BANK_MIN = -8;
+export const SPEC_BANK_MAX = 7;
+export const SPEC_BANK_STEP = 0.25;
 /** Hills knob: amplitude factor hills / 10; 10 is the environment's usual. */
 export const SPEC_HILLS_MAX = 15;
 export const SPEC_HILLS_DEFAULT = 10;
@@ -78,6 +90,7 @@ const LAYOUTS: readonly Layout[] = [
 const FLAG_NIGHT = 1;
 const FLAG_ENV_HIGH = 2;
 const FLAG_LAYOUT_HIGH = 4;
+const FLAG_BANK = 8;
 
 /** 0 auto (as generated: one or two), 1 none, 2 one, 3 two. */
 export type CrestMode = 0 | 1 | 2 | 3;
@@ -92,6 +105,11 @@ export interface SpecPoint {
 	elev: number;
 	/** Road width offset in SPEC_WIDTH_STEP steps. */
 	width: number;
+	/**
+	 * Banking gain step, SPEC_BANK_MIN..SPEC_BANK_MAX (cosine-blended between
+	 * corners like the elevation). Absent or 0: banked as generated.
+	 */
+	bank?: number;
 }
 
 /**
@@ -347,13 +365,18 @@ export function quantizeSpec(spec: TrackSpec): TrackSpec {
 		crests: clampInt(spec.crests, 0, 3) as CrestMode,
 		start:
 			spec.start === null ? null : clampInt(spec.start, 0, SPEC_FRACTION - 1),
-		points: spec.points.slice(0, SPEC_MAX_POINTS).map((p) => ({
-			x: grid(p.x),
-			z: grid(p.z),
-			pick: clampInt(p.pick, 0, SPEC_PICK_MAX),
-			elev: clampInt(p.elev, SPEC_ELEV_MIN, SPEC_ELEV_MAX),
-			width: clampInt(p.width, SPEC_WIDTH_MIN, SPEC_WIDTH_MAX),
-		})),
+		points: spec.points.slice(0, SPEC_MAX_POINTS).map((p) => {
+			const bank = clampInt(p.bank ?? 0, SPEC_BANK_MIN, SPEC_BANK_MAX);
+			return {
+				x: grid(p.x),
+				z: grid(p.z),
+				pick: clampInt(p.pick, 0, SPEC_PICK_MAX),
+				elev: clampInt(p.elev, SPEC_ELEV_MIN, SPEC_ELEV_MAX),
+				width: clampInt(p.width, SPEC_WIDTH_MIN, SPEC_WIDTH_MAX),
+				// Only a banked corner carries the field (older specs compare equal).
+				...(bank !== 0 ? { bank } : {}),
+			};
+		}),
 		features:
 			spec.features === null
 				? null
@@ -375,12 +398,14 @@ export function encodeSpec(input: TrackSpec): Uint8Array {
 	w.put(SPEC_VERSION, 3);
 	const env = ENVS.indexOf(spec.env);
 	const layout = LAYOUTS.indexOf(spec.layout);
+	const banked = spec.points.some((p) => (p.bank ?? 0) !== 0);
 	w.put(env & 3, 2);
 	w.put(layout & 3, 2);
 	w.put(
 		(spec.night ? FLAG_NIGHT : 0) |
 			(env >= 4 ? FLAG_ENV_HIGH : 0) |
-			(layout >= 4 ? FLAG_LAYOUT_HIGH : 0),
+			(layout >= 4 ? FLAG_LAYOUT_HIGH : 0) |
+			(banked ? FLAG_BANK : 0),
 		4,
 	);
 	w.put(spec.hillSeed, 32);
@@ -396,6 +421,7 @@ export function encodeSpec(input: TrackSpec): Uint8Array {
 		w.signed(p.elev, 5);
 		w.signed(p.width, 3);
 	}
+	if (banked) for (const p of spec.points) w.signed(p.bank ?? 0, 4);
 	w.put(spec.features ? 1 : 0, 1);
 	if (spec.features) {
 		w.put(spec.features.length, 5);
@@ -440,6 +466,11 @@ export function decodeSpec(code: Uint8Array): TrackSpec | null {
 				elev: r.signed(5),
 				width: r.signed(3),
 			});
+		if (flags & FLAG_BANK)
+			for (const p of points) {
+				const bank = r.signed(4);
+				if (bank !== 0) p.bank = bank;
+			}
 		let features: SpecFeature[] | null = null;
 		if (r.get(1)) {
 			features = [];
@@ -464,9 +495,10 @@ export function decodeSpec(code: Uint8Array): TrackSpec | null {
 			points,
 			features,
 		};
-		// Canonical codes only (reserved bits clear, every field in range):
-		// one track has one code, so its seed and key are unique to it.
-		if (flags > 7 || !sameBytes(encodeSpec(spec), code)) return null;
+		// Canonical codes only (every field in range, banking only when some
+		// corner is banked): one track has one code, so its seed and key are
+		// unique to it.
+		if (!sameBytes(encodeSpec(spec), code)) return null;
 		return spec;
 	} catch {
 		return null;
