@@ -32,6 +32,7 @@ import {
 	tryTrick,
 } from "./features.ts";
 import {
+	cancelDrift,
 	emptyThing,
 	HIT_KEEP,
 	HIT_STEER,
@@ -634,16 +635,6 @@ function releaseDrift(k: KartState, rules: RaceRules): void {
 	k.driftCharge = 0;
 	k.driftGap = 0;
 	k.driftTurn = 0;
-}
-
-/** Drop the drift without a boost; Drift must be released before the next one. */
-function cancelDrift(k: KartState): void {
-	k.drift = 0;
-	k.driftLevel = 0;
-	k.driftCharge = 0;
-	k.driftGap = 0;
-	k.driftTurn = 0;
-	k.driftLock = 1;
 }
 
 /** Kart-kart collisions (circles). */

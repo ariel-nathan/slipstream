@@ -182,12 +182,17 @@ export function emptyThing(): ItemThing {
 function knock(k: KartState): void {
 	k.hit = HIT_TICKS + HIT_SAFE_TICKS;
 	k.boost = 0;
+	k.driftArm = 0;
+	cancelDrift(k);
+}
+
+/** Drop the drift without a boost; Drift must be released before the next one. */
+export function cancelDrift(k: KartState): void {
 	k.drift = 0;
 	k.driftLevel = 0;
 	k.driftCharge = 0;
 	k.driftGap = 0;
 	k.driftTurn = 0;
-	k.driftArm = 0;
 	k.driftLock = 1;
 }
 

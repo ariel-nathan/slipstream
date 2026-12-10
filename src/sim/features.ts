@@ -16,7 +16,7 @@
  */
 import { ALLEY_WIDTH, trackAlley } from "./branch.ts";
 import { DT, TICK_RATE } from "./constants.ts";
-import { podSpots } from "./items.ts";
+import { cancelDrift, podSpots } from "./items.ts";
 import {
 	atan2,
 	clamp,
@@ -846,14 +846,7 @@ export function stepSweepers(world: World, track: Track): void {
 			// A post is never driven through: what speed is left into it goes.
 			if (post) stopInto(k, ux, uz);
 			if (into > k.bump) k.bump = into;
-			if (!fresh) continue;
-			k.slip = side * OIL_TICKS;
-			k.drift = 0;
-			k.driftLevel = 0;
-			k.driftCharge = 0;
-			k.driftGap = 0;
-			k.driftTurn = 0;
-			k.driftLock = 1;
+			if (fresh) knockSlide(k, side, OIL_TICKS);
 		}
 	}
 }
@@ -869,12 +862,7 @@ function stopInto(k: KartState, ux: number, uz: number): void {
 /** End a drift and (ticks > 0) start a short slide: a solid hit. */
 function knockSlide(k: KartState, dir: number, ticks: number): void {
 	if (ticks > 0) k.slip = (dir >= 0 ? 1 : -1) * ticks;
-	k.drift = 0;
-	k.driftLevel = 0;
-	k.driftCharge = 0;
-	k.driftGap = 0;
-	k.driftTurn = 0;
-	k.driftLock = 1;
+	cancelDrift(k);
 }
 
 /**
