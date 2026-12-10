@@ -3,6 +3,7 @@
  * detected and fail-silent. Every effect is a short one-shot pulse: a weaker
  * effect never cuts off a stronger one still playing, and nothing loops.
  */
+import { clamp01 } from "../audio/shared.ts";
 
 const MAX_MS = 400;
 const BUMP_GAP_MS = 500;
@@ -140,10 +141,6 @@ export class Rumble {
 	test(): void {
 		this.play(0.3, 0.5, 120);
 	}
-}
-
-function clamp01(v: number): number {
-	return Math.min(1, Math.max(0, v));
 }
 
 /**

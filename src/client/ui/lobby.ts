@@ -34,6 +34,7 @@ import {
 	chip,
 	copyFlash,
 	h,
+	plural,
 	Seg,
 	setLabel,
 	settingRow,
@@ -385,7 +386,7 @@ export class LobbyScreen extends Screen {
 			? Math.min(s.bots, MAX_BOTS + 1 - racers.length)
 			: 0;
 		const n = l.members.length;
-		this.count.textContent = `${n} ${n === 1 ? "player" : "players"} · ${bots} ${bots === 1 ? "bot" : "bots"}`;
+		this.count.textContent = `${plural(n, "player")} · ${plural(bots, "bot")}`;
 
 		// Drivers in seat order (the next grid), then those watching.
 		this.drivers.replaceChildren(
@@ -424,7 +425,7 @@ export class LobbyScreen extends Screen {
 		this.lapsVal.hidden = amHost;
 		this.itemsVal.hidden = amHost;
 		this.botsVal.hidden = amHost;
-		this.lapsVal.textContent = `${s.laps} ${s.laps === 1 ? "lap" : "laps"}`;
+		this.lapsVal.textContent = plural(s.laps, "lap");
 		this.itemsVal.textContent = s.items ? "On" : "Off";
 		this.botsVal.textContent = botsLabel(s.bots);
 		this.botsRow.hidden = !rules.bots;

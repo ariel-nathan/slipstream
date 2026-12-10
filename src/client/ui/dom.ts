@@ -216,6 +216,17 @@ export function ordinal(n: number): string {
 	}
 }
 
+/** "1 lap", "3 laps". */
+export function plural(n: number, word: string): string {
+	return `${n} ${n === 1 ? word : `${word}s`}`;
+}
+
+/** m:ss */
+export function clock(seconds: number): string {
+	const s = Math.max(0, Math.floor(seconds));
+	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
 /** m:ss.mmm */
 export function formatTime(seconds: number): string {
 	if (!Number.isFinite(seconds) || seconds < 0) seconds = 0;

@@ -5,7 +5,7 @@
  */
 import type { NetSession } from "../../net/session.ts";
 import { canRestart, inviteUrl, playerCount } from "../online.ts";
-import { button, chip, copyFlash, h, setLabel } from "./dom.ts";
+import { button, chip, copyFlash, h, plural, setLabel } from "./dom.ts";
 import { kartColor } from "./minimap.ts";
 import { type PauseScreen, type ResultsScreen, Screen } from "./screens.ts";
 import { cleanName } from "./settings.ts";
@@ -210,7 +210,7 @@ class RoomCard {
 		this.code.textContent = code;
 		// Bots (empty seats, or a player who left mid-race) are only counted.
 		const bots = s.roster.filter((r) => r.bot).length;
-		this.count.textContent = `${humans} ${humans === 1 ? "player" : "players"} · ${bots} ${bots === 1 ? "bot" : "bots"}`;
+		this.count.textContent = `${plural(humans, "player")} · ${plural(bots, "bot")}`;
 		const chips: HTMLElement[] = [];
 		s.roster.forEach((r, i) => {
 			if (r.bot) return;

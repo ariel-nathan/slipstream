@@ -17,7 +17,7 @@ import {
 } from "./bindings.ts";
 import { padFamily, setPadFamily } from "./glyphs.ts";
 import { MouseSteer } from "./mouse.ts";
-import { keyboardCap, smoothSteer } from "./steer.ts";
+import { approach, keyboardCap, smoothSteer } from "./steer.ts";
 import { TouchControls } from "./touch.ts";
 
 export type Device = "keyboard" | "gamepad" | "touch";
@@ -90,12 +90,6 @@ interface Capture {
 	kind: "key" | "pad";
 	done: (value: string | number | null) => void;
 	until: number;
-}
-
-function approach(v: number, target: number, rate: number, dt: number) {
-	const d = target - v;
-	const step = rate * dt;
-	return Math.abs(d) <= step ? target : v + Math.sign(d) * step;
 }
 
 function isTextField(t: EventTarget | null): boolean {

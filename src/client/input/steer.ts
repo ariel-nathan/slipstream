@@ -10,6 +10,18 @@
  */
 import { DRIFT_MIN_SPEED, VMAX } from "../../sim/tuning.ts";
 
+/** Move v toward target by at most rate * dt. */
+export function approach(
+	v: number,
+	target: number,
+	rate: number,
+	dt: number,
+): number {
+	const d = target - v;
+	const step = rate * dt;
+	return Math.abs(d) <= step ? target : v + Math.sign(d) * step;
+}
+
 /** Turn-in rates, 1/s: 0 → KNEE at RISE_FAST, then KNEE → 1 at RISE_SLOW. */
 const RISE_FAST = 6;
 const RISE_SLOW = 3.5;

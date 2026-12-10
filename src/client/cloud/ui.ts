@@ -13,7 +13,7 @@ import {
 	joinRoom,
 	joinWithTicket,
 } from "../online.ts";
-import { button, chip, h } from "../ui/dom.ts";
+import { button, chip, clock, h, ordinal } from "../ui/dom.ts";
 import type { OnlineScreen } from "../ui/online.ts";
 import type { TitleScreen } from "../ui/screens.ts";
 import { CANCELLED, type Cloud, CloudError } from "./api.ts";
@@ -30,12 +30,6 @@ export interface CloudHooks {
 	driverName(): string;
 	/** The account's name changed (e.g. signed in on this device): adopt it. */
 	adoptName(name: string): void;
-}
-
-function ordinalPlace(n: number): string {
-	const s = ["th", "st", "nd", "rd"];
-	const v = n % 100;
-	return `${n}${s[(v - 20) % 10] ?? s[v] ?? s[0]}`;
 }
 
 function ago(ms: number): string {
@@ -232,9 +226,8 @@ export class CloudUi {
 		let min = 2;
 		const show = () => {
 			if (!live()) return;
-			const t = Math.floor((Date.now() - started) / 1000);
 			this.setStatus(
-				`Searching · ${size} of ${min} drivers · ${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`,
+				`Searching · ${size} of ${min} drivers · ${clock((Date.now() - started) / 1000)}`,
 				"busy",
 				"Cancel",
 				() => this.cancelSearch(),
@@ -515,7 +508,9 @@ export class CloudUi {
 	/** `placement`: no rating shown yet (as in the headline), so none here. */
 	private matchRow(m: MatchSummary, placement: boolean) {
 		const kind = m.kind[0]?.toUpperCase() + m.kind.slice(1);
-		const place = m.left ? "Left" : `${ordinalPlace(m.place)} of ${m.karts}`;
+		const place = m.left
+			? "Left"
+			: `${m.place}${ordinal(m.place)} of ${m.karts}`;
 		let delta = "";
 		if (!placement && m.ratingBefore !== null && m.ratingAfter !== null) {
 			const d = m.ratingAfter - m.ratingBefore;

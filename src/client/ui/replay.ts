@@ -10,7 +10,7 @@ import type { KartState, World } from "../../sim/index.ts";
 import { GP } from "../input/bindings.ts";
 import { keyGlyph, menuGlyph, padGlyph } from "../input/glyphs.ts";
 import type { Device } from "../input/index.ts";
-import { Flag, h, ordinal, Text } from "./dom.ts";
+import { clock, Flag, h, ordinal, Text } from "./dom.ts";
 import { kartColor } from "./minimap.ts";
 import { hint, hintRow, Screen } from "./screens.ts";
 
@@ -30,12 +30,6 @@ function icon(d: string, stroke = false): SVGSVGElement {
 const PLAY = "M8 5.5v13l10.5-6.5z";
 const PAUSE = "M7 5h3.5v14H7zM13.5 5H17v14h-3.5z";
 const CLOSE = "M6.5 6.5l11 11M17.5 6.5l-11 11";
-
-/** m:ss */
-function clock(seconds: number): string {
-	const s = Math.max(0, Math.floor(seconds));
-	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
-}
 
 export interface ReplayUiState {
 	status: "loading" | "ready" | "missing";

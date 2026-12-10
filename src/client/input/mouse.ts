@@ -9,7 +9,7 @@
  * "click to steer" until it's granted. Losing the lock while driving (Esc,
  * alt-tab) pauses the game, like Esc does without the mouse.
  */
-import { mouseCurve } from "./steer.ts";
+import { approach, mouseCurve } from "./steer.ts";
 
 /** CSS px of sideways motion from centre to full lock at sensitivity 1×. */
 const FULL_LOCK_PX = 500;
@@ -117,8 +117,7 @@ export class MouseSteer {
 	/** Steer this frame (0 when off). */
 	steer(dt: number): number {
 		if (this.snapping) {
-			const step = SNAP_RATE * dt;
-			this.v = Math.abs(this.v) <= step ? 0 : this.v - Math.sign(this.v) * step;
+			this.v = approach(this.v, 0, SNAP_RATE, dt);
 			if (this.v === 0) this.snapping = false;
 		}
 		return this.enabled ? mouseCurve(this.v) : 0;

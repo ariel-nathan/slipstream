@@ -14,7 +14,7 @@ import {
 	type TimeEntry,
 } from "../../net/time-attack.ts";
 import { TICK_RATE } from "../../sim/index.ts";
-import { button, formatTime, h, setLabel, Text } from "../ui/dom.ts";
+import { button, formatTime, h, plural, setLabel, Text } from "../ui/dom.ts";
 import { Screen } from "../ui/screens.ts";
 
 const time = (ticks: number) => formatTime(ticks / TICK_RATE);
@@ -98,7 +98,7 @@ class BoardView {
 		this.foot.textContent =
 			board.you && board.percentile !== null
 				? `You: ${board.you.rank} of ${board.total} · ${topPercent(board.percentile)}`
-				: `${board.total} ${board.total === 1 ? "driver" : "drivers"} today`;
+				: `${plural(board.total, "driver")} today`;
 		if (board.total === 0) this.setStatus("No times yet today. Set the first!");
 	}
 }
