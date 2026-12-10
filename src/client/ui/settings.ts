@@ -61,6 +61,29 @@ export interface Settings {
 	ghost: boolean;
 }
 
+/** The on/off settings. */
+export type BoolKey = {
+	[K in keyof Settings]: Settings[K] extends boolean ? K : never;
+}[keyof Settings];
+const BOOLS: BoolKey[] = [
+	"calm",
+	"autoAccel",
+	"muted",
+	"showFps",
+	"touchLeft",
+	"items",
+	"ghost",
+	"vibration",
+	"mouseSteer",
+];
+
+/** `v` if it is one of `list`, else `d`. */
+const oneOf = <T>(v: unknown, list: readonly T[], d: T): T =>
+	list.includes(v as T) ? (v as T) : d;
+/** `v` if it is a number in lo..hi, else `d`. */
+const inRange = (v: unknown, lo: number, hi: number, d: number): number =>
+	typeof v === "number" && v >= lo && v <= hi ? v : d;
+
 const KEY = "slipstream.settings.v1";
 
 /** Phone or tablet (iPadOS Safari reports a desktop Mac, but with touch). */
@@ -100,53 +123,36 @@ export function loadSettings(): Settings {
 		const raw = localStorage.getItem(KEY);
 		if (!raw) return s;
 		const p = JSON.parse(raw) as Partial<Settings>;
-		if (
-			p.graphics === "auto" ||
-			p.graphics === "low" ||
-			p.graphics === "medium" ||
-			p.graphics === "high"
-		)
-			s.graphics = p.graphics;
-		if (typeof p.calm === "boolean") s.calm = p.calm;
-		if (typeof p.autoAccel === "boolean") s.autoAccel = p.autoAccel;
-		if (typeof p.volume === "number" && p.volume >= 0 && p.volume <= 1)
-			s.volume = p.volume;
-		if (
-			typeof p.musicVolume === "number" &&
-			p.musicVolume >= 0 &&
-			p.musicVolume <= 1
-		)
-			s.musicVolume = p.musicVolume;
-		if (typeof p.muted === "boolean") s.muted = p.muted;
+		for (const k of BOOLS) {
+			const v = p[k];
+			if (typeof v === "boolean") s[k] = v;
+		}
+		s.graphics = oneOf(
+			p.graphics,
+			["auto", "low", "medium", "high"],
+			s.graphics,
+		);
+		s.touchSteer = oneOf(p.touchSteer, ["follow", "halves"], s.touchSteer);
+		s.touchSize = oneOf(p.touchSize, ["s", "m", "l"], s.touchSize);
+		s.keyboardSteer = oneOf(
+			p.keyboardSteer,
+			["smooth", "classic"],
+			s.keyboardSteer,
+		);
+		s.volume = inRange(p.volume, 0, 1, s.volume);
+		s.musicVolume = inRange(p.musicVolume, 0, 1, s.musicVolume);
+		s.touchOpacity = inRange(p.touchOpacity, 0.3, 1, s.touchOpacity);
+		s.mouseSens = inRange(
+			p.mouseSens,
+			MOUSE_SENS_MIN,
+			MOUSE_SENS_MAX,
+			s.mouseSens,
+		);
 		if (typeof p.name === "string") s.name = cleanName(p.name);
-		if (typeof p.showFps === "boolean") s.showFps = p.showFps;
-		if (p.touchSteer === "follow" || p.touchSteer === "halves")
-			s.touchSteer = p.touchSteer;
-		if (p.touchSize === "s" || p.touchSize === "m" || p.touchSize === "l")
-			s.touchSize = p.touchSize;
-		if (
-			typeof p.touchOpacity === "number" &&
-			p.touchOpacity >= 0.3 &&
-			p.touchOpacity <= 1
-		)
-			s.touchOpacity = p.touchOpacity;
-		if (typeof p.touchLeft === "boolean") s.touchLeft = p.touchLeft;
-		if (typeof p.items === "boolean") s.items = p.items;
 		if (p.rules && typeof p.rules === "object") s.rules = cleanRules(p.rules);
-		if (typeof p.ghost === "boolean") s.ghost = p.ghost;
 		if (Array.isArray(p.tips))
 			s.tips = p.tips.filter((t): t is string => typeof t === "string");
-		if (typeof p.vibration === "boolean") s.vibration = p.vibration;
 		s.bindings = sanitizeBindings(p.bindings);
-		if (p.keyboardSteer === "smooth" || p.keyboardSteer === "classic")
-			s.keyboardSteer = p.keyboardSteer;
-		if (typeof p.mouseSteer === "boolean") s.mouseSteer = p.mouseSteer;
-		if (
-			typeof p.mouseSens === "number" &&
-			p.mouseSens >= MOUSE_SENS_MIN &&
-			p.mouseSens <= MOUSE_SENS_MAX
-		)
-			s.mouseSens = p.mouseSens;
 	} catch {
 		// Corrupt or blocked storage: fall back to defaults.
 	}

@@ -26,7 +26,7 @@ import {
 import { kartColor } from "./minimap.ts";
 import { defaultFocus, usable } from "./nav.ts";
 import { RULE_INFO, SPEED_CLASS_NOTE, TIME_NOTE } from "./rulehud.ts";
-import { cleanName, type Settings } from "./settings.ts";
+import { type BoolKey, cleanName, type Settings } from "./settings.ts";
 
 export class Screen {
 	readonly el: HTMLElement;
@@ -439,16 +439,7 @@ export class SettingsScreen extends Screen {
 		this.onChange(this.s, key);
 	}
 
-	private toggle(
-		key:
-			| "calm"
-			| "showFps"
-			| "autoAccel"
-			| "muted"
-			| "items"
-			| "ghost"
-			| "touchLeft",
-	): HTMLElement {
+	private toggle(key: BoolKey): HTMLElement {
 		return boundSwitch(
 			() => this.s[key],
 			(on) => {
