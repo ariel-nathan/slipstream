@@ -13,6 +13,8 @@ import {
 	instantiateFaustModuleFromFile,
 	LibFaust,
 } from "@grame/faustwasm/dist/esm/index.js";
+import type { FaustControl } from "../src/client/audio/worklet.ts";
+import { bundleOne } from "../src/server/bundle.ts";
 
 export const DSP_PATH = fileURLToPath(
 	new URL("../src/client/audio/game.dsp", import.meta.url),
@@ -21,20 +23,9 @@ const WORKLET_ENTRY = fileURLToPath(
 	new URL("../src/client/audio/worklet.ts", import.meta.url),
 );
 
-export interface FaustControl {
-	name: string;
-	index: number;
-	init: number;
-	min: number;
-	max: number;
-}
-
 export interface FaustBuild {
 	wasm: Uint8Array;
 	worklet: string;
-	controls: FaustControl[];
-	/** Bytes of DSP state at the start of the wasm memory. */
-	size: number;
 }
 
 let compiler: FaustCompiler | null = null;
@@ -91,10 +82,7 @@ export async function buildFaust(minify: boolean): Promise<FaustBuild> {
 	};
 	const controls: FaustControl[] = [];
 	collect(meta.ui, controls);
-	const result = await Bun.build({
-		entrypoints: [WORKLET_ENTRY],
-		target: "browser",
-		format: "esm",
+	const worklet = await bundleOne(WORKLET_ENTRY, "audio worklet", {
 		minify,
 		define: {
 			__FAUST__: JSON.stringify({
@@ -104,17 +92,7 @@ export async function buildFaust(minify: boolean): Promise<FaustBuild> {
 			}),
 		},
 	});
-	const out = result.outputs[0];
-	if (!result.success || !out) {
-		for (const log of result.logs) console.error(log);
-		throw new Error("audio worklet bundle failed");
-	}
-	return {
-		wasm: dsp.factory.code,
-		worklet: await out.text(),
-		controls,
-		size: meta.size,
-	};
+	return { wasm: dsp.factory.code, worklet: await worklet.text() };
 }
 
 let cached: { key: string; build: Promise<FaustBuild> } | null = null;

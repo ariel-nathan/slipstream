@@ -30,16 +30,15 @@ const noStore = (type: string) => ({
 	"cache-control": "no-store",
 });
 
-async function audio(kind: "worklet" | "wasm"): Promise<Response> {
+const JS = "text/javascript; charset=utf-8";
+
+/** A freshly built file, uncached; a failed build answers 500 with the error. */
+async function serveBuilt(
+	type: string,
+	build: () => Promise<BodyInit>,
+): Promise<Response> {
 	try {
-		const b = await devFaust();
-		return kind === "wasm"
-			? new Response(b.wasm as Uint8Array<ArrayBuffer>, {
-					headers: noStore("application/wasm"),
-				})
-			: new Response(b.worklet, {
-					headers: noStore("text/javascript; charset=utf-8"),
-				});
+		return new Response(await build(), { headers: noStore(type) });
 	} catch (e) {
 		console.error(e);
 		return new Response(String(e), { status: 500 });
@@ -51,8 +50,13 @@ const server = Bun.serve({
 	development: { hmr: true, console: true },
 	routes: {
 		"/": index,
-		"/audio/worklet.js": () => audio("worklet"),
-		"/audio/game.wasm": () => audio("wasm"),
+		"/audio/worklet.js": () =>
+			serveBuilt(JS, async () => (await devFaust()).worklet),
+		"/audio/game.wasm": () =>
+			serveBuilt(
+				"application/wasm",
+				async () => (await devFaust()).wasm as Uint8Array<ArrayBuffer>,
+			),
 		// Web app manifest and icons (generated; see scripts/pwa.ts).
 		...Object.fromEntries(
 			Object.entries(pwaFiles()).map(([path, f]) => [
@@ -60,15 +64,7 @@ const server = Bun.serve({
 				() => new Response(f.body, { headers: noStore(f.type) }),
 			]),
 		),
-		"/worker.js": async () => {
-			try {
-				return new Response(await buildWorker(false), {
-					headers: noStore("text/javascript; charset=utf-8"),
-				});
-			} catch (e) {
-				return new Response(String(e), { status: 500 });
-			}
-		},
+		"/worker.js": () => serveBuilt(JS, () => buildWorker(false)),
 	},
 });
 

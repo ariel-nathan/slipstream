@@ -6,7 +6,8 @@
  * schedule changes and one-shots on the context clock (works offline too).
  */
 
-interface FaustControl {
+/** One DSP control (scripts/faust.ts reads them from the compiled DSP). */
+export interface FaustControl {
 	name: string;
 	index: number;
 	init: number;

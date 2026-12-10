@@ -11,32 +11,44 @@ const dist = resolve(import.meta.dir, "../dist");
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
 
-const hashOf = (bytes: Uint8Array) =>
-	new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 10);
+/** Files written before the page bundle, with their sizes, for the log. */
+const written: [string, number][] = [];
+async function emit(name: string, body: Uint8Array | string): Promise<void> {
+	await Bun.write(`./dist/${name}`, body);
+	written.push([name, body.length]);
+}
+/** Writes `bytes` as `<prefix>-<content hash>.<ext>` and returns that name. */
+async function emitHashed(prefix: string, ext: string, bytes: Uint8Array) {
+	const hash = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+	const name = `${prefix}-${hash.slice(0, 10)}.${ext}`;
+	await emit(name, bytes);
+	return name;
+}
 
 // The solo-mode worker is bundled on its own (Bun's bundler does not follow
 // `new Worker(new URL(...))`), written next to the chunks under a content
 // hash, and its file name is baked into the page bundle.
 const worker = await buildWorker(true);
-const workerBytes = new Uint8Array(await worker.arrayBuffer());
-const workerFile = `worker-${hashOf(workerBytes)}.js`;
-await Bun.write(`./dist/${workerFile}`, workerBytes);
+const workerFile = await emitHashed(
+	"worker",
+	"js",
+	new Uint8Array(await worker.arrayBuffer()),
+);
 
 // Audio: the Faust DSP compiled to wasm plus its AudioWorklet processor,
 // hashed the same way and found through a define (src/client/audio/faust.ts).
 const faust = await buildFaust(true);
-const workletBytes = new TextEncoder().encode(faust.worklet);
 const audioFiles = {
-	worklet: `audio-${hashOf(workletBytes)}.js`,
-	wasm: `game-${hashOf(faust.wasm)}.wasm`,
+	worklet: await emitHashed(
+		"audio",
+		"js",
+		new TextEncoder().encode(faust.worklet),
+	),
+	wasm: await emitHashed("game", "wasm", faust.wasm),
 };
-await Bun.write(`./dist/${audioFiles.worklet}`, workletBytes);
-await Bun.write(`./dist/${audioFiles.wasm}`, faust.wasm);
 
 // Web app manifest and home-screen icons at fixed paths (linked at run time).
-const pwa = pwaFiles();
-for (const [path, f] of Object.entries(pwa))
-	await Bun.write(`./dist/${path}`, f.body);
+for (const [path, f] of Object.entries(pwaFiles())) await emit(path, f.body);
 
 const result = await Bun.build({
 	entrypoints: ["./index.html"],
@@ -68,12 +80,6 @@ if (!result.success) {
 	process.exit(1);
 }
 const kb = (n: number) => (n / 1024).toFixed(1).padStart(8);
-console.log(`${kb(workerBytes.length)} KB  dist/${workerFile}`);
-console.log(`${kb(workletBytes.length)} KB  dist/${audioFiles.worklet}`);
-console.log(`${kb(faust.wasm.length)} KB  dist/${audioFiles.wasm}`);
-for (const [path, f] of Object.entries(pwa))
-	console.log(
-		`${kb(typeof f.body === "string" ? f.body.length : f.body.byteLength)} KB  dist/${path}`,
-	);
+for (const [name, size] of written) console.log(`${kb(size)} KB  dist/${name}`);
 for (const out of result.outputs)
 	console.log(`${kb(out.size)} KB  ${out.path}`);
