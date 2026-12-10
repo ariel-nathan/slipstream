@@ -239,19 +239,15 @@ with { mk = ba.db2linear(7.2); };
 lvTyres = 3.2;
 lvBoost = 1.8;
 lvHits = 2.2;
-lvOut = 1.0;
 
 process = mixL, mixR : master : *(vol), *(vol) : lim(-1, 1), lim(-1, 1)
 with {
 	mono = playerEngine + tyres * lvTyres + air;
-	botLR = bots;
-	noteBus = notes;
-	noiseBus = noises;
-	ui = (noteBus : _, !) + (noiseBus : _, !);
-	wos = (noteBus : !, _) + (noiseBus : !, _);
+	ui = (notes : _, !) + (noises : _, !);
+	wos = (notes : !, _) + (noises : !, _);
 	shared = (bhit + rumble) * lvBoost + (impact + thunk) * lvHits + wos;
-	worldL = (mono + (botLR : _, !)) * duck + roarSide(roarSrc(8), 1) * lvBoost + shared;
-	worldR = (mono + (botLR : !, _)) * duck + roarSide(roarSrc(9), 1.13) * lvBoost + shared;
-	mixL = (worldL * world + ui) * lvOut;
-	mixR = (worldR * world + ui) * lvOut;
+	worldL = (mono + (bots : _, !)) * duck + roarSide(roarSrc(8), 1) * lvBoost + shared;
+	worldR = (mono + (bots : !, _)) * duck + roarSide(roarSrc(9), 1.13) * lvBoost + shared;
+	mixL = worldL * world + ui;
+	mixR = worldR * world + ui;
 };

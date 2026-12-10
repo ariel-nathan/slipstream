@@ -16,7 +16,6 @@ import {
 	type Drum,
 	type InstSpec,
 	type Layer,
-	type NoteEvent,
 	type Section,
 	type Song,
 	type Voice,
@@ -390,8 +389,10 @@ class Player {
 			if (!this.on(e.layer, lifted)) continue;
 			const vel = e.vel * (0.94 + 0.12 * this.rand());
 			if (isDrum(e.voice)) this.drum(e.voice, t, vel, step);
-			else if (!this.mute[e.voice])
-				this.note(e, root + e.note, t, e.len * dt, vel);
+			else if (!this.mute[e.voice]) {
+				const v = this.voices[e.voice as Voice];
+				this.osc(v.inst, v.input, root + e.note, t, e.len * dt, vel);
+			}
 		}
 	}
 
@@ -399,17 +400,6 @@ class Player {
 		if (layer === "base") return true;
 		if (layer === "final") return lifted;
 		return this.layers[layer];
-	}
-
-	private note(
-		e: NoteEvent,
-		midi: number,
-		t: number,
-		dur: number,
-		vel: number,
-	) {
-		const v = this.voices[e.voice as Voice];
-		this.osc(v.inst, v.input, midi, t, dur, vel);
 	}
 
 	private osc(
