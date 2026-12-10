@@ -22,7 +22,12 @@
  */
 import { podSpots } from "./items.ts";
 import { atan2, cos, hashInt, mod, sin } from "./math.ts";
-import { emptyTrackSample, projectInto, sampleTrack } from "./track.ts";
+import {
+	emptyTrackSample,
+	projectInto,
+	sampleIndex,
+	sampleTrack,
+} from "./track.ts";
 import type { Track, TrackProjection, TrackSample } from "./types.ts";
 
 /** Road width of the alley, wall to wall (m). */
@@ -313,10 +318,7 @@ function tryAlley(
 	const s0 = sPeak - lin;
 	const s1 = sPeak + lout;
 	const span = s1 - s0;
-	const idx = (s: number) => {
-		const i = Math.floor(mod(s, L) / sp);
-		return i >= n ? 0 : i;
-	};
+	const idx = (s: number) => sampleIndex(track, s);
 	// Straight road from before the fork to the corner, and after it to the join.
 	const calm = (from: number, to: number) => {
 		for (let s = from; s <= to; s += sp)

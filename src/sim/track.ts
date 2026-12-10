@@ -2000,6 +2000,12 @@ export function wrapS(track: Track, s: number): number {
 	return mod(s, track.length);
 }
 
+/** Index of the sample at or before arc length s (wrapped). */
+export function sampleIndex(track: Track, s: number): number {
+	const i = Math.floor(mod(s, track.length) / track.spacing);
+	return i >= track.count ? 0 : i;
+}
+
 /** Signed shortest arc distance from a to b, in (-L/2, L/2]. */
 export function deltaS(track: Track, a: number, b: number): number {
 	const L = track.length;

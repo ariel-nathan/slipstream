@@ -29,7 +29,7 @@ import {
 	sin,
 	wrapAngle,
 } from "./math.ts";
-import { deltaS, emptyTrackSample, sampleTrack } from "./track.ts";
+import { deltaS, emptyTrackSample, sampleIndex, sampleTrack } from "./track.ts";
 import { SPEC_TRAM_STEP } from "./trackcode.ts";
 import { GRAVITY, VMAX } from "./tuning.ts";
 import {
@@ -229,10 +229,8 @@ export function expandFeatures(
 	pins: readonly FeaturePin[],
 ): TrackFeature[] {
 	const L = track.length;
-	const half = (s: number) => {
-		const i = Math.floor(mod(s, L) / track.spacing);
-		return (track.width[i >= track.count ? 0 : i] as number) / 2;
-	};
+	const half = (s: number) =>
+		(track.width[sampleIndex(track, s)] as number) / 2;
 	const out: TrackFeature[] = [];
 	const add = (f: Partial<TrackFeature> & { kind: number; s: number }) => {
 		out.push({
@@ -359,10 +357,7 @@ export function placeFeatures(track: Track, rng: () => number): FeaturePin[] {
 	const L = track.length;
 	const n = track.count;
 	const sp = track.spacing;
-	const idx = (s: number) => {
-		const i = Math.floor(mod(s, L) / sp);
-		return i >= n ? 0 : i;
-	};
+	const idx = (s: number) => sampleIndex(track, s);
 	const half = (s: number) => (track.width[idx(s)] as number) / 2;
 	/** Sharpest bend between s + a and s + b. */
 	const maxK = (s: number, a: number, b: number) => {
@@ -531,13 +526,9 @@ function placeStreetFurniture(
 	take: (a: number, b: number, gap?: number) => boolean,
 	pin: (kind: number, s: number, lat: number, param?: number) => void,
 ): void {
-	const L = track.length;
 	const n = track.count;
 	const sp = track.spacing;
-	const idx = (s: number) => {
-		const i = Math.floor(mod(s, L) / sp);
-		return i >= n ? 0 : i;
-	};
+	const idx = (s: number) => sampleIndex(track, s);
 	const half = (s: number) => (track.width[idx(s)] as number) / 2;
 	const calm = (s: number, a: number, b: number, lim: number) => {
 		for (let d = a; d <= b; d += sp)
@@ -599,10 +590,7 @@ function placeTrams(
 	const sp = track.spacing;
 	const P = track.position;
 	const W = track.width;
-	const idx = (s: number) => {
-		const i = Math.floor(mod(s, L) / sp);
-		return i >= n ? 0 : i;
-	};
+	const idx = (s: number) => sampleIndex(track, s);
 	const straight = (s: number) => {
 		for (let d = -TRAM_STRAIGHT; d <= TRAM_STRAIGHT; d += sp)
 			if (Math.abs(track.curvature[idx(s + d)] as number) > 1 / 200)

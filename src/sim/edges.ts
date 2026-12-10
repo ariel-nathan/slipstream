@@ -17,6 +17,7 @@
 import { Feature, trackFeatures } from "./features.ts";
 import { podSpots } from "./items.ts";
 import { mod } from "./math.ts";
+import { sampleIndex } from "./track.ts";
 import type { Track } from "./types.ts";
 
 /** Bits of openEdges(track)[i]: that side of sample i has no barrier. */
@@ -66,10 +67,7 @@ function buildEdges(track: Track): Uint8Array {
 	const n = track.count;
 	const sp = track.spacing;
 	const L = track.length;
-	const idx = (s: number) => {
-		const i = Math.floor(mod(s, L) / sp);
-		return i >= n ? 0 : i;
-	};
+	const idx = (s: number) => sampleIndex(track, s);
 	// Widely smoothed curvature: a corner, not a wiggle.
 	const r = Math.max(1, Math.round(12 / sp));
 	const k = new Float64Array(n);
