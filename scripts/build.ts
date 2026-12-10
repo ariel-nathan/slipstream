@@ -38,6 +38,18 @@ const pwa = pwaFiles();
 for (const [path, f] of Object.entries(pwa))
 	await Bun.write(`./dist/${path}`, f.body);
 
+// A few three.js addons (BufferGeometryUtils, CSMFrustum) import bare
+// "three", whose build adds the classic WebGLRenderer (~150 KB minified) to
+// the bundle next to the WebGPU one the game uses. "three/webgpu" exports the
+// same core classes (both re-export build/three.core.js), so point them there.
+const threeWebGpu: Bun.BunPlugin = {
+	name: "three-webgpu",
+	setup(build) {
+		const webgpu = Bun.resolveSync("three/webgpu", import.meta.dir);
+		build.onResolve({ filter: /^three$/ }, () => ({ path: webgpu }));
+	},
+};
+
 const result = await Bun.build({
 	entrypoints: ["./index.html"],
 	outdir: "./dist",
@@ -47,6 +59,7 @@ const result = await Bun.build({
 	sourcemap: "external",
 	target: "browser",
 	splitting: true,
+	plugins: [threeWebGpu],
 	define: {
 		__SLIPSTREAM_WORKER__: JSON.stringify(workerFile),
 		__SLIPSTREAM_AUDIO__: JSON.stringify(audioFiles),
