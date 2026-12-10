@@ -24,7 +24,7 @@ import {
 	Text,
 } from "./dom.ts";
 import { kartColor } from "./minimap.ts";
-import { defaultFocus, usable } from "./nav.ts";
+import { defaultFocus, entry, usable } from "./nav.ts";
 import { RULE_INFO, SPEED_CLASS_NOTE, TIME_NOTE } from "./rulehud.ts";
 import { type BoolKey, cleanName, type Settings } from "./settings.ts";
 
@@ -425,10 +425,7 @@ export class SettingsScreen extends Screen {
 		const first = this.el.querySelector<HTMLElement>(
 			".rows button, .rows input",
 		);
-		const group = first?.closest('[role="radiogroup"]');
-		const target =
-			group?.querySelector<HTMLElement>('[aria-checked="true"]') ?? first;
-		target?.focus({ preventScroll: true });
+		if (first) entry(first).focus({ preventScroll: true });
 	}
 
 	setGraphicsNote(text: string): void {

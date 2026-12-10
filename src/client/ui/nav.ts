@@ -31,6 +31,32 @@ export function defaultFocus(root: HTMLElement): HTMLElement | null {
 	return primaryOf(root) ?? focusables(root)[0] ?? null;
 }
 
+/** Entering a radio group lands on its checked radio. */
+export function entry(el: HTMLElement): HTMLElement {
+	return (
+		el
+			.closest('[role="radiogroup"]')
+			?.querySelector<HTMLElement>('[aria-checked="true"]') ?? el
+	);
+}
+
+/** The element of `list` whose box has the smallest `dist` (first on ties). */
+function nearest(
+	list: HTMLElement[],
+	dist: (b: DOMRect) => number,
+): HTMLElement | null {
+	let pick: HTMLElement | null = null;
+	let best = Infinity;
+	for (const el of list) {
+		const d = dist(el.getBoundingClientRect());
+		if (d < best) {
+			best = d;
+			pick = el;
+		}
+	}
+	return pick;
+}
+
 /**
  * Keeps keyboard/gamepad focus on the screen when the focused control hides,
  * disables or removes itself (a chip that hides once pressed, a button that
@@ -70,20 +96,9 @@ export class FocusKeeper {
 		if (!r) return;
 		const cx = r.left + r.width / 2;
 		const cy = r.top + r.height / 2;
-		let pick: HTMLElement | null = null;
-		let best = Infinity;
-		for (const el of focusables(screen)) {
-			const b = el.getBoundingClientRect();
-			const d = Math.hypot(
-				b.left + b.width / 2 - cx,
-				b.top + b.height / 2 - cy,
-			);
-			if (d < best) {
-				best = d;
-				pick = el;
-			}
-		}
-		pick?.focus({ preventScroll: true });
+		nearest(focusables(screen), (b) =>
+			Math.hypot(b.left + b.width / 2 - cx, b.top + b.height / 2 - cy),
+		)?.focus({ preventScroll: true });
 	}
 }
 
@@ -155,19 +170,11 @@ export function navigate(root: HTMLElement, action: MenuAction): boolean {
 		const next =
 			rows[rows.indexOf(row as HTMLElement) + (action === "up" ? -1 : 1)];
 		if (next) {
-			let pick: HTMLElement | null = null;
-			let best = Infinity;
-			for (const el of list) {
-				if (!next.contains(el)) continue;
-				const b = el.getBoundingClientRect();
-				const d = Math.abs(b.left + b.width / 2 - cx);
-				if (d < best) {
-					best = d;
-					pick = el;
-				}
-			}
-			const g = pick?.closest('[role="radiogroup"]');
-			(g?.querySelector<HTMLElement>('[aria-checked="true"]') ?? pick)?.focus();
+			const pick = nearest(
+				list.filter((el) => next.contains(el)),
+				(b) => Math.abs(b.left + b.width / 2 - cx),
+			);
+			if (pick) entry(pick).focus();
 			return true;
 		}
 	}
@@ -179,13 +186,12 @@ export function navigate(root: HTMLElement, action: MenuAction): boolean {
 				: action === "left"
 					? [-1, 0]
 					: [1, 0];
+	// Radios in the same group are reached with left/right only.
+	const ownGroup = cur.closest('[role="radiogroup"]');
 	let best: HTMLElement | null = null;
 	let bestScore = Infinity;
 	for (const el of list) {
-		if (el === cur || cur.contains(el)) continue;
-		// Radios in the same group are reached with left/right only.
-		const g = cur.closest('[role="radiogroup"]');
-		if (g?.contains(el)) continue;
+		if (el === cur || cur.contains(el) || ownGroup?.contains(el)) continue;
 		const b = el.getBoundingClientRect();
 		const dx = b.left + b.width / 2 - cx;
 		const dy = b.top + b.height / 2 - cy;
@@ -208,15 +214,7 @@ export function navigate(root: HTMLElement, action: MenuAction): boolean {
 			best = el;
 		}
 	}
-	if (best) {
-		// Prefer the checked radio when entering a group.
-		const g = best.closest('[role="radiogroup"]');
-		const target =
-			(g?.querySelector<HTMLElement>(
-				'[aria-checked="true"]',
-			) as HTMLElement | null) ?? best;
-		target.focus();
-		return true;
-	}
-	return false;
+	if (!best) return false;
+	entry(best).focus();
+	return true;
 }
