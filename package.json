@@ -8,6 +8,8 @@
 		"cloud:migrate": "bun scripts/wrangler.ts d1 migrations apply slipstream --local",
 		"cloud:typecheck": "tsc --noEmit -p cloud",
 		"build": "bun scripts/build.ts",
+		"site:preview": "bun scripts/site.ts preview",
+		"site:deploy": "bun scripts/site.ts deploy",
 		"check": "biome check . && tsc --noEmit && tsc --noEmit -p cloud",
 		"fix": "biome check --write .",
 		"typecheck": "tsc --noEmit",

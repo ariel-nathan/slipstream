@@ -5,6 +5,7 @@ import {
 	seedLabel,
 	TIME_NAMES,
 } from "../../sim/index.ts";
+import { SOLO } from "../edition.ts";
 import type { Action } from "../input/bindings.ts";
 import { actionGlyph, menuGlyph, steerGlyphs } from "../input/glyphs.ts";
 import type { Device } from "../input/index.ts";
@@ -148,6 +149,11 @@ export class TitleScreen extends Screen {
 			),
 			this.hint,
 		);
+		if (SOLO) {
+			// Single-player site: online stays in view, dimmed, as coming soon.
+			this.online.classList.add("btn-soon");
+			this.online.append(h("span", "btn-tag", "Soon"));
+		}
 		this.share.addEventListener("click", () => {
 			void navigator.clipboard?.writeText(location.href).then(
 				() => this.flashShare("Copied"),
