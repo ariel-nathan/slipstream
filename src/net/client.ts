@@ -528,11 +528,7 @@ export class NetClient {
 			this.code = race.code ?? null;
 			this.track = loadTrack(race.seed, this.code);
 		}
-		this.world = createWorld(this.track, race.kartCount, {
-			items: race.items,
-			laps: race.laps,
-			rules: race.rules,
-		});
+		this.world = this.freshWorld();
 		this.worlds.fill(undefined);
 		this.remoteInputs = Array.from({ length: race.kartCount }, () => ({
 			...NEUTRAL_INPUT,
@@ -569,18 +565,28 @@ export class NetClient {
 				: w.tick >= PREVIEW_MAX_TICKS;
 		if (!over) return;
 		const frac = Math.max(0, this.tickF - w.tick);
-		this.world = createWorld(this.track, this.kartCount, {
-			items: this.raceItems,
-			laps: this.raceLaps,
-			rules: this.raceRules,
-		});
-		this.worlds.fill(undefined);
-		this.storeHistory(this.world);
-		for (const o of this.offsets) o.x = o.y = o.z = o.yaw = 0;
+		this.restartFrom(this.freshWorld());
 		this.tickF = frac;
 		this.drain = 0;
 		this.follow = 0;
 		this.outPrev = this.outCurr = null;
+	}
+
+	/** The current race's world at tick 0. */
+	private freshWorld(): World {
+		return createWorld(this.track, this.kartCount, {
+			items: this.raceItems,
+			laps: this.raceLaps,
+			rules: this.raceRules,
+		});
+	}
+
+	/** Drop the history and smoothing and go on from `w`. */
+	private restartFrom(w: World): void {
+		this.world = w;
+		this.worlds.fill(undefined);
+		this.storeHistory(w);
+		for (const o of this.offsets) o.x = o.y = o.z = o.yaw = 0;
 	}
 
 	/**
@@ -651,10 +657,7 @@ export class NetClient {
 			// the server's state and re-place our clock.
 			const adopted = this.decodeSnapshot(s);
 			if (!adopted) return;
-			this.world = adopted;
-			this.worlds.fill(undefined);
-			this.storeHistory(this.world);
-			for (const o of this.offsets) o.x = o.y = o.z = o.yaw = 0;
+			this.restartFrom(adopted);
 			this.resync(s.tick, Math.max(0, this.now() - this.pendingAt));
 			this.synced = true;
 			this.stats.adopts++;
