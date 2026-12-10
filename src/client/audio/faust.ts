@@ -6,28 +6,9 @@
  * are exact). See game.dsp for what each sound is made of.
  */
 
-import { type ItemSound, itemSound } from "./items.ts";
-import type { NoiseFilter, Synth, Wave } from "./score.ts";
-import * as score from "./score.ts";
-import {
-	type AudioFrame,
-	assignBots,
-	type Backend,
-	BOT_VOICES,
-	clamp01,
-	DRIFT_HIT,
-	F_IDLE,
-	F_TOP,
-	gearFor,
-	gearRpm,
-	type ImpactKind,
-	MIX,
-	nextGear,
-	placeKart,
-	SQUEAL,
-	type StartResult,
-	TOP_SPEED,
-} from "./shared.ts";
+import { BaseAudio, type BotState, type EngineState } from "./backend.ts";
+import type { NoiseFilter, Wave } from "./score.ts";
+import { MIX } from "./shared.ts";
 
 declare const __SLIPSTREAM_AUDIO__:
 	| { worklet: string; wasm: string }
@@ -74,28 +55,12 @@ const FILTER_MODE: Record<NoiseFilter, number> = {
 	lowpass: 2,
 };
 
-export class FaustAudio implements Backend, Synth {
+export class FaustAudio extends BaseAudio {
 	private node: AudioWorkletNode;
 	private p: Map<string, AudioParam>;
 	private counters = new Map<string, number>();
 	private calmOn = false;
-
-	private lastT = 0;
-	private engineOn = 0;
-	private gear = 0;
-	private surge = 0;
-	private sqJit = 0;
 	private shiftAt = -1;
-	private prevLevel = 0;
-	private lastLevel = 0;
-	private prevDrift = 0;
-	private prevBoost = false;
-	private prevBump = 0;
-	private lastBumpAt = -1;
-	private pendingStart: { result: "perfect" | "good"; at: number } | null =
-		null;
-	private botKarts: number[] = new Array(BOT_VOICES).fill(-1);
-	private botDist: number[] = new Array(BOT_VOICES).fill(0);
 	private nextNote = 0;
 	private nextNoise = 0;
 
@@ -119,10 +84,8 @@ export class FaustAudio implements Backend, Synth {
 	/** The processor failed on the audio thread (the node is silent now). */
 	onError: () => void = () => {};
 
-	private constructor(
-		private ctx: BaseAudioContext,
-		node: AudioWorkletNode,
-	) {
+	private constructor(ctx: BaseAudioContext, node: AudioWorkletNode) {
+		super(ctx);
 		this.node = node;
 		this.p = node.parameters as unknown as Map<string, AudioParam>;
 		for (const name of ["vol", "world", "rpm", "slip", "boost", "nt0", "zt0"])
@@ -136,14 +99,6 @@ export class FaustAudio implements Backend, Synth {
 	set calm(on: boolean) {
 		this.calmOn = on;
 		this.set("calm", on ? 1 : 0, this.ctx.currentTime);
-	}
-
-	get ready(): boolean {
-		return this.ctx.state === "running";
-	}
-
-	get now(): number {
-		return this.ctx.currentTime + 0.005;
 	}
 
 	/** Disconnect (used if the backend is swapped out). */
@@ -180,138 +135,66 @@ export class FaustAudio implements Backend, Synth {
 		this.glide("world", mix, this.ctx.currentTime, 0.12);
 	}
 
-	/** Per-frame continuous update: only AudioParam targets. */
-	update(f: AudioFrame): void {
-		if (!this.ready) return;
-		const t = this.ctx.currentTime;
-		const dt = Math.min(0.1, Math.max(0.001, t - this.lastT));
-		this.lastT = t;
-		const p = f.player;
-		const tc = 0.035;
-
-		// ---- Player engine
-		this.engineOn += ((p ? 1 : 0) - this.engineOn) * 0.1;
-		const speed = p ? p.speed : 0;
-		const boost = p?.boosting === true;
-		const load = boost ? 1 : p ? clamp01((f.throttle - 0.15) / 0.85) : 0;
-		const s = speed / TOP_SPEED;
-		const prevGear = this.gear;
-		this.gear = nextGear(s, this.gear);
-		if (p && this.gear > prevGear) this.shiftAt = t;
-		let rpm = gearRpm(s, this.gear);
-		rpm += 0.3 * load * Math.max(0, 1 - s * 6); // blipping on the spot
-		const rpmC = Math.min(1, rpm);
-		this.surge +=
-			((boost ? 1 : 0) - this.surge) *
-			(1 - Math.exp(-dt / (boost ? 0.06 : 0.45)));
+	protected engine(t: number, e: EngineState): void {
+		if (e.shifted) this.shiftAt = t;
 		// Soft shift: a quick breath out of the engine.
 		const shift = 1 - 0.45 * Math.exp(-Math.max(0, t - this.shiftAt) / 0.05);
-		this.glide("rpm", rpm, t, tc);
-		this.glide("load", load, t, 0.06);
-		this.glide("surge", this.surge, t, 0.02);
+		this.glide("rpm", e.rpm, t, 0.035);
+		this.glide("load", e.load, t, 0.06);
+		this.glide("surge", e.surge, t, 0.02);
 		this.glide(
 			"eng",
-			this.engineOn *
+			e.on *
 				MIX.engine *
 				0.8 *
 				shift *
-				(0.55 + 0.25 * load + 0.2 * rpmC + 0.2 * this.surge),
+				(0.55 + 0.25 * e.load + 0.2 * e.rpmC + 0.2 * e.surge),
 			t,
 			0.04,
 		);
+	}
 
-		// ---- Tyres
-		const drifting = p !== null && p.drift !== 0 && speed > 5 && !p.air;
-		const level = p ? Math.max(0, Math.min(3, p.driftLevel | 0)) : 0;
-		this.sqJit = (this.sqJit + (Math.random() - 0.5) * 0.012) * 0.9;
-		this.glide(
-			"sqf",
-			(SQUEAL[level] as number) * (1 + this.sqJit) + speed * 3,
-			t,
-			0.04,
-		);
+	protected tyres(
+		t: number,
+		speed: number,
+		sq: number,
+		level: number,
+		amt: number,
+		drifting: boolean,
+	): void {
+		this.glide("sqf", sq, t, 0.04);
 		this.glide("sqlvl", level, t, 0.1);
 		this.glide("speed", speed, t, 0.1);
-		const amt = drifting ? 0.75 * Math.min(1, 0.45 + speed / 40) : 0;
 		this.glide("slip", amt * MIX.drift, t, drifting ? 0.05 : 0.08);
-
-		// ---- Air
-		this.glide(
-			"air",
-			this.engineOn * MIX.air * 0.22 * Math.min(1.3, s) ** 2,
-			t,
-			0.2,
-		);
-
-		// ---- Edge events
-		if (p) {
-			if (level > this.prevLevel && level > 0) this.chime(level);
-			const released =
-				this.prevDrift !== 0 && p.drift === 0 && this.lastLevel >= 1;
-			if (boost && (!this.prevBoost || released)) {
-				let g = 0.7;
-				if (released) g = DRIFT_HIT[this.lastLevel] ?? 0.7;
-				else if (this.pendingStart && t - this.pendingStart.at < 0.6)
-					g = this.pendingStart.result === "perfect" ? 0.9 : 0.62;
-				this.pendingStart = null;
-				this.boostHit(g);
-			} else if (!boost && this.prevBoost) this.set("boosting", 0, this.now);
-			if (p.bump > 0.5 && this.prevBump <= 0.5 && t - this.lastBumpAt > 0.15) {
-				this.lastBumpAt = t;
-				this.thunk(p.bump);
-			}
-			this.prevBump = p.bump;
-			this.lastLevel = p.drift !== 0 ? level : 0;
-			this.prevDrift = p.drift;
-		} else if (this.prevBoost) this.set("boosting", 0, this.now);
-		this.prevLevel = level;
-		this.prevBoost = boost;
-
-		this.updateBots(f, t, dt);
 	}
 
-	private updateBots(f: AudioFrame, t: number, dt: number) {
-		const L = f.listener;
-		const before = [...this.botKarts];
-		assignBots(f, this.botKarts);
-		for (let i = 0; i < BOT_VOICES; i++) {
-			const ki = this.botKarts[i] as number;
-			const k = ki >= 0 ? f.karts[ki] : undefined;
-			if (!k || !L) {
-				this.glide(`bg${i}`, 0, t, 0.1);
-				continue;
-			}
-			const { pan, dist: d } = placeKart(L, k);
-			const vr = before[i] === ki ? (d - (this.botDist[i] as number)) / dt : 0;
-			this.botDist[i] = d;
-			const dop = 1 - Math.max(-0.06, Math.min(0.06, vr / 160));
-			const s = k.speed / TOP_SPEED;
-			const rpm = gearRpm(s, gearFor(s));
-			const detune = 1 + (((k.id * 37) % 11) - 5) * 0.012;
-			this.glide(
-				`bf${i}`,
-				(F_IDLE + rpm * (F_TOP - F_IDLE)) * detune * dop,
-				t,
-				0.06,
-			);
-			this.glide(`bc${i}`, 170 + 650 / (1 + d / 14), t, 0.08);
-			this.glide(`bp${i}`, pan, t, 0.05);
-			const g = (0.42 / (1 + d / 8) ** 1.4) * (k.speed > 0.5 ? 1 : 0.4);
-			this.glide(`bg${i}`, g * MIX.bots * 3.6, t, 0.08);
+	protected air(t: number, level: number): void {
+		this.glide("air", level, t, 0.2);
+	}
+
+	protected bot(i: number, t: number, b: BotState | null): void {
+		if (!b) {
+			this.glide(`bg${i}`, 0, t, 0.1);
+			return;
 		}
+		this.glide(`bf${i}`, b.freq, t, 0.06);
+		this.glide(`bc${i}`, b.cutoff, t, 0.08);
+		this.glide(`bp${i}`, b.pan, t, 0.05);
+		this.glide(`bg${i}`, b.gain * MIX.bots * 3.6, t, 0.08);
 	}
 
-	/**
-	 * Boost hit, strength g (0.5 drift1 … 1 drift3): transient, sub thump,
-	 * whoosh and roar, and the in-DSP duck of everything else.
-	 */
-	private boostHit(g: number) {
+	/** Transient, sub thump, whoosh and roar, and the in-DSP duck. */
+	protected boostHit(g: number): void {
 		const at = this.now;
 		const depth = (1 - MIX.duck) * (this.calmOn ? 0.5 : 1) * (0.6 + 0.4 * g);
 		this.set("boostg", g * MIX.boost, at);
 		this.set("bduck", depth, at);
 		this.set("boosting", 1, at);
 		this.fire("boost", at);
+	}
+
+	protected boostEnd(): void {
+		this.set("boosting", 0, this.now);
 	}
 
 	// ---- Synth (voice pools) ------------------------------------------------
@@ -364,70 +247,17 @@ export class FaustAudio implements Backend, Synth {
 
 	// ---- One-shots ----------------------------------------------------------
 
-	countdownBeep(): void {
-		if (this.ready) score.countdownBeep(this);
-	}
-
-	goTone(): void {
-		if (this.ready) score.goTone(this);
-	}
-
-	chime(level: number): void {
-		if (this.ready) score.chime(this, level, this.calm);
-	}
-
-	thunk(bump: number): void {
-		if (!this.ready) return;
+	protected thump(s: number): void {
 		const at = this.now;
-		this.set("thunks", Math.min(1, bump / 12) * (this.calmOn ? 0.7 : 1), at);
+		this.set("thunks", s, at);
 		this.fire("thunk", at);
 	}
 
-	/**
-	 * Impact-frame layer (skipped in calm mode by the caller). For boosts the
-	 * body comes from the boost hit on the same frame, so this only adds
-	 * sparkle; bumps and the finish get the DSP's click / crack / thwack.
-	 */
-	impact(kind: ImpactKind): void {
-		if (!this.ready) return;
-		if (kind === "drift2" || kind === "drift3" || kind === "start") {
-			score.sparkle(this, kind);
-			return;
-		}
+	/** The DSP's click / crack / thwack. */
+	protected impactBody(kind: "bump" | "finish", g: number): void {
 		const at = this.now;
-		this.set("impg", kind === "finish" ? 1 : 0.8, at);
+		this.set("impg", g, at);
 		this.set("impf", kind === "bump" ? 150 : 210, at);
 		this.fire("imp", at);
-		if (kind === "finish") score.sparkle(this, "finish");
-	}
-
-	start(result: StartResult): void {
-		if (!this.ready) return;
-		if (result !== "stall") this.pendingStart = { result, at: this.now };
-		score.startChime(this, result);
-	}
-
-	lap(final: boolean): void {
-		if (this.ready) score.lap(this, final);
-	}
-
-	finish(place: number): void {
-		if (this.ready) score.finish(this, place);
-	}
-
-	click(): void {
-		if (this.ready) score.click(this);
-	}
-
-	confirm(): void {
-		if (this.ready) score.confirm(this);
-	}
-
-	back(): void {
-		if (this.ready) score.back(this);
-	}
-
-	item(kind: ItemSound, gain = 1): void {
-		if (this.ready) itemSound(this, kind, gain, this.calm);
 	}
 }

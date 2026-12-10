@@ -157,24 +157,18 @@ export class MatchmakerDO extends DurableObject<Env> {
 			Date.now() - STALE_MS,
 		);
 		return this.sql
-			.exec<{
-				code: string;
-				players: number;
-				reserved: number;
-				capacity: number;
-				seed: number;
-				phase: string;
-			}>(
-				"SELECT code, players, reserved, capacity, seed, phase FROM casual ORDER BY players DESC, code",
+			.exec<Pick<PublicRoom, keyof PublicRoom>>(
+				"SELECT code, players, capacity, seed, phase FROM casual ORDER BY players DESC, code",
 			)
-			.toArray()
-			.map((r) => ({
-				code: r.code,
-				players: r.players,
-				capacity: r.capacity,
-				seed: r.seed,
-				phase: r.phase,
-			}));
+			.toArray();
+	}
+
+	/** Set up room `init.code`'s Durable Object (RoomDO /init). */
+	private initRoom(init: RoomInit): Promise<Response> {
+		return roomStub(this.env, init.code).fetch("https://room/init", {
+			method: "POST",
+			body: JSON.stringify(init),
+		});
 	}
 
 	/**
@@ -230,10 +224,7 @@ export class MatchmakerDO extends DurableObject<Env> {
 			karts: MAX_KARTS,
 			items: true,
 		};
-		const res = await roomStub(this.env, code).fetch("https://room/init", {
-			method: "POST",
-			body: JSON.stringify(init),
-		});
+		const res = await this.initRoom(init);
 		if (!res.ok) throw new Error(`room init failed: ${res.status}`);
 		this.sql.exec(
 			"INSERT INTO casual (code, players, reserved, capacity, seed, phase, updated) VALUES (?, 0, 1, ?, ?, 'lobby', ?)",
@@ -391,10 +382,7 @@ export class MatchmakerDO extends DurableObject<Env> {
 			expected: players,
 			matched: players,
 		};
-		const res = await roomStub(this.env, code).fetch("https://room/init", {
-			method: "POST",
-			body: JSON.stringify(init),
-		});
+		const res = await this.initRoom(init);
 		if (res.ok)
 			for (const p of players)
 				this.sql.exec(

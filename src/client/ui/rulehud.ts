@@ -91,6 +91,18 @@ export interface RuleHudState {
 	device: Device;
 }
 
+/** A labelled bar meter (slipstream, neon): shown by `on`, filled by `fill`. */
+function meter(cls: string, label: string) {
+	const bar = h("i", "rh-fill");
+	const el = h(
+		"div",
+		`rh-meter ${cls}`,
+		h("span", "rh-lbl", label),
+		h("span", "rh-bar", bar),
+	);
+	return { el, on: new Flag(el, "on"), fill: new Prop(bar, "--f") };
+}
+
 export class RuleHud {
 	readonly el: HTMLDivElement;
 	private badge: Text;
@@ -99,10 +111,8 @@ export class RuleHud {
 	private sparksOn: Flag;
 	private sparksN: Text;
 	private sparksFill: Prop;
-	private draftOn: Flag;
-	private draftFill: Prop;
-	private glowOn: Flag;
-	private glowFill: Prop;
+	private draft = meter("draft", "Slipstream");
+	private glow = meter("glow", "Neon");
 	private surgeEl: HTMLElement;
 	private surgeOn: Flag;
 	private shieldOn: Flag;
@@ -125,20 +135,6 @@ export class RuleHud {
 			h("span", "rh-gem", "◆"),
 			sparksN,
 			h("span", "rh-bar", sparksBar),
-		);
-		const draftBar = h("i", "rh-fill");
-		const draft = h(
-			"div",
-			"rh-meter draft",
-			h("span", "rh-lbl", "Slipstream"),
-			h("span", "rh-bar", draftBar),
-		);
-		const glowBar = h("i", "rh-fill");
-		const glow = h(
-			"div",
-			"rh-meter glow",
-			h("span", "rh-lbl", "Neon"),
-			h("span", "rh-bar", glowBar),
 		);
 		const cells: HTMLElement[] = [];
 		for (let i = 0; i < SURGE_CELLS; i++) {
@@ -174,8 +170,8 @@ export class RuleHud {
 			"rulehud",
 			badge,
 			this.sparksEl,
-			draft,
-			glow,
+			this.draft.el,
+			this.glow.el,
 			this.surgeEl,
 		);
 		this.surgeOn = new Flag(this.surgeEl, "on");
@@ -185,10 +181,6 @@ export class RuleHud {
 		this.sparksOn = new Flag(this.sparksEl, "on");
 		this.sparksN = new Text(sparksN);
 		this.sparksFill = new Prop(sparksBar, "--f");
-		this.draftOn = new Flag(draft, "on");
-		this.draftFill = new Prop(draftBar, "--f");
-		this.glowOn = new Flag(glow, "on");
-		this.glowFill = new Prop(glowBar, "--f");
 	}
 
 	reset(): void {
@@ -217,12 +209,12 @@ export class RuleHud {
 		}
 
 		const d = r.draft ? s.draft / DRAFT_CHARGE_TICKS : 0;
-		this.draftOn.set(d > 0.04);
-		this.draftFill.set(d.toFixed(3));
+		this.draft.on.set(d > 0.04);
+		this.draft.fill.set(d.toFixed(3));
 
 		const g = r.neon && s.night ? s.glow / NEON_CHARGE : 0;
-		this.glowOn.set(g > 0.04);
-		this.glowFill.set(g.toFixed(3));
+		this.glow.on.set(g > 0.04);
+		this.glow.fill.set(g.toFixed(3));
 
 		this.surgeOn.set(r.surge);
 		if (r.surge) {

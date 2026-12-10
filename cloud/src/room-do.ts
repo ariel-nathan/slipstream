@@ -509,8 +509,8 @@ interface SocketConnection extends Connection {
  */
 function socketConnection(
 	ws: WebSocket,
-	held = false,
-	onDelivered: () => void = () => {},
+	held: boolean,
+	onDelivered: () => void,
 ): SocketConnection {
 	let handler: ((data: Uint8Array, reliable: boolean) => void) | null = null;
 	const early: Uint8Array[] = [];

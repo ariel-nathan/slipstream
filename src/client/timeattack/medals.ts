@@ -12,7 +12,6 @@ import {
 import { generateTrack } from "../../sim/index.ts";
 
 export interface MedalInfo {
-	seed: number;
 	medals: MedalTimes;
 	/** simVersion() (the board key's version part). */
 	version: string;
@@ -22,11 +21,7 @@ const cache = new Map<number, Promise<MedalInfo>>();
 const TIMEOUT_MS = 8000;
 
 function inPage(seed: number): MedalInfo {
-	return {
-		seed,
-		medals: medalTimes(generateTrack(seed)),
-		version: simVersion(),
-	};
+	return { medals: medalTimes(generateTrack(seed)), version: simVersion() };
 }
 
 async function inWorker(seed: number): Promise<MedalInfo> {
@@ -39,11 +34,14 @@ async function inWorker(seed: number): Promise<MedalInfo> {
 				TIMEOUT_MS,
 			);
 			worker.addEventListener("message", (e: MessageEvent) => {
-				const m = e.data as Partial<MedalInfo> & { type?: string };
+				const m = e.data as Partial<MedalInfo> & {
+					type?: string;
+					seed?: number;
+				};
 				if (m?.type !== "medals" || m.seed !== seed || !m.medals || !m.version)
 					return;
 				clearTimeout(timer);
-				resolve({ seed, medals: m.medals, version: m.version });
+				resolve({ medals: m.medals, version: m.version });
 			});
 			worker.addEventListener("error", (e) => {
 				e.preventDefault();

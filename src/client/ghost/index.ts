@@ -5,8 +5,11 @@
  * Client-side only: it reads sim frames and never feeds anything back.
  */
 import {
+	emptyKartView,
 	isDefaultRules,
 	type KartState,
+	type KartView,
+	lerpAngle,
 	TICK_RATE,
 	type Track,
 	type World,
@@ -22,14 +25,6 @@ const MAX_GAP = 20;
 const END_FADE = 0.6;
 /** Consecutive samples further apart than this are a respawn: no blending. */
 const JUMP = 12;
-const TAU = Math.PI * 2;
-
-function angleLerp(a: number, b: number, t: number): number {
-	let d = (b - a) % TAU;
-	if (d > Math.PI) d -= TAU;
-	if (d < -Math.PI) d += TAU;
-	return a + d * t;
-}
 
 /** Raw per-tick poses of the lap being driven. */
 class Recording {
@@ -79,7 +74,7 @@ class Recording {
 				const vb = p[b + f] as number;
 				poses[out + f] =
 					f === Pose.yaw
-						? angleLerp(va, vb, u)
+						? lerpAngle(va, vb, u)
 						: f === Pose.drift
 							? u < 0.5
 								? va
@@ -91,6 +86,42 @@ class Recording {
 	}
 }
 
+/** A ghost pose to draw; also a KartView so interpolateKart can fill it. */
+export function ghostView(): GhostView & KartView {
+	return { ...emptyKartView(), opacity: 0 };
+}
+
+/** HUD row with a live split ("Ghost −0.42"); place it under the timers. */
+export class SplitRow {
+	readonly el: HTMLDivElement;
+	readonly on: Flag;
+	private value: Text;
+	private ahead: Flag;
+
+	constructor(label: string) {
+		const v = h("span", "v");
+		this.el = h("div", "sub ghost-split", h("span", "lbl", label), v);
+		this.value = new Text(v);
+		this.on = new Flag(this.el, "on");
+		this.ahead = new Flag(this.el, "ahead");
+	}
+
+	/** Show a gap (seconds; negative: ahead) with a little pop. */
+	show(seconds: number): void {
+		const s = Math.round(seconds * 100) / 100;
+		this.value.set(`${s < 0 ? "−" : "+"}${Math.abs(s).toFixed(2)}`);
+		this.ahead.set(s <= 0);
+		if (!document.documentElement.classList.contains("calm"))
+			this.el.animate(
+				[
+					{ transform: "scale(1.12)", filter: "brightness(1.5)" },
+					{ transform: "scale(1)", filter: "brightness(1)" },
+				],
+				{ duration: 360, easing: "cubic-bezier(.2,.8,.2,1)" },
+			);
+	}
+}
+
 export interface GhostSummary {
 	/** Seconds. */
 	best: number;
@@ -99,11 +130,9 @@ export interface GhostSummary {
 }
 
 export class GhostRacer {
+	private row = new SplitRow("Ghost");
 	/** HUD row with the live split ("Ghost −0.42"); place it under the timers. */
-	readonly el: HTMLDivElement;
-	private value: Text;
-	private on: Flag;
-	private ahead: Flag;
+	readonly el = this.row.el;
 	private hasSplit = false;
 
 	/** Track code of the track being raced (saved with its ghost), null for a seed's. */
@@ -124,27 +153,7 @@ export class GhostRacer {
 	private playStart = -1;
 	/** The lap being replayed (the best when this lap began). */
 	private playing: GhostLap | null = null;
-	private readonly view: GhostView = {
-		x: 0,
-		y: 0,
-		z: 0,
-		yaw: 0,
-		upX: 0,
-		upY: 1,
-		upZ: 0,
-		steer: 0,
-		drift: 0,
-		speed: 0,
-		opacity: 0,
-	};
-
-	constructor() {
-		const v = h("span", "v");
-		this.el = h("div", "sub ghost-split", h("span", "lbl", "Ghost"), v);
-		this.value = new Text(v);
-		this.on = new Flag(this.el, "on");
-		this.ahead = new Flag(this.el, "ahead");
-	}
+	private readonly view = ghostView();
 
 	/** New race (or back to the title): forget the lap in progress. */
 	reset(): void {
@@ -156,7 +165,7 @@ export class GhostRacer {
 		this.playing = null;
 		this.improved = false;
 		this.hasSplit = false;
-		this.on.set(false);
+		this.row.on.set(false);
 	}
 
 	/** Best ghost lap on this track, for the results screen. */
@@ -190,7 +199,7 @@ export class GhostRacer {
 			const k = w.karts[local];
 			if (k) this.observe(w, track, k);
 		}
-		this.on.set(enabled && this.hasSplit);
+		this.row.on.set(enabled && this.hasSplit);
 		return enabled ? this.pose(w, alpha) : null;
 	}
 
@@ -247,18 +256,8 @@ export class GhostRacer {
 	}
 
 	private split(seconds: number): void {
-		const s = Math.round(seconds * 100) / 100;
-		this.value.set(`${s < 0 ? "−" : "+"}${Math.abs(s).toFixed(2)}`);
-		this.ahead.set(s <= 0);
+		this.row.show(seconds);
 		this.hasSplit = true;
-		if (!document.documentElement.classList.contains("calm"))
-			this.el.animate(
-				[
-					{ transform: "scale(1.12)", filter: "brightness(1.5)" },
-					{ transform: "scale(1)", filter: "brightness(1)" },
-				],
-				{ duration: 360, easing: "cubic-bezier(.2,.8,.2,1)" },
-			);
 	}
 
 	private pose(w: World, alpha: number): GhostView | null {
@@ -318,7 +317,7 @@ function sample(g: GhostLap, t: number, out: GhostView): void {
 	out.x = cr(Pose.x);
 	out.y = cr(Pose.y);
 	out.z = cr(Pose.z);
-	out.yaw = angleLerp(
+	out.yaw = lerpAngle(
 		p[b1 + Pose.yaw] as number,
 		p[b2 + Pose.yaw] as number,
 		u,

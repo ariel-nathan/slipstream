@@ -9,6 +9,8 @@
  *   sample: i16 dx, dy, dz (cm, delta from the previous decoded position),
  *   u16 yaw, i8 upX, i8 upZ, i8 steer, i8 drift (12 bytes).
  */
+import { fromBase64, toBase64 } from "../../net/time-attack.ts";
+import { clamp, TAU } from "../../sim/math.ts";
 
 /** Ticks between samples (20 Hz); playback interpolates between them. */
 export const GHOST_STEP = 3;
@@ -44,10 +46,6 @@ export interface GhostLap {
 const VERSION = 2;
 const HEADER = 16;
 const SAMPLE = 12;
-const TAU = Math.PI * 2;
-
-const clamp = (v: number, lo: number, hi: number) =>
-	Math.min(hi, Math.max(lo, v));
 
 export function encodeGhost(lap: GhostLap): string {
 	const n = Math.floor(lap.poses.length / POSE_FLOATS);
@@ -120,6 +118,7 @@ export function encodeGhost(lap: GhostLap): string {
 export function decodeGhost(text: string): GhostLap | null {
 	try {
 		const bytes = fromBase64(text);
+		if (!bytes) return null;
 		const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 		if (bytes.length < HEADER || dv.getUint8(0) !== VERSION) return null;
 		if (dv.getUint8(1) !== GHOST_STEP) return null;
@@ -160,18 +159,4 @@ export function decodeGhost(text: string): GhostLap | null {
 	} catch {
 		return null;
 	}
-}
-
-function toBase64(bytes: Uint8Array): string {
-	let s = "";
-	for (let i = 0; i < bytes.length; i += 0x8000)
-		s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-	return btoa(s);
-}
-
-function fromBase64(text: string): Uint8Array {
-	const s = atob(text);
-	const out = new Uint8Array(s.length);
-	for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
-	return out;
 }

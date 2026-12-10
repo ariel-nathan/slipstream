@@ -82,7 +82,6 @@ const FLAG_KEYS = [
 	"surge",
 ] as const;
 export type RuleToggle = (typeof FLAG_KEYS)[number];
-export const RULE_TOGGLES: readonly RuleToggle[] = FLAG_KEYS;
 
 /** Rules made safe: unknown values fall back to the defaults. */
 export function cleanRules(r?: Partial<RaceRules> | null): RaceRules {

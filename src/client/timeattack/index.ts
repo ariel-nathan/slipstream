@@ -28,10 +28,10 @@ import {
 	trimRun,
 	unpackRun,
 } from "../../net/time-attack.ts";
-import { type ReplayChunk, TICK_RATE, type Track } from "../../sim/index.ts";
+import type { Track } from "../../sim/index.ts";
 import { type Cloud, CloudError } from "../cloud/api.ts";
 import { SOLO } from "../edition.ts";
-import { formatTime } from "../ui/dom.ts";
+import { type ReplaySource, sleep } from "../replay/index.ts";
 import { RunGhost } from "./ghost.ts";
 import { loadMedals, type MedalInfo } from "./medals.ts";
 import {
@@ -39,23 +39,24 @@ import {
 	TimeAttackResults,
 	TimeAttackScreen,
 	Toasts,
+	time,
 } from "./screens.ts";
 import { type LocalBest, loadBest, saveBest } from "./store.ts";
 
-export interface ReplaySource {
-	fetchReplay?(raceId: number, from: number): Promise<ReplayChunk | null>;
-}
-
 export type GhostChoice = "best" | "ladder";
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** A run from its base64 inputs (null if they don't decode). */
+async function decodeRun(b64: string): Promise<Run | null> {
+	const bytes = fromBase64(b64);
+	return bytes ? await unpackRun(bytes) : null;
+}
 
 /**
  * The local kart's inputs for ticks 1..finishTick, read back from the room's
  * replay of race `raceId` (one kart). Null if the room no longer has it.
  */
 async function fetchRun(
-	source: ReplaySource,
+	source: Partial<ReplaySource>,
 	raceId: number,
 	seed: number,
 	finishTick: number,
@@ -192,8 +193,7 @@ export class TimeAttack {
 			undefined,
 			false,
 		);
-		const bytes = fromBase64(g.inputs);
-		const run = bytes ? await unpackRun(bytes) : null;
+		const run = await decodeRun(g.inputs);
 		if (!run) return null;
 		this.ladderGhost = { id: ladder.ghost, run, name: g.name };
 		return this.ladderGhost;
@@ -210,8 +210,7 @@ export class TimeAttack {
 		try {
 			if (which === "ladder") src = await this.ladderRun();
 			else if (this.best) {
-				const bytes = fromBase64(this.best.inputs);
-				const run = bytes ? await unpackRun(bytes) : null;
+				const run = await decodeRun(this.best.inputs);
 				if (run) src = { run, name: this.myName() };
 			}
 		} catch (e) {
@@ -231,7 +230,7 @@ export class TimeAttack {
 				"gold")
 			: null;
 		const parts = ["Daily time attack"];
-		if (m && target) parts.push(`${MEDAL_NAMES[target]} ${fmt(m[target])}`);
+		if (m && target) parts.push(`${MEDAL_NAMES[target]} ${time(m[target])}`);
 		if (this.ghost) parts.push(`vs ${this.ghost.name}`);
 		return parts.join(" · ");
 	}
@@ -241,7 +240,7 @@ export class TimeAttack {
 	 * page saw it): read it back from the room, verify, save and send it.
 	 */
 	async finish(
-		source: ReplaySource,
+		source: Partial<ReplaySource>,
 		raceId: number,
 		finishTick: number,
 	): Promise<void> {
@@ -370,5 +369,3 @@ export class TimeAttack {
 		}
 	}
 }
-
-const fmt = (ticks: number) => formatTime(ticks / TICK_RATE);

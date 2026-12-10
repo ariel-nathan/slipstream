@@ -31,11 +31,13 @@ import {
 	NEUTRAL_INPUT,
 	type RaceRules,
 	type ReplayChunk,
+	sameBytes,
 	sameSnapshotKart,
 	stepWorld,
 	TICK_RATE,
 	type Track,
 	type World,
+	wrapViewAngle,
 } from "../sim/index.ts";
 import type { Looks } from "./looks.ts";
 import {
@@ -83,7 +85,7 @@ const DRAIN_FRACTION = 0.25;
 /** Leads bigger than this (ticks) are cut at once instead of drained. */
 const MAX_DRAIN_TICKS = 30;
 const PING_INTERVAL_MS = 1000;
-/** A replay request with no answer by then resolves null (old server, dropped). */
+/** A replay request with no answer by then resolves null (lost or dropped). */
 const REPLAY_TIMEOUT_MS = 5000;
 
 type Snapshot = Extract<ServerMsg, { type: typeof Msg.Snapshot }>;
@@ -526,11 +528,7 @@ export class NetClient {
 			this.code = race.code ?? null;
 			this.track = loadTrack(race.seed, this.code);
 		}
-		this.world = createWorld(this.track, race.kartCount, {
-			items: race.items,
-			laps: race.laps,
-			rules: race.rules,
-		});
+		this.world = this.freshWorld();
 		this.worlds.fill(undefined);
 		this.remoteInputs = Array.from({ length: race.kartCount }, () => ({
 			...NEUTRAL_INPUT,
@@ -567,18 +565,28 @@ export class NetClient {
 				: w.tick >= PREVIEW_MAX_TICKS;
 		if (!over) return;
 		const frac = Math.max(0, this.tickF - w.tick);
-		this.world = createWorld(this.track, this.kartCount, {
-			items: this.raceItems,
-			laps: this.raceLaps,
-			rules: this.raceRules,
-		});
-		this.worlds.fill(undefined);
-		this.storeHistory(this.world);
-		for (const o of this.offsets) o.x = o.y = o.z = o.yaw = 0;
+		this.restartFrom(this.freshWorld());
 		this.tickF = frac;
 		this.drain = 0;
 		this.follow = 0;
 		this.outPrev = this.outCurr = null;
+	}
+
+	/** The current race's world at tick 0. */
+	private freshWorld(): World {
+		return createWorld(this.track, this.kartCount, {
+			items: this.raceItems,
+			laps: this.raceLaps,
+			rules: this.raceRules,
+		});
+	}
+
+	/** Drop the history and smoothing and go on from `w`. */
+	private restartFrom(w: World): void {
+		this.world = w;
+		this.worlds.fill(undefined);
+		this.storeHistory(w);
+		for (const o of this.offsets) o.x = o.y = o.z = o.yaw = 0;
 	}
 
 	/**
@@ -649,10 +657,7 @@ export class NetClient {
 			// the server's state and re-place our clock.
 			const adopted = this.decodeSnapshot(s);
 			if (!adopted) return;
-			this.world = adopted;
-			this.worlds.fill(undefined);
-			this.storeHistory(this.world);
-			for (const o of this.offsets) o.x = o.y = o.z = o.yaw = 0;
+			this.restartFrom(adopted);
 			this.resync(s.tick, Math.max(0, this.now() - this.pendingAt));
 			this.synced = true;
 			this.stats.adopts++;
@@ -663,7 +668,7 @@ export class NetClient {
 		if (
 			predicted &&
 			!remoteChanged &&
-			bytesEqual(encodeWorld(predicted), s.world)
+			sameBytes(encodeWorld(predicted), s.world)
 		) {
 			this.stats.hits++;
 			if (this.racer >= 0) this.stats.localExact++;
@@ -698,7 +703,7 @@ export class NetClient {
 			o.x += a.x - b.x;
 			o.y += a.y - b.y;
 			o.z += a.z - b.z;
-			o.yaw += wrapAngle(a.yaw - b.yaw);
+			o.yaw += wrapViewAngle(a.yaw - b.yaw);
 			if (Math.hypot(o.x, o.y, o.z) > SNAP_DISTANCE)
 				o.x = o.y = o.z = o.yaw = 0;
 			if (k === this.racer)
@@ -830,18 +835,4 @@ export class NetClient {
 		}
 		return out;
 	}
-}
-
-function wrapAngle(a: number): number {
-	const TAU = Math.PI * 2;
-	let d = a % TAU;
-	if (d > Math.PI) d -= TAU;
-	if (d < -Math.PI) d += TAU;
-	return d;
-}
-
-function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
-	if (a.length !== b.length) return false;
-	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-	return true;
 }

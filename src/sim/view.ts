@@ -4,11 +4,20 @@ import type { KartState, KartView } from "./types.ts";
 
 const TAU = Math.PI * 2;
 
-function lerpAngle(a: number, b: number, t: number): number {
-	let d = (b - a) % TAU;
+/**
+ * An angle difference wrapped to about (-pi, pi] with %, for render-side
+ * blending only (the sim wraps with math.ts wrapAngle).
+ */
+export function wrapViewAngle(d: number): number {
+	d %= TAU;
 	if (d > Math.PI) d -= TAU;
 	if (d < -Math.PI) d += TAU;
-	return a + d * t;
+	return d;
+}
+
+/** Blend angles a -> b the short way round (render-side, see wrapViewAngle). */
+export function lerpAngle(a: number, b: number, t: number): number {
+	return a + wrapViewAngle(b - a) * t;
 }
 
 /** Blend two consecutive sim states into a render pose. alpha in [0,1]. */

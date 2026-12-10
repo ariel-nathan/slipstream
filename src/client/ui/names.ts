@@ -2,6 +2,7 @@
  * Deterministic, original driver names from (seed, kart id).
  * Two short invented words built from syllable tables, e.g. "Tavi Quell".
  */
+import { mulberry32 } from "../../sim/math.ts";
 
 const ONSET = [
 	"b",
@@ -50,17 +51,6 @@ const LAST_END = [
 	"ent",
 ];
 
-function rng(seed: number): () => number {
-	let a = seed >>> 0;
-	return () => {
-		a = (a + 0x6d2b79f5) >>> 0;
-		let t = a;
-		t = Math.imul(t ^ (t >>> 15), t | 1);
-		t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-		return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-	};
-}
-
 function pick<T>(r: () => number, list: readonly T[]): T {
 	return list[Math.floor(r() * list.length)] as T;
 }
@@ -82,7 +72,7 @@ function word(r: () => number, ends: readonly string[], syllables: number) {
 }
 
 export function driverName(seed: number, id: number): string {
-	const r = rng(Math.imul(seed ^ 0x9e3779b9, 31) + id * 0x85ebca6b);
+	const r = mulberry32(Math.imul(seed ^ 0x9e3779b9, 31) + id * 0x85ebca6b);
 	const first = word(r, FIRST_END, r() < 0.6 ? 1 : 2);
 	const last = word(r, LAST_END, 1);
 	return `${first} ${last}`;

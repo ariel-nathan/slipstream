@@ -30,6 +30,7 @@ import type {
 	SessionResponse,
 	TicketResponse,
 } from "../../src/net/cloud-api.ts";
+import { roomCode } from "../../src/net/protocol.ts";
 import {
 	allowGuest,
 	createAccount,
@@ -50,6 +51,7 @@ import {
 	isLocalHost,
 	json,
 	matchmaker,
+	methodNotAllowed,
 	roomStub,
 } from "./env.ts";
 import { ipBucket } from "./grouping.ts";
@@ -84,12 +86,6 @@ const METHODS: Record<string, string[]> = {
 	"/api/passkey/login/options": ["POST"],
 	"/api/passkey/login/verify": ["POST"],
 };
-
-/** Same rule as the Bun server's room codes. */
-function roomCode(raw: unknown): string | null {
-	const code = String(raw ?? "").toUpperCase();
-	return /^[A-Z0-9]{1,12}$/.test(code) ? code : null;
-}
 
 /**
  * Allowed page origin (CORS, WebAuthn), or null. Any http://localhost:*
@@ -177,17 +173,19 @@ async function session(
 	return json(res);
 }
 
+/** The account's profile as JSON (404 if it is gone). */
+async function profileResponse(env: Env, account: string): Promise<Response> {
+	const p = await profile(env, account);
+	return p ? json(p) : error(404, "no such account");
+}
+
 async function route(req: Request, env: Env, url: URL): Promise<Response> {
 	const path = url.pathname;
 	const method = req.method;
 	const timed = await timeAttackRoute(req, env, url);
 	if (timed) return timed;
 	const allowed = path.startsWith("/room/") ? ["GET"] : METHODS[path];
-	if (allowed && !allowed.includes(method))
-		return json(
-			{ error: "method not allowed" },
-			{ status: 405, headers: { allow: allowed.join(", ") } },
-		);
+	if (allowed && !allowed.includes(method)) return methodNotAllowed(allowed);
 	const ip = ipBucket(clientIp(req));
 
 	// ---- rooms
@@ -275,8 +273,7 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
 
 	if (path === "/api/session/refresh") return session(env, account);
 	if (path === "/api/me" && method === "GET") {
-		const p = await profile(env, account);
-		return p ? json(p) : error(404, "no such account");
+		return profileResponse(env, account);
 	}
 	if (path === "/api/me") {
 		const b = await body<{ name: unknown; looks: unknown }>(req);
@@ -285,8 +282,7 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
 				400,
 				"send a JSON object with a name (text) and/or looks (an object or null)",
 			);
-		const p = await profile(env, account);
-		return p ? json(p) : error(404, "no such account");
+		return profileResponse(env, account);
 	}
 	if (path === "/api/ticket") {
 		const code = roomCode((await body<{ room: string }>(req))?.room);
@@ -338,8 +334,7 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
 			return false;
 		});
 		if (!ok) return error(400, "passkey not saved");
-		const p = await profile(env, account);
-		return p ? json(p) : error(404, "no such account");
+		return profileResponse(env, account);
 	}
 	return error(404, "not found");
 }

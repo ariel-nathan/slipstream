@@ -8,15 +8,7 @@
  * menu navigation, and Esc / Start, which always pause.
  */
 
-export type Action =
-	| "accel"
-	| "brake"
-	| "drift"
-	| "item"
-	| "surge"
-	| "reset"
-	| "pause";
-export const ACTIONS: readonly Action[] = [
+export const ACTIONS = [
 	"accel",
 	"brake",
 	"drift",
@@ -24,7 +16,8 @@ export const ACTIONS: readonly Action[] = [
 	"surge",
 	"reset",
 	"pause",
-];
+] as const;
+export type Action = (typeof ACTIONS)[number];
 export const ACTION_LABEL: Record<Action, string> = {
 	accel: "Accelerate",
 	brake: "Brake / reverse",
@@ -84,23 +77,15 @@ const DEFAULT: Bindings = {
 	},
 };
 
-const KEY_EXTRAS: Record<Action, readonly string[]> = {
+const KEY_EXTRAS: Partial<Record<Action, readonly string[]>> = {
 	accel: ["KeyW"],
 	brake: ["KeyS"],
 	drift: ["ShiftLeft", "ShiftRight"],
-	item: [],
-	surge: [],
-	reset: [],
-	pause: [],
 };
-const PAD_EXTRAS: Record<Action, readonly number[]> = {
+const PAD_EXTRAS: Partial<Record<Action, readonly number[]>> = {
 	accel: [GP.A],
 	brake: [GP.B],
 	drift: [GP.LB],
-	item: [],
-	surge: [],
-	reset: [],
-	pause: [],
 };
 
 /** Always pause; also cancel a rebind. */
@@ -164,11 +149,7 @@ export function sanitizeBindings(raw: unknown): Bindings {
 		const seen = new Set<string | number>();
 		for (const a of ACTIONS) {
 			const v = b[kind][a];
-			if (seen.has(v)) {
-				b.key = { ...DEFAULT.key };
-				b.pad = { ...DEFAULT.pad };
-				return b;
-			}
+			if (seen.has(v)) return defaultBindings();
 			seen.add(v);
 		}
 	}
@@ -201,33 +182,16 @@ export interface Resolved {
 export function resolve(b: Bindings): Resolved {
 	const keyTaken = new Set(Object.values(b.key));
 	const padTaken = new Set(Object.values(b.pad));
-	const out: Resolved = {
-		key: {
-			accel: [],
-			brake: [],
-			drift: [],
-			item: [],
-			surge: [],
-			reset: [],
-			pause: [],
-		},
-		pad: {
-			accel: [],
-			brake: [],
-			drift: [],
-			item: [],
-			surge: [],
-			reset: [],
-			pause: [],
-		},
-	};
+	const out = { key: {}, pad: {} } as Resolved;
 	for (const a of ACTIONS) {
-		out.key[a].push(b.key[a]);
+		out.key[a] = [b.key[a]];
 		if (b.key[a] === DEFAULT.key[a])
-			for (const k of KEY_EXTRAS[a]) if (!keyTaken.has(k)) out.key[a].push(k);
-		out.pad[a].push(b.pad[a]);
+			for (const k of KEY_EXTRAS[a] ?? [])
+				if (!keyTaken.has(k)) out.key[a].push(k);
+		out.pad[a] = [b.pad[a]];
 		if (b.pad[a] === DEFAULT.pad[a])
-			for (const p of PAD_EXTRAS[a]) if (!padTaken.has(p)) out.pad[a].push(p);
+			for (const p of PAD_EXTRAS[a] ?? [])
+				if (!padTaken.has(p)) out.pad[a].push(p);
 	}
 	return out;
 }

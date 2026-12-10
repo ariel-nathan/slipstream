@@ -16,7 +16,7 @@
  */
 import { ALLEY_WIDTH, trackAlley } from "./branch.ts";
 import { DT, TICK_RATE } from "./constants.ts";
-import { podSpots } from "./items.ts";
+import { cancelDrift, podSpots } from "./items.ts";
 import {
 	atan2,
 	clamp,
@@ -29,9 +29,9 @@ import {
 	sin,
 	wrapAngle,
 } from "./math.ts";
-import { deltaS, emptyTrackSample, sampleTrack } from "./track.ts";
+import { deltaS, emptyTrackSample, sampleIndex, sampleTrack } from "./track.ts";
 import { SPEC_TRAM_STEP } from "./trackcode.ts";
-import { GRAVITY, VMAX } from "./tuning.ts";
+import { GRAVITY, KART_RADIUS, VMAX } from "./tuning.ts";
 import {
 	Button,
 	type FeaturePin,
@@ -108,9 +108,6 @@ export const OIL_STEER = 0.45;
 const OIL_SPIN = 4.6;
 /** Slower than this (m/s) a kart crawls across oil without sliding. */
 const OIL_MIN_SPEED = 8;
-/** Bots look for jumps from this many metres before a lip to this far past it. */
-const JUMP_LEAD = 8;
-const JUMP_TRAIL = 30;
 /**
  * Air tricks: after TRICK_AIR ticks in the air, Drift + a steer direction
  * (at least TRICK_STEER of full lock) starts a flat spin that way. A spin
@@ -139,7 +136,6 @@ const SWEEP_EDGE = 4.2;
 /** A bumper knocks a kart aside: this much forward speed kept, this sideways shove (m/s), then an oil-style slide. */
 const SWEEP_KEEP = 0.7;
 const SWEEP_SHOVE = 5;
-const KART_R = 1.1;
 /** Bots judge a sweeper over this many ticks either side of their arrival. */
 const BOT_SWEEP_SPAN = 8;
 /** Tram body (m): length along its rails (across the road) and width. */
@@ -152,8 +148,6 @@ export const TRAM_WIDTH = 2.6;
 export const TRAM_PERIOD = 16 * SPEC_TRAM_STEP;
 export const TRAM_MOVE = Math.round(6.4 * TICK_RATE);
 export const TRAM_DWELL = TRAM_PERIOD / 2 - TRAM_MOVE;
-/** Track codes hold a tram's phase in 16 steps. */
-export const TRAM_PHASE_STEP = SPEC_TRAM_STEP;
 /** At a stop the tram is clear of the kerb by this much (m). */
 const TRAM_CLEAR = 3;
 /**
@@ -232,10 +226,8 @@ export function expandFeatures(
 	pins: readonly FeaturePin[],
 ): TrackFeature[] {
 	const L = track.length;
-	const half = (s: number) => {
-		const i = Math.floor(mod(s, L) / track.spacing);
-		return (track.width[i >= track.count ? 0 : i] as number) / 2;
-	};
+	const half = (s: number) =>
+		(track.width[sampleIndex(track, s)] as number) / 2;
 	const out: TrackFeature[] = [];
 	const add = (f: Partial<TrackFeature> & { kind: number; s: number }) => {
 		out.push({
@@ -362,10 +354,7 @@ export function placeFeatures(track: Track, rng: () => number): FeaturePin[] {
 	const L = track.length;
 	const n = track.count;
 	const sp = track.spacing;
-	const idx = (s: number) => {
-		const i = Math.floor(mod(s, L) / sp);
-		return i >= n ? 0 : i;
-	};
+	const idx = (s: number) => sampleIndex(track, s);
 	const half = (s: number) => (track.width[idx(s)] as number) / 2;
 	/** Sharpest bend between s + a and s + b. */
 	const maxK = (s: number, a: number, b: number) => {
@@ -534,13 +523,9 @@ function placeStreetFurniture(
 	take: (a: number, b: number, gap?: number) => boolean,
 	pin: (kind: number, s: number, lat: number, param?: number) => void,
 ): void {
-	const L = track.length;
 	const n = track.count;
 	const sp = track.spacing;
-	const idx = (s: number) => {
-		const i = Math.floor(mod(s, L) / sp);
-		return i >= n ? 0 : i;
-	};
+	const idx = (s: number) => sampleIndex(track, s);
 	const half = (s: number) => (track.width[idx(s)] as number) / 2;
 	const calm = (s: number, a: number, b: number, lim: number) => {
 		for (let d = a; d <= b; d += sp)
@@ -602,10 +587,7 @@ function placeTrams(
 	const sp = track.spacing;
 	const P = track.position;
 	const W = track.width;
-	const idx = (s: number) => {
-		const i = Math.floor(mod(s, L) / sp);
-		return i >= n ? 0 : i;
-	};
+	const idx = (s: number) => sampleIndex(track, s);
 	const straight = (s: number) => {
 		for (let d = -TRAM_STRAIGHT; d <= TRAM_STRAIGHT; d += sp)
 			if (Math.abs(track.curvature[idx(s + d)] as number) > 1 / 200)
@@ -668,7 +650,7 @@ function placeTrams(
 		if (at.some((a) => Math.abs(mod(s - a + L / 2, L) - L / 2) < 150)) continue;
 		if (!straight(s) || !clear(s)) continue;
 		if (!take(s - TRAM_WIDTH, s + TRAM_WIDTH, TRAM_GAP)) continue;
-		pin(Feature.Tram, s, 0, Math.floor(rng() * 16) * TRAM_PHASE_STEP);
+		pin(Feature.Tram, s, 0, Math.floor(rng() * 16) * SPEC_TRAM_STEP);
 		at.push(s);
 		placed++;
 	}
@@ -715,14 +697,6 @@ export function tramLat(f: TrackFeature, tick: number): number {
 	const v = u - TRAM_MOVE - TRAM_DWELL;
 	if (v < TRAM_MOVE) return f.amp * (1 - 2 * ease(v / TRAM_MOVE));
 	return -f.amp;
-}
-
-/** Is s on a jump (just before its lip to a little past it)? */
-export function inJump(track: Track, s: number): boolean {
-	const L = track.length;
-	for (const j of track.jumps)
-		if (mod(s - (j.s - JUMP_LEAD), L) < JUMP_LEAD + JUMP_TRAIL) return true;
-	return false;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -834,7 +808,7 @@ export function stepSweepers(world: World, track: Track): void {
 		const bx = S.x + S.rx * lat;
 		const by = S.y + S.ry * lat;
 		const bz = S.z + S.rz * lat;
-		const minD = KART_R + f.half;
+		const minD = KART_RADIUS + f.half;
 		for (const k of world.karts) {
 			const dy = k.y - by;
 			if (dy > 1.6 || dy < -1.6) continue;
@@ -869,14 +843,7 @@ export function stepSweepers(world: World, track: Track): void {
 			// A post is never driven through: what speed is left into it goes.
 			if (post) stopInto(k, ux, uz);
 			if (into > k.bump) k.bump = into;
-			if (!fresh) continue;
-			k.slip = side * OIL_TICKS;
-			k.drift = 0;
-			k.driftLevel = 0;
-			k.driftCharge = 0;
-			k.driftGap = 0;
-			k.driftTurn = 0;
-			k.driftLock = 1;
+			if (fresh) knockSlide(k, side, OIL_TICKS);
 		}
 	}
 }
@@ -892,12 +859,7 @@ function stopInto(k: KartState, ux: number, uz: number): void {
 /** End a drift and (ticks > 0) start a short slide: a solid hit. */
 function knockSlide(k: KartState, dir: number, ticks: number): void {
 	if (ticks > 0) k.slip = (dir >= 0 ? 1 : -1) * ticks;
-	k.drift = 0;
-	k.driftLevel = 0;
-	k.driftCharge = 0;
-	k.driftGap = 0;
-	k.driftTurn = 0;
-	k.driftLock = 1;
+	cancelDrift(k);
 }
 
 /**
@@ -920,8 +882,8 @@ function stepTram(world: World, track: Track, f: TrackFeature): void {
 	const cx = S.x + S.rx * p;
 	const cy = S.y + S.ry * p;
 	const cz = S.z + S.rz * p;
-	const hl = TRAM_LENGTH / 2 + KART_R;
-	const hw = TRAM_WIDTH / 2 + KART_R;
+	const hl = TRAM_LENGTH / 2 + KART_RADIUS;
+	const hw = TRAM_WIDTH / 2 + KART_RADIUS;
 	for (const k of world.karts) {
 		const dy = k.y - cy;
 		if (dy > 2.5 || dy < -1.6) continue;
@@ -1013,7 +975,7 @@ export function botFeatureLat(
 				lat = f.lat - Math.sign(f.lat || 1) * (f.half + 2.6);
 		} else if (f.kind === Feature.Bollard) {
 			if (ds > 34 || end < -1) continue;
-			const room = f.half + KART_R + 0.9;
+			const room = f.half + KART_RADIUS + 0.9;
 			if (Math.abs(lat - f.lat) < room) {
 				const l = f.lat - room - 0.3;
 				const r = f.lat + room + 0.3;
@@ -1037,7 +999,7 @@ export function botFeatureLat(
 			const at = world.tick + Math.round((ds / v) * TICK_RATE);
 			const p = tramLat(f, at - BOT_TRAM_SPAN);
 			const q = tramLat(f, at + BOT_TRAM_SPAN);
-			const room = f.half + KART_R + 0.8;
+			const room = f.half + KART_RADIUS + 0.8;
 			const lo = Math.min(p, q) - room;
 			const hi = Math.max(p, q) + room;
 			if (lat <= lo || lat >= hi) continue;
@@ -1080,7 +1042,7 @@ function sweptBy(
 	const at = world.tick + Math.round((ds / v) * TICK_RATE);
 	const p = sweeperLat(f, at - BOT_SWEEP_SPAN);
 	const q = sweeperLat(f, at + BOT_SWEEP_SPAN);
-	const room = f.half + KART_R + 1;
+	const room = f.half + KART_RADIUS + 1;
 	return [Math.min(p, q) - room, Math.max(p, q) + room];
 }
 

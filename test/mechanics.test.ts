@@ -50,7 +50,7 @@ test("default rules race exactly as before the mechanics existed", () => {
 	expect(raceFingerprint(1234, true)).toBe("3057:65516ae8");
 });
 
-function botRace(track: Track, rules: Partial<RaceRules>, ticks: number) {
+function botRace(track: Track, rules: Partial<RaceRules>) {
 	const w = createWorld(track, 8, { laps: 2, rules });
 	const inputs: Input[] = [];
 	const step = (world: World) => {
@@ -58,13 +58,13 @@ function botRace(track: Track, rules: Partial<RaceRules>, ticks: number) {
 			inputs[i] = botInput(world, track, i, 0.5 + i * 0.06);
 		stepWorld(world, track, inputs);
 	};
-	return { w, step, ticks };
+	return { w, step };
 }
 
 test("all mechanics on: identical runs, and a snapshot resumes exactly", () => {
 	const track = generateTrack(42);
-	const a = botRace(track, ALL_ON, 0);
-	const b = botRace(track, ALL_ON, 0);
+	const a = botRace(track, ALL_ON);
+	const b = botRace(track, ALL_ON);
 	for (let t = 0; t < 2400; t++) a.step(a.w);
 	// b resumes from a decoded snapshot halfway (what rollback does).
 	for (let t = 0; t < 1200; t++) b.step(b.w);
@@ -79,7 +79,7 @@ test("all mechanics on: identical runs, and a snapshot resumes exactly", () => {
 test("a replay keeps the rules it was raced on", () => {
 	const track = generateTrack(7);
 	const rules = { ...DEFAULT_RULES, speedClass: 0, draft: true };
-	const r = botRace(track, rules, 0);
+	const r = botRace(track, rules);
 	const rec = Replay.start(r.w, track.seed);
 	const inputs: Input[] = [];
 	for (let t = 0; t < 900; t++) {
@@ -125,7 +125,7 @@ describe("sparks", () => {
 
 	test("bots collect them", () => {
 		const track = generateTrack(1234);
-		const r = botRace(track, { sparks: true }, 0);
+		const r = botRace(track, { sparks: true });
 		for (let t = 0; t < 1800; t++) r.step(r.w);
 		const held = r.w.karts.reduce((n, k) => n + k.sparks, 0);
 		expect(held).toBeGreaterThan(4);

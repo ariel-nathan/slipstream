@@ -22,9 +22,10 @@
  *            (banking gain 1 + bank / 4 on the generated banking, see
  *            SpecPoint.bank)
  *   features u1 present; if set u5 count, then per feature kind u4, s u12
- *            (lap fraction x 4096), lateral i4, param u4. Kinds 1-4 and 6
+ *            (lap fraction x 4096), lateral i4, param u4. Kinds 1-4, 6 and 7
  *            are feature pins (featureToPin: 1 pad, 2 mud, 3 oil, 4 sweeper
- *            gate, 6 bollard of radius 0.6 + 0.2 x param m); kind 5 is a ramp (lip at s as a fraction of the planar
+ *            gate, 6 bollard of radius 0.6 + 0.2 x param m, 7 tram of phase
+ *            param x SPEC_TRAM_STEP ticks); kind 5 is a ramp (lip at s as a fraction of the planar
  *            loop from the line, run-up 8 + param m, rise 0.5 + 0.25 x
  *            (lateral + 8) m). Absent = ramps and features are placed
  *            automatically from hillSeed (the default); present = exactly
@@ -114,8 +115,8 @@ export interface SpecPoint {
 
 /**
  * A placed track feature, as the features system's FeaturePin stores it
- * (kind 1 boost pad, 2 mud, 3 oil, 4 sweeper gate), or a ramp (kind 5,
- * SPEC_RAMP), quantized for the code. Crests come with the hills.
+ * (kind 1 boost pad, 2 mud, 3 oil, 4 sweeper gate, 6 bollard, 7 tram), or a
+ * ramp (kind 5, SPEC_RAMP), quantized for the code. Crests come with the hills.
  */
 export interface SpecFeature {
 	/** FeaturePin.kind, or SPEC_RAMP (0..15). */
@@ -135,7 +136,7 @@ export interface FeaturePinLike {
 	s: number;
 	/** Metres across the road. */
 	lat: number;
-	/** Mud length (m), gate phase (ticks), else 0. */
+	/** Mud length (m), gate or tram phase (ticks), bollard radius (m), else 0. */
 	param: number;
 }
 
@@ -305,11 +306,7 @@ export function customSeed(code: Uint8Array): number {
 	return (0x40000000 | (fnv1a(code) & 0x3fffffff)) >>> 0;
 }
 
-export function isCustomSeed(seed: number): boolean {
-	return seed >>> 30 === 1;
-}
-
-function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 	if (a.length !== b.length) return false;
 	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
 	return true;
@@ -547,11 +544,6 @@ export function fromBase64Url(text: string): Uint8Array | null {
 		}
 	}
 	return out;
-}
-
-/** A spec as shareable text. */
-export function specToCode(spec: TrackSpec): string {
-	return toBase64Url(encodeSpec(spec));
 }
 
 /** The bytes of a pasted code or link (`...?c=CODE`), null if it isn't one. */

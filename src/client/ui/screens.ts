@@ -9,11 +9,24 @@ import { SOLO } from "../edition.ts";
 import type { Action } from "../input/bindings.ts";
 import { actionGlyph, menuGlyph, steerGlyphs } from "../input/glyphs.ts";
 import type { Device } from "../input/index.ts";
-import { formatGap, formatTime, h, ordinal, Text } from "./dom.ts";
+import {
+	boundSwitch,
+	button,
+	chip,
+	copyFlash,
+	flashText,
+	formatGap,
+	formatTime,
+	h,
+	ordinal,
+	Seg,
+	settingRow,
+	Text,
+} from "./dom.ts";
 import { kartColor } from "./minimap.ts";
-import { defaultFocus, usable } from "./nav.ts";
+import { defaultFocus, entry, usable } from "./nav.ts";
 import { RULE_INFO, SPEED_CLASS_NOTE, TIME_NOTE } from "./rulehud.ts";
-import { cleanName, type Settings } from "./settings.ts";
+import { type BoolKey, cleanName, type Settings } from "./settings.ts";
 
 export class Screen {
 	readonly el: HTMLElement;
@@ -52,22 +65,6 @@ export class Screen {
 	}
 }
 
-function button(
-	label: string,
-	cls = "btn",
-	primary = false,
-): HTMLButtonElement {
-	return h(
-		"button",
-		{ class: cls, type: "button", "data-primary": primary },
-		h("span", "btn-label", label),
-	);
-}
-
-function chip(label: string): HTMLButtonElement {
-	return h("button", { class: "chip-btn", type: "button" }, label);
-}
-
 /** Swap a chip's label for a moment ("Copied"). */
 export function flashChip(b: HTMLButtonElement, text: string): void {
 	const was = b.dataset.label ?? b.textContent ?? "";
@@ -88,23 +85,11 @@ export class TitleScreen extends Screen {
 	readonly settings = button("Settings", "btn btn-ghost");
 	/** Open the track editor on this track. */
 	readonly remix = chip("Remix");
-	readonly share = h(
-		"button",
-		{ class: "chip-btn", type: "button" },
-		"Copy link",
-	);
+	readonly share = chip("Copy link");
 	/** Jump to today's shared track (hidden while it's already showing). */
-	readonly daily = h(
-		"button",
-		{ class: "chip-btn", type: "button" },
-		"Today's track",
-	);
+	readonly daily = chip("Today's track");
 	/** Daily Time Attack on today's track (src/client/timeattack/). */
-	readonly timeAttack = h(
-		"button",
-		{ class: "chip-btn chip-ta", type: "button" },
-		"Daily time attack",
-	);
+	readonly timeAttack = chip("Daily time attack", "chip-btn chip-ta");
 	private trackName = h("div", "track-name", "…");
 	private seed = h("span", "track-seed", "");
 	private hint = h("div", "hint");
@@ -154,20 +139,10 @@ export class TitleScreen extends Screen {
 			this.online.classList.add("btn-soon");
 			this.online.append(h("span", "btn-tag", "Soon"));
 		}
-		this.share.addEventListener("click", () => {
-			void navigator.clipboard?.writeText(location.href).then(
-				() => this.flashShare("Copied"),
-				() => this.flashShare("Copy failed"),
-			);
-		});
+		this.share.addEventListener("click", () =>
+			copyFlash(this.share, location.href, "Copy link"),
+		);
 		this.setDevice("keyboard");
-	}
-
-	private flashShare(text: string) {
-		this.share.textContent = text;
-		setTimeout(() => {
-			this.share.textContent = "Copy link";
-		}, 1400);
 	}
 
 	/**
@@ -200,11 +175,7 @@ export class TitleScreen extends Screen {
 	showNotice(text: string, action?: { label: string; run: () => void }): void {
 		this.notice.textContent = text;
 		if (action) {
-			const b = h(
-				"button",
-				{ class: "chip-btn notice-btn", type: "button" },
-				action.label,
-			);
+			const b = chip(action.label, "chip-btn notice-btn");
 			b.addEventListener("click", () => {
 				action.run();
 				b.remove();
@@ -226,54 +197,53 @@ export class TitleScreen extends Screen {
 	}
 
 	setDevice(d: Device): void {
-		const sep = () => h("i", "sep", "·");
 		this.hint.classList.toggle("hint-touch", d === "touch");
-		if (d === "touch")
-			this.hint.replaceChildren(
-				"Drag to steer",
-				sep(),
-				"Hold Drift, release to boost",
-			);
-		else {
-			const g = (a: Action) => actionGlyph(a, d);
-			const item = (label: string, ...glyphs: HTMLElement[]) =>
-				h("span", "", ...glyphs, ` ${label}`);
-			const items =
-				d === "gamepad"
-					? [
-							item("race", menuGlyph("confirm", d)),
-							item("go", g("accel")),
-							item("brake", g("brake")),
-							item("drift", g("drift")),
-							item("item", g("item")),
-							item("reset", g("reset")),
-						]
-					: [
-							item("race", menuGlyph("confirm", d)),
-							item("steer", ...steerGlyphs()),
-							item("go / brake", g("accel"), g("brake")),
-							item("drift", g("drift")),
-							item("item", g("item")),
-							item("reset", g("reset")),
-							item("pause", menuGlyph("pause", d)),
-						];
-			this.hint.replaceChildren(
-				...items.flatMap((el, i) => (i ? [sep(), el] : [el])),
-			);
-		}
+		const g = (a: Action) => actionGlyph(a, d);
+		this.hint.replaceChildren(
+			...hintRow(
+				...(d === "touch"
+					? ["Drag to steer", "Hold Drift, release to boost"]
+					: d === "gamepad"
+						? [
+								hint("race", menuGlyph("confirm", d)),
+								hint("go", g("accel")),
+								hint("brake", g("brake")),
+								hint("drift", g("drift")),
+								hint("item", g("item")),
+								hint("reset", g("reset")),
+							]
+						: [
+								hint("race", menuGlyph("confirm", d)),
+								hint("steer", ...steerGlyphs()),
+								hint("go / brake", g("accel"), g("brake")),
+								hint("drift", g("drift")),
+								hint("item", g("item")),
+								hint("reset", g("reset")),
+								hint("pause", menuGlyph("pause", d)),
+							]),
+			),
+		);
 	}
+}
+
+/** One key hint: its glyphs, then what it does. */
+export const hint = (label: string, ...glyphs: HTMLElement[]): HTMLElement =>
+	h("span", "", ...glyphs, ` ${label}`);
+
+/** Hints in a line, "·" between them. */
+export function hintRow(...items: (Node | string)[]): (Node | string)[] {
+	return items.flatMap((el, i) => (i ? [h("i", "sep", "·"), el] : [el]));
 }
 
 /** "(A) select · (B) back" under a menu, in the active device's glyphs. */
 export function setMenuHint(el: HTMLElement, d: Device, back: string): void {
-	if (d === "touch") {
-		el.replaceChildren();
-		return;
-	}
 	el.replaceChildren(
-		h("span", "", menuGlyph("confirm", d), " select"),
-		h("i", "sep", "·"),
-		h("span", "", menuGlyph(d === "gamepad" ? "back" : "pause", d), ` ${back}`),
+		...(d === "touch"
+			? []
+			: hintRow(
+					hint("select", menuGlyph("confirm", d)),
+					hint(back, menuGlyph(d === "gamepad" ? "back" : "pause", d)),
+				)),
 	);
 }
 
@@ -321,7 +291,7 @@ export class SettingsScreen extends Screen {
 		const section = (t: string) => rows.append(h("div", "section", t));
 
 		section("Display");
-		const graphics = this.row(
+		const graphics = settingRow(
 			"Graphics",
 			this.segmented("graphics", [
 				["auto", "Auto"],
@@ -334,22 +304,26 @@ export class SettingsScreen extends Screen {
 		this.graphicsNote = graphics.querySelector(".row-note") as HTMLElement;
 		rows.append(
 			graphics,
-			this.row("Calm mode", this.toggle("calm"), "No flashing or camera shake"),
-			this.row("Show FPS", this.toggle("showFps")),
+			settingRow(
+				"Calm mode",
+				this.toggle("calm"),
+				"No flashing or camera shake",
+			),
+			settingRow("Show FPS", this.toggle("showFps")),
 		);
 		section("Driving");
 		rows.append(
-			this.row(
+			settingRow(
 				"Auto-accelerate",
 				this.toggle("autoAccel"),
 				"Keyboard and gamepad. Touch always accelerates.",
 			),
-			this.row(
+			settingRow(
 				"Items",
 				this.toggle("items"),
 				"Pick-ups on the track. Off for pure racing. From the next race.",
 			),
-			this.row(
+			settingRow(
 				"Ghost",
 				this.toggle("ghost"),
 				"Race your best lap on this track",
@@ -357,36 +331,38 @@ export class SettingsScreen extends Screen {
 		);
 		section("Race rules");
 		rows.append(
-			this.row(
+			settingRow(
 				"Speed class",
-				this.ruleSeg(
+				this.seg(
 					SPEED_CLASS_NAMES.map((n, i) => [i, n]),
 					() => this.s.rules.speedClass,
 					(v) => {
 						this.s.rules.speedClass = v;
 					},
+					"rules",
 				),
 				SPEED_CLASS_NOTE,
 			),
-			this.row(
+			settingRow(
 				"Time of day",
-				this.ruleSeg(
+				this.seg(
 					TIME_NAMES.map((n, i) => [i, n]),
 					() => this.s.rules.time,
 					(v) => {
 						this.s.rules.time = v;
 					},
+					"rules",
 				),
 				TIME_NOTE,
 			),
 			...RULE_INFO.map(([key, label, note]) =>
-				this.row(label, this.ruleToggle(key), note),
+				settingRow(label, this.ruleToggle(key), note),
 			),
 			h("div", "row-note rules-foot", "Solo races. From the next race."),
 		);
 		section("Touch");
 		rows.append(
-			this.row(
+			settingRow(
 				"Steering",
 				this.segmented("touchSteer", [
 					["follow", "Follow"],
@@ -394,7 +370,7 @@ export class SettingsScreen extends Screen {
 				]),
 				"Follow: drag anywhere. Halves: hold a side of the screen.",
 			),
-			this.row(
+			settingRow(
 				"Button size",
 				this.segmented("touchSize", [
 					["s", "S"],
@@ -402,7 +378,7 @@ export class SettingsScreen extends Screen {
 					["l", "L"],
 				]),
 			),
-			this.row(
+			settingRow(
 				"Button opacity",
 				this.segmented("touchOpacity", [
 					[0.45, "Faint"],
@@ -410,7 +386,7 @@ export class SettingsScreen extends Screen {
 					[1, "Solid"],
 				]),
 			),
-			this.row(
+			settingRow(
 				"Left-handed",
 				this.toggle("touchLeft"),
 				"Buttons on the left, steer on the right",
@@ -420,14 +396,14 @@ export class SettingsScreen extends Screen {
 		rows.append(this.controlsSlot);
 		section("Sound");
 		rows.append(
-			this.row("Volume", this.slider("volume", "Volume")),
-			this.row("Music", this.slider("musicVolume", "Music volume")),
-			this.row("Mute", this.toggle("muted")),
+			settingRow("Volume", this.slider("volume", "Volume")),
+			settingRow("Music", this.slider("musicVolume", "Music volume")),
+			settingRow("Mute", this.toggle("muted")),
 		);
 		section("Profile");
 		rows.append(
-			this.row("Driver name", this.nameInput()),
-			this.row(
+			settingRow("Driver name", this.nameInput()),
+			settingRow(
 				"First-race tips",
 				this.resetTips(),
 				"Show the driving tips again",
@@ -449,10 +425,7 @@ export class SettingsScreen extends Screen {
 		const first = this.el.querySelector<HTMLElement>(
 			".rows button, .rows input",
 		);
-		const group = first?.closest('[role="radiogroup"]');
-		const target =
-			group?.querySelector<HTMLElement>('[aria-checked="true"]') ?? first;
-		target?.focus({ preventScroll: true });
+		if (first) entry(first).focus({ preventScroll: true });
 	}
 
 	setGraphicsNote(text: string): void {
@@ -463,125 +436,58 @@ export class SettingsScreen extends Screen {
 		this.onChange(this.s, key);
 	}
 
-	private row(label: string, control: HTMLElement, note = ""): HTMLElement {
-		// Switches and choice groups are named by their row's label.
-		if (control.matches('[role="switch"], [role="radiogroup"]'))
-			control.setAttribute("aria-label", label);
-		return h(
-			"div",
-			"row",
-			h(
-				"div",
-				"row-l",
-				h("div", "row-label", label),
-				...(note ? [h("div", "row-note", note)] : []),
-			),
-			h("div", "row-c", control),
-		);
-	}
-
-	private toggle(
-		key:
-			| "calm"
-			| "showFps"
-			| "autoAccel"
-			| "muted"
-			| "items"
-			| "ghost"
-			| "touchLeft",
-	): HTMLElement {
-		const b = h("button", {
-			class: "switch",
-			type: "button",
-			role: "switch",
-			"aria-checked": String(this.s[key]),
-		});
-		b.append(h("span", "knob"));
-		b.addEventListener("click", () => {
-			this.s[key] = !this.s[key];
-			b.setAttribute("aria-checked", String(this.s[key]));
-			this.emit(key);
-		});
-		return b;
+	private toggle(key: BoolKey): HTMLElement {
+		return boundSwitch(
+			() => this.s[key],
+			(on) => {
+				this.s[key] = on;
+			},
+			() => this.emit(key),
+		).el;
 	}
 
 	/** A switch for one race-rule toggle (settings.rules). */
 	private ruleToggle(key: RuleToggle): HTMLElement {
-		const b = h("button", {
-			class: "switch",
-			type: "button",
-			role: "switch",
-			"aria-checked": String(this.s.rules[key]),
-		});
-		b.append(h("span", "knob"));
-		b.addEventListener("click", () => {
-			this.s.rules[key] = !this.s.rules[key];
-			b.setAttribute("aria-checked", String(this.s.rules[key]));
-			this.emit("rules");
-		});
-		this.syncs.push(() =>
-			b.setAttribute("aria-checked", String(this.s.rules[key])),
+		const t = boundSwitch(
+			() => this.s.rules[key],
+			(on) => {
+				this.s.rules[key] = on;
+			},
+			() => this.emit("rules"),
 		);
-		return b;
+		this.syncs.push(t.sync);
+		return t.el;
 	}
 
-	/** A choice group for a numeric race rule (speed class, time of day). */
-	private ruleSeg(
-		options: [number, string][],
-		get: () => number,
-		set: (v: number) => void,
+	/** A choice group: `get`/`set` read and write the value, `key` is emitted. */
+	private seg<T>(
+		options: [T, string][],
+		get: () => T,
+		set: (v: T) => void,
+		key: keyof Settings,
 	): HTMLElement {
-		const g = h("div", { class: "seg", role: "radiogroup" });
-		const btns: HTMLButtonElement[] = [];
-		const sync = () => {
-			for (const [i, [value]] of options.entries())
-				btns[i]?.setAttribute("aria-checked", String(get() === value));
-		};
-		for (const [value, label] of options) {
-			const b = h("button", { type: "button", role: "radio" }, label);
-			b.addEventListener("click", () => {
-				if (get() === value) return;
-				set(value);
-				sync();
-				this.emit("rules");
-			});
-			btns.push(b);
-			g.append(b);
-		}
+		const seg: Seg<T> = new Seg(undefined, options, (v) => {
+			set(v);
+			seg.set(v);
+			this.emit(key);
+		});
+		const sync = () => seg.set(get());
 		sync();
 		this.syncs.push(sync);
-		return g;
+		return seg.el;
 	}
 
 	private segmented<
 		K extends "graphics" | "touchSteer" | "touchSize" | "touchOpacity",
 	>(key: K, options: [Settings[K], string][]): HTMLElement {
-		const g = h("div", { class: "seg", role: "radiogroup" });
-		const btns: HTMLButtonElement[] = [];
-		for (const [value, label] of options) {
-			const b = h(
-				"button",
-				{
-					type: "button",
-					role: "radio",
-					"aria-checked": String(this.s[key] === value),
-				},
-				label,
-			);
-			b.addEventListener("click", () => {
-				if (this.s[key] === value) return;
-				this.s[key] = value;
-				for (const o of btns) o.setAttribute("aria-checked", String(o === b));
-				this.emit(key);
-			});
-			btns.push(b);
-			g.append(b);
-		}
-		this.syncs.push(() => {
-			for (const [i, [value]] of options.entries())
-				btns[i]?.setAttribute("aria-checked", String(this.s[key] === value));
-		});
-		return g;
+		return this.seg(
+			options,
+			() => this.s[key],
+			(v) => {
+				this.s[key] = v;
+			},
+			key,
+		);
 	}
 
 	/** Radio groups re-read the settings (changed outside this screen). */
@@ -615,22 +521,16 @@ export class SettingsScreen extends Screen {
 	}
 
 	private resetTips(): HTMLElement {
-		const b = h(
-			"button",
-			{ class: "chip-btn", type: "button", "aria-label": "Reset tips" },
-			"Reset tips",
-		);
+		const b = chip("Reset tips");
+		b.setAttribute("aria-label", "Reset tips");
 		const sync = () => {
 			b.disabled = this.s.tips.length === 0;
 		};
 		b.addEventListener("click", () => {
 			this.s.tips = [];
 			this.emit("tips");
-			b.textContent = "Tips reset";
+			flashText(b, "Tips reset", "Reset tips");
 			sync();
-			setTimeout(() => {
-				b.textContent = "Reset tips";
-			}, 1400);
 		});
 		// Re-check whenever the screen opens (tips are learned mid-race).
 		this.syncTips = sync;

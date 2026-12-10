@@ -23,6 +23,7 @@ import {
 	type World,
 } from "../src/sim/index.ts";
 import { atan2 } from "../src/sim/math.ts";
+import { sceneryKit } from "./scenery.ts";
 
 /** A city seed with an alley (and one with a tram), first found from 1. */
 function citySeed(want: (t: Track) => boolean): Track {
@@ -165,24 +166,16 @@ test("tram: a hit costs less speed than the same hit on a wall", () => {
 });
 
 test("every city seed's terrain and scenery (canal, alley, rails) build to completion", async () => {
-	const { buildCityMeshes } = await import("../src/client/render/citymesh.ts");
-	const { LOOKS } = await import("../src/client/render/looks.ts");
-	const { createMaterials } = await import("../src/client/render/materials.ts");
-	const { createPalette } = await import("../src/client/render/palette.ts");
-	const { buildScenery } = await import("../src/client/render/scenery.ts");
-	const { buildTerrain, createTerrainMaterials } = await import(
-		"../src/client/render/terrain.ts"
-	);
-	const { TrackInfo } = await import("../src/client/render/trackinfo.ts");
-	const mats = createMaterials(createPalette());
-	const tm = createTerrainMaterials();
-	const drain = <T>(g: Generator<void, T, void>): T => {
-		for (let k = 0; k < 10_000; k++) {
-			const r = g.next();
-			if (r.done) return r.value;
-		}
-		throw new Error("build never finished");
-	};
+	const {
+		buildCityMeshes,
+		buildScenery,
+		buildTerrain,
+		drain,
+		LOOKS,
+		mats,
+		tm,
+		TrackInfo,
+	} = await sceneryKit();
 	const look = LOOKS.city;
 	for (let n = 1; n <= 8; n++) {
 		const info = new TrackInfo(generateTrack(envSeed("city", n)));

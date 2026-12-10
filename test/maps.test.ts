@@ -29,6 +29,7 @@ import {
 	trackStyle,
 } from "../src/sim/index.ts";
 import { atan2 } from "../src/sim/math.ts";
+import { sceneryKit } from "./scenery.ts";
 
 test("skyway and city seeds build drivable tracks of their own kind", () => {
 	for (const env of ["skyway", "city"] as const) {
@@ -191,23 +192,8 @@ test("skyway: driving off an edge costs a moment, never a lap, and never gains",
 });
 
 test("every environment's terrain and scenery build to completion", async () => {
-	const { LOOKS } = await import("../src/client/render/looks.ts");
-	const { createMaterials } = await import("../src/client/render/materials.ts");
-	const { createPalette } = await import("../src/client/render/palette.ts");
-	const { buildScenery } = await import("../src/client/render/scenery.ts");
-	const { buildTerrain, createTerrainMaterials } = await import(
-		"../src/client/render/terrain.ts"
-	);
-	const { TrackInfo } = await import("../src/client/render/trackinfo.ts");
-	const mats = createMaterials(createPalette());
-	const tm = createTerrainMaterials();
-	const drain = <T>(g: Generator<void, T, void>): T => {
-		for (let k = 0; k < 10_000; k++) {
-			const r = g.next();
-			if (r.done) return r.value;
-		}
-		throw new Error("build never finished");
-	};
+	const { buildScenery, buildTerrain, drain, LOOKS, mats, tm, TrackInfo } =
+		await sceneryKit();
 	const info = new TrackInfo(generateTrack(parseSeedLabel("sky-42") as number));
 	for (const look of Object.values(LOOKS)) {
 		const terrain = drain(buildTerrain(info, tm, "low", look));

@@ -4,8 +4,10 @@
  */
 import {
 	botInput,
+	COUNTDOWN_TICKS,
 	createWorld,
 	DT,
+	GRACE_TICKS,
 	generateTrack,
 	HIT_SAFE_TICKS,
 	HIT_TICKS,
@@ -111,7 +113,7 @@ export function runRace(
 				k.boost > (prevBoost[i] as number)
 			)
 				driftBoosts[lvl - 1] = (driftBoosts[lvl - 1] ?? 0) + 1;
-			if (k.grace === 90) respawns++;
+			if (k.grace === GRACE_TICKS) respawns++;
 			if (k.hit === HIT_TICKS + HIT_SAFE_TICKS) hits++;
 			if (prevItem[i] !== 0 && k.item === 0) itemsUsed++;
 			prevItem[i] = k.item;
@@ -120,7 +122,7 @@ export function runRace(
 			if (k.drift === 0 && prevDrift[i] !== 0 && prevLevel[i] === 0) fizzles++;
 			if (
 				world.phase === "racing" &&
-				world.tick > 180 + 300 &&
+				world.tick > COUNTDOWN_TICKS + 300 &&
 				k.place !== prevPlace[i]
 			)
 				placeChanges++;
@@ -130,11 +132,10 @@ export function runRace(
 			prevPlace[i] = k.place;
 		}
 	}
-	const start = 180;
 	const times = world.karts.map((k) =>
-		k.finishTick >= 0 ? (k.finishTick - start) * DT : -1,
+		k.finishTick >= 0 ? (k.finishTick - COUNTDOWN_TICKS) * DT : -1,
 	);
-	const finished = times.filter((t) => t >= 0).length;
+	const ft = times.filter((t) => t >= 0);
 	let bestLap = Number.POSITIVE_INFINITY;
 	const laps = lapTicks.map((ticks) => {
 		const out: number[] = [];
@@ -143,7 +144,6 @@ export function runRace(
 		for (const l of out) bestLap = Math.min(bestLap, l);
 		return out;
 	});
-	const ft = times.filter((t) => t >= 0);
 	// Skills are distinct, so skill rank i (0 = best) vs place: 1 - 6 sum d^2 / (n (n^2 - 1)).
 	const byskill = world.karts
 		.map((k) => k.id)
@@ -159,7 +159,7 @@ export function runRace(
 		name: track.theme.name,
 		length: track.length,
 		ticks: world.tick,
-		finished,
+		finished: ft.length,
 		winnerTime: Math.min(...ft),
 		lastTime: Math.max(...ft),
 		bestLap,

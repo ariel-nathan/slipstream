@@ -71,9 +71,6 @@ export function setPadFamily(f: PadFamily): void {
 	family = f;
 	changed();
 }
-export function getPadFamily(): PadFamily {
-	return family;
-}
 
 export function setGlyphBindings(b: Bindings): void {
 	bindings = b;

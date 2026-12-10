@@ -32,6 +32,7 @@ import {
 	tryTrick,
 } from "./features.ts";
 import {
+	cancelDrift,
 	emptyThing,
 	HIT_KEEP,
 	HIT_STEER,
@@ -84,6 +85,7 @@ import {
 	GRACE_TICKS,
 	GRAVITY,
 	GRIP,
+	KART_RADIUS,
 	maxYawRate,
 	REVERSE_ACCEL,
 	REVERSE_MAX,
@@ -113,7 +115,6 @@ const SLOPE_GRAVITY = 0.6;
  * slope's pull is within COAST friction: no creeping downhill.
  */
 const HOLD_SPEED = 0.5;
-const KART_RADIUS = 1.1;
 const KART_HALF_WIDTH = 0.8;
 const KART_RESTITUTION = 0.35;
 /** Inverse-mass factor for being pushed forward (vs 1 sideways or backward). */
@@ -636,16 +637,6 @@ function releaseDrift(k: KartState, rules: RaceRules): void {
 	k.driftTurn = 0;
 }
 
-/** Drop the drift without a boost; Drift must be released before the next one. */
-function cancelDrift(k: KartState): void {
-	k.drift = 0;
-	k.driftLevel = 0;
-	k.driftCharge = 0;
-	k.driftGap = 0;
-	k.driftTurn = 0;
-	k.driftLock = 1;
-}
-
 /** Kart-kart collisions (circles). */
 function interact(karts: KartState[]): void {
 	const n = karts.length;
@@ -1040,6 +1031,10 @@ const RULE_FIELDS = Object.keys(MECHANIC_KART_FIELDS) as (keyof KartState)[];
 const KART_FIELDS = (Object.keys(newKart(0)) as (keyof KartState)[]).filter(
 	(f) => !RULE_FIELDS.includes(f),
 );
+const ALL_FIELDS = [...KART_FIELDS, ...RULE_FIELDS];
+/** What a snapshot carries per kart: the mechanic fields too with any rule on. */
+const snapshotFields = (flags: number): readonly string[] =>
+	flags ? ALL_FIELDS : KART_FIELDS;
 /**
  * True when `a` and `b` agree on every field a snapshot of a world with
  * `rules` carries (the mechanic fields only travel with a rule on; without
@@ -1052,9 +1047,8 @@ export function sameSnapshotKart(
 ): boolean {
 	const x = a as unknown as Record<string, number>;
 	const y = b as unknown as Record<string, number>;
-	for (const f of KART_FIELDS) if (x[f] !== y[f]) return false;
-	if (ruleFlags(rules))
-		for (const f of RULE_FIELDS) if (x[f] !== y[f]) return false;
+	for (const f of snapshotFields(ruleFlags(rules)))
+		if (x[f] !== y[f]) return false;
 	return true;
 }
 const PHASES = ["countdown", "racing", "finished"] as const;
@@ -1072,21 +1066,15 @@ const ITEMS_FLAG = 0x80;
 const THING_BYTES = 4 + 2 + 4 * 8;
 
 export function cloneWorld(world: World): World {
-	const karts: KartState[] = new Array(world.karts.length);
-	for (let i = 0; i < world.karts.length; i++)
-		karts[i] = { ...(world.karts[i] as KartState) };
-	const things: ItemThing[] = new Array(world.things.length);
-	for (let i = 0; i < world.things.length; i++)
-		things[i] = { ...(world.things[i] as ItemThing) };
 	return {
 		tick: world.tick,
 		phase: world.phase,
 		phaseTick: world.phaseTick,
 		laps: world.laps,
-		karts,
+		karts: world.karts.map((k) => ({ ...k })),
 		items: world.items,
 		pods: world.pods.slice(),
-		things,
+		things: world.things.map((t) => ({ ...t })),
 		rules: { ...world.rules },
 		sparks: world.sparks.slice(),
 	};
@@ -1109,12 +1097,10 @@ export function encodeWorld(world: World): Uint8Array {
 		? 1 + world.pods.length * 2 + 1 + live * THING_BYTES
 		: 0;
 	const flags = ruleFlags(world.rules);
-	const fields = flags
-		? KART_FIELDS.length + RULE_FIELDS.length
-		: KART_FIELDS.length;
+	const fields = snapshotFields(flags);
 	const sparkBytes = world.rules.sparks ? 1 + world.sparks.length * 2 : 0;
 	const bytes = new Uint8Array(
-		HEADER_BYTES + n * fields * 8 + itemBytes + sparkBytes,
+		HEADER_BYTES + n * fields.length * 8 + itemBytes + sparkBytes,
 	);
 	const dv = new DataView(bytes.buffer);
 	dv.setUint8(0, ENCODE_VERSION);
@@ -1129,25 +1115,25 @@ export function encodeWorld(world: World): Uint8Array {
 	let o = HEADER_BYTES;
 	for (let i = 0; i < n; i++) {
 		const k = world.karts[i] as unknown as Record<string, number>;
-		for (let f = 0; f < KART_FIELDS.length; f++) {
-			dv.setFloat64(o, k[KART_FIELDS[f] as string] as number, true);
-			o += 8;
-		}
-		if (!flags) continue;
-		for (let f = 0; f < RULE_FIELDS.length; f++) {
-			dv.setFloat64(o, k[RULE_FIELDS[f] as string] as number, true);
+		for (const f of fields) {
+			dv.setFloat64(o, k[f] as number, true);
 			o += 8;
 		}
 	}
 	if (world.items) o = encodeItems(world, dv, o, live);
-	if (world.rules.sparks) {
-		dv.setUint8(o++, world.sparks.length);
-		for (const t of world.sparks) {
-			dv.setUint16(o, t, true);
-			o += 2;
-		}
-	}
+	if (world.rules.sparks) putU16s(dv, o, world.sparks);
 	return bytes;
+}
+
+/** u8 count, then each value as u16. Returns the offset after them. */
+function putU16s(dv: DataView, start: number, list: readonly number[]): number {
+	let o = start;
+	dv.setUint8(o++, list.length);
+	for (const v of list) {
+		dv.setUint16(o, v, true);
+		o += 2;
+	}
+	return o;
 }
 
 function encodeItems(
@@ -1156,12 +1142,7 @@ function encodeItems(
 	start: number,
 	live: number,
 ): number {
-	let o = start;
-	dv.setUint8(o++, world.pods.length);
-	for (const p of world.pods) {
-		dv.setUint16(o, p, true);
-		o += 2;
-	}
+	let o = putU16s(dv, start, world.pods);
 	dv.setUint8(o++, live);
 	for (let i = 0; i < world.things.length; i++) {
 		const t = world.things[i] as ItemThing;
@@ -1197,35 +1178,32 @@ export function decodeWorld(bytes: Uint8Array): World {
 	const n = dv.getUint8(3);
 	const flags = dv.getUint8(22);
 	const rules = rulesFromBytes(dv.getUint8(20), dv.getUint8(21), flags);
-	const fields = flags
-		? KART_FIELDS.length + RULE_FIELDS.length
-		: KART_FIELDS.length;
+	const fields = snapshotFields(flags);
 	const karts: KartState[] = [];
 	let o = HEADER_BYTES;
-	need(o + n * fields * 8 + (items ? 2 : 0));
+	need(o + n * fields.length * 8 + (items ? 2 : 0));
 	for (let i = 0; i < n; i++) {
 		const k = newKart(i);
 		const r = k as unknown as Record<string, number>;
-		for (let f = 0; f < KART_FIELDS.length; f++) {
-			r[KART_FIELDS[f] as string] = dv.getFloat64(o, true);
+		for (const f of fields) {
+			r[f] = dv.getFloat64(o, true);
 			o += 8;
 		}
-		if (flags)
-			for (let f = 0; f < RULE_FIELDS.length; f++) {
-				r[RULE_FIELDS[f] as string] = dv.getFloat64(o, true);
-				o += 8;
-			}
 		karts.push(k);
 	}
+	/** `count` u16s into `out` (bounds already checked). */
+	const getU16s = (count: number, out: number[]) => {
+		for (let i = 0; i < count; i++) {
+			out.push(dv.getUint16(o, true));
+			o += 2;
+		}
+	};
 	const pods: number[] = [];
 	const things: ItemThing[] = [];
 	if (items) {
 		const pc = dv.getUint8(o++);
 		need(o + pc * 2 + 1);
-		for (let i = 0; i < pc; i++) {
-			pods.push(dv.getUint16(o, true));
-			o += 2;
-		}
+		getU16s(pc, pods);
 		const slots = thingSlots(rules.power);
 		for (let i = 0; i < slots; i++) things.push(emptyThing());
 		const live = dv.getUint8(o++);
@@ -1249,10 +1227,7 @@ export function decodeWorld(bytes: Uint8Array): World {
 		need(o + 1);
 		const sc = dv.getUint8(o++);
 		need(o + sc * 2);
-		for (let i = 0; i < sc; i++) {
-			sparks.push(dv.getUint16(o, true));
-			o += 2;
-		}
+		getU16s(sc, sparks);
 	}
 	return {
 		tick: dv.getFloat64(4, true),

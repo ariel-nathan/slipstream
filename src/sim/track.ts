@@ -39,10 +39,10 @@ const MAX_BANK = (12 * PI) / 180;
 /** Steepest banking a hand-made banked corner may reach (the skyway's). */
 const EDIT_MAX_BANK = (22 * PI) / 180;
 /** Extra clearance (m) between non-neighbouring parts of the road. */
-const CLEARANCE = 7;
+export const CLEARANCE = 7;
 /** Start straight window behind / ahead of the line (m) that must be calm. */
-const START_BACK = 60;
-const START_AHEAD = 45;
+export const START_BACK = 60;
+export const START_AHEAD = 45;
 /*
  * Ramps (docs/track-design-research.md). Run-up length (m) and lip slope:
  * min + span * rng. The road falls back to its base level over RAMP_FALL m
@@ -2015,12 +2015,23 @@ export function wrapS(track: Track, s: number): number {
 	return mod(s, track.length);
 }
 
+/** Index of the sample at or before arc length s (wrapped). */
+export function sampleIndex(track: Track, s: number): number {
+	const i = Math.floor(mod(s, track.length) / track.spacing);
+	return i >= track.count ? 0 : i;
+}
+
 /** Signed shortest arc distance from a to b, in (-L/2, L/2]. */
 export function deltaS(track: Track, a: number, b: number): number {
 	const L = track.length;
 	let d = mod(b - a, L);
 	if (d > L / 2) d -= L;
 	return d;
+}
+
+/** arr[i] + (arr[j] - arr[i]) * t */
+function lerpAt(arr: Float64Array, i: number, j: number, t: number): number {
+	return (arr[i] as number) + ((arr[j] as number) - (arr[i] as number)) * t;
 }
 
 export function sampleTrack(
@@ -2039,28 +2050,19 @@ export function sampleTrack(
 	const T = track.tangent;
 	const N = track.normal;
 	const R = track.right;
-	out.x = (P[a] as number) + ((P[b] as number) - (P[a] as number)) * t;
-	out.y =
-		(P[a + 1] as number) + ((P[b + 1] as number) - (P[a + 1] as number)) * t;
-	out.z =
-		(P[a + 2] as number) + ((P[b + 2] as number) - (P[a + 2] as number)) * t;
-	out.tx = (T[a] as number) + ((T[b] as number) - (T[a] as number)) * t;
-	out.ty =
-		(T[a + 1] as number) + ((T[b + 1] as number) - (T[a + 1] as number)) * t;
-	out.tz =
-		(T[a + 2] as number) + ((T[b + 2] as number) - (T[a + 2] as number)) * t;
-	out.nx = (N[a] as number) + ((N[b] as number) - (N[a] as number)) * t;
-	out.ny =
-		(N[a + 1] as number) + ((N[b + 1] as number) - (N[a + 1] as number)) * t;
-	out.nz =
-		(N[a + 2] as number) + ((N[b + 2] as number) - (N[a + 2] as number)) * t;
-	out.rx = (R[a] as number) + ((R[b] as number) - (R[a] as number)) * t;
-	out.ry =
-		(R[a + 1] as number) + ((R[b + 1] as number) - (R[a + 1] as number)) * t;
-	out.rz =
-		(R[a + 2] as number) + ((R[b + 2] as number) - (R[a + 2] as number)) * t;
-	const W = track.width;
-	out.width = (W[i0] as number) + ((W[i1] as number) - (W[i0] as number)) * t;
+	out.x = lerpAt(P, a, b, t);
+	out.y = lerpAt(P, a + 1, b + 1, t);
+	out.z = lerpAt(P, a + 2, b + 2, t);
+	out.tx = lerpAt(T, a, b, t);
+	out.ty = lerpAt(T, a + 1, b + 1, t);
+	out.tz = lerpAt(T, a + 2, b + 2, t);
+	out.nx = lerpAt(N, a, b, t);
+	out.ny = lerpAt(N, a + 1, b + 1, t);
+	out.nz = lerpAt(N, a + 2, b + 2, t);
+	out.rx = lerpAt(R, a, b, t);
+	out.ry = lerpAt(R, a + 1, b + 1, t);
+	out.rz = lerpAt(R, a + 2, b + 2, t);
+	out.width = lerpAt(track.width, i0, i1, t);
 	return out;
 }
 

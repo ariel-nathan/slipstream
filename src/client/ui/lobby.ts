@@ -29,7 +29,17 @@ import {
 } from "../../sim/index.ts";
 import { dailySeed } from "../daily.ts";
 import { inviteUrl } from "../online.ts";
-import { h } from "./dom.ts";
+import {
+	button,
+	chip,
+	copyFlash,
+	h,
+	plural,
+	Seg,
+	setLabel,
+	settingRow,
+	switchButton,
+} from "./dom.ts";
 import { kartColor } from "./minimap.ts";
 import { RULE_INFO, rulesSummary } from "./rulehud.ts";
 import { Screen } from "./screens.ts";
@@ -63,23 +73,6 @@ const KIND_LABEL: Record<RoomKind, string> = {
 	ranked: "Ranked room",
 };
 
-function button(label: string, cls = "btn", primary = false) {
-	return h(
-		"button",
-		{ class: cls, type: "button", "data-primary": primary },
-		h("span", "btn-label", label),
-	);
-}
-
-function setLabel(b: HTMLButtonElement, text: string) {
-	const l = b.querySelector(".btn-label");
-	if (l && l.textContent !== text) l.textContent = text;
-}
-
-function chip(label: string) {
-	return h("button", { class: "chip-btn", type: "button" }, label);
-}
-
 /** Names as a sentence: "Ada", "Ada and Bo", "Ada, Bo and Cy". */
 function listNames(names: string[]): string {
 	if (names.length <= 1) return names[0] ?? "";
@@ -89,39 +82,6 @@ function listNames(names: string[]): string {
 function botsLabel(n: number): string {
 	if (n <= 0) return "Off";
 	return n >= MAX_BOTS ? "Fill" : `Up to ${n}`;
-}
-
-/** A segmented control (keyboard/pad: left/right moves the choice). */
-class Seg {
-	readonly el: HTMLElement;
-	private btns: [number, HTMLButtonElement][] = [];
-	constructor(
-		label: string,
-		options: [number, string][],
-		onPick: (v: number) => void,
-	) {
-		this.el = h("div", {
-			class: "seg",
-			role: "radiogroup",
-			"aria-label": label,
-		});
-		for (const [v, text] of options) {
-			const b = h(
-				"button",
-				{ type: "button", role: "radio", "aria-checked": "false" },
-				text,
-			);
-			b.addEventListener("click", () => {
-				if (b.getAttribute("aria-checked") !== "true") onPick(v);
-			});
-			this.btns.push([v, b]);
-			this.el.append(b);
-		}
-	}
-	set(value: number): void {
-		for (const [v, b] of this.btns)
-			b.setAttribute("aria-checked", String(v === value));
-	}
 }
 
 export class LobbyScreen extends Screen {
@@ -187,17 +147,7 @@ export class LobbyScreen extends Screen {
 		(laps) => this.change({ laps }),
 	);
 	private lapsVal = h("span", "lobby-val");
-	private items = h(
-		"button",
-		{
-			class: "switch",
-			type: "button",
-			role: "switch",
-			"aria-label": "Items",
-			"aria-checked": "true",
-		},
-		h("span", "knob"),
-	);
+	private items = switchButton(true, "Items");
 	private itemsVal = h("span", "lobby-val");
 	private bots = new Seg("Bots", BOTS, (bots) => this.change({ bots }));
 	private botsVal = h("span", "lobby-val");
@@ -246,11 +196,10 @@ export class LobbyScreen extends Screen {
 
 	constructor() {
 		super("lobby modal", "lobby");
-		this.botsRow = this.row(
+		this.botsRow = settingRow(
 			"Bots",
+			[this.bots.el, this.botsVal],
 			"Fill the empty seats",
-			this.bots.el,
-			this.botsVal,
 		);
 		this.el.append(
 			h(
@@ -280,19 +229,17 @@ export class LobbyScreen extends Screen {
 						h("div", "row-c", this.trackCtl),
 					),
 					this.codeRow,
-					this.row("Laps", "", this.laps.el, this.lapsVal),
-					this.row(
+					settingRow("Laps", [this.laps.el, this.lapsVal]),
+					settingRow(
 						"Items",
+						[this.items, this.itemsVal],
 						"Gusts, eddies and tailwinds",
-						this.items,
-						this.itemsVal,
 					),
 					this.botsRow,
-					this.row(
+					settingRow(
 						"Rules",
+						[this.ruleCtl, this.rulesVal],
 						"Speed class, time of day, extra mechanics",
-						this.ruleCtl,
-						this.rulesVal,
 					),
 				),
 				this.status,
@@ -306,15 +253,9 @@ export class LobbyScreen extends Screen {
 				),
 			),
 		);
-		this.copyBtn.addEventListener("click", () => {
-			const b = this.copyBtn;
-			void navigator.clipboard
-				?.writeText(inviteUrl(this.view?.code ?? ""))
-				.then(
-					() => this.flash(b, "Copied"),
-					() => this.flash(b, "Copy failed"),
-				);
-		});
+		this.copyBtn.addEventListener("click", () =>
+			copyFlash(this.copyBtn, inviteUrl(this.view?.code ?? ""), "Copy link"),
+		);
 		this.newTrack.addEventListener("click", () =>
 			this.change({ seed: rollSeed(Math.random(), Math.random()), code: null }),
 		);
@@ -445,7 +386,7 @@ export class LobbyScreen extends Screen {
 			? Math.min(s.bots, MAX_BOTS + 1 - racers.length)
 			: 0;
 		const n = l.members.length;
-		this.count.textContent = `${n} ${n === 1 ? "player" : "players"} · ${bots} ${bots === 1 ? "bot" : "bots"}`;
+		this.count.textContent = `${plural(n, "player")} · ${plural(bots, "bot")}`;
 
 		// Drivers in seat order (the next grid), then those watching.
 		this.drivers.replaceChildren(
@@ -484,7 +425,7 @@ export class LobbyScreen extends Screen {
 		this.lapsVal.hidden = amHost;
 		this.itemsVal.hidden = amHost;
 		this.botsVal.hidden = amHost;
-		this.lapsVal.textContent = `${s.laps} ${s.laps === 1 ? "lap" : "laps"}`;
+		this.lapsVal.textContent = plural(s.laps, "lap");
 		this.itemsVal.textContent = s.items ? "On" : "Off";
 		this.botsVal.textContent = botsLabel(s.bots);
 		this.botsRow.hidden = !rules.bots;
@@ -557,25 +498,6 @@ export class LobbyScreen extends Screen {
 		this.change({ rules: { ...base, ...patch } });
 	}
 
-	private row(
-		label: string,
-		note: string,
-		control: HTMLElement,
-		value: HTMLElement,
-	): HTMLElement {
-		return h(
-			"div",
-			"row",
-			h(
-				"div",
-				"row-l",
-				h("div", "row-label", label),
-				...(note ? [h("div", "row-note", note)] : []),
-			),
-			h("div", "row-c", control, value),
-		);
-	}
-
 	/** `seat`: index in the next grid (its colour), -1 = watching. */
 	private memberRow(
 		m: LobbyMember,
@@ -614,12 +536,5 @@ export class LobbyScreen extends Screen {
 			h("span", "lobby-ping", m.ping > 0 ? `${m.ping} ms` : ""),
 			h("span", `lobby-state ${state[0]}`, state[1] ?? ""),
 		);
-	}
-
-	private flash(b: HTMLButtonElement, text: string): void {
-		b.textContent = text;
-		setTimeout(() => {
-			b.textContent = "Copy link";
-		}, 1400);
 	}
 }

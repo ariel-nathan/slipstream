@@ -31,7 +31,7 @@ import {
 	classTuning,
 	classYawRate,
 } from "./mechanics/index.ts";
-import { deltaS, emptyTrackSample, sampleTrack } from "./track.ts";
+import { deltaS, emptyTrackSample, sampleIndex, sampleTrack } from "./track.ts";
 import {
 	DRIFT_BRAKE_TAP_TICKS,
 	DRIFT_MIN_SPEED,
@@ -433,13 +433,8 @@ export function botInput(
 		return { steer: 0, buttons: left <= pressAt ? Button.Accel : 0 };
 	}
 
-	const n = track.count;
-	const sp = track.spacing;
 	const L = track.length;
-	const at = (s: number): number => {
-		const i = Math.floor(mod(s, L) / sp);
-		return i >= n ? 0 : i;
-	};
+	const at = (s: number): number => sampleIndex(track, s);
 	const hx0 = sin(k.yaw);
 	const hz0 = cos(k.yaw);
 	const spd = Math.sqrt(k.vx * k.vx + k.vz * k.vz);

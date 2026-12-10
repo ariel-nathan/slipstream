@@ -11,9 +11,9 @@
  * them shows the run exactly as it was driven.
  *
  * Board key: "<track>/<version>/<rules>", e.g. "s:72056/1.3f9a0c1e/l3.c1.t0.f0".
- *   track    "s:<seed>" (a seeded track). Custom track codes can be added as
- *            another prefix ("c:<code>"): trackKey/parseTrackKey and the
- *            Worker's track lookup are the only places that need it.
+ *   track    "s:<seed>" (a seeded track; sim trackKey). trackKey already
+ *            names a custom track code "c:<hash>": boards for codes only
+ *            need the Worker's track lookup to accept that prefix.
  *   version  RUN_FORMAT plus a fingerprint of the sim (simVersion()): any
  *            change to physics, the track generator or the state layout
  *            starts fresh boards, because old inputs no longer replay to
@@ -41,6 +41,8 @@ import {
 	type Track,
 	type World,
 } from "../sim/index.ts";
+
+export { trackKey } from "../sim/index.ts";
 
 /** Bumped when the run encoding or the verifier's rules change. */
 export const RUN_FORMAT = 1;
@@ -84,18 +86,6 @@ export function parseRulesKey(key: string): TimeAttackRules | null {
 	return key === rulesKey(TIME_ATTACK_RULES)
 		? { laps: TIME_ATTACK_RULES.laps, race: { ...TIME_ATTACK_RULES.race } }
 		: null;
-}
-
-export function trackKey(seed: number): string {
-	return `s:${seed >>> 0}`;
-}
-
-/** The seed of a seeded-track key, or null (malformed, or another kind). */
-export function parseTrackKey(key: string): { seed: number } | null {
-	const m = /^s:(\d{1,10})$/.exec(key);
-	if (!m) return null;
-	const seed = Number(m[1]);
-	return seed <= 0xffffffff ? { seed } : null;
 }
 
 export function boardKey(
@@ -379,9 +369,8 @@ export function trimRun(run: Run, ticks: number): Run {
 export function botRun(
 	track: Track,
 	skill: number,
-	rules: TimeAttackRules = TIME_ATTACK_RULES,
 ): { run: Run; finishTick: number } | null {
-	const w = runWorld(track, rules);
+	const w = runWorld(track, TIME_ATTACK_RULES);
 	const kart = w.karts[0];
 	if (!kart) return null;
 	const steer: number[] = [];
@@ -422,13 +411,10 @@ const BRONZE = 1.12;
  * (no randomness: bots are a function of world, track and skill). Gold is
  * the best bot run, silver 5 % slower, bronze 12 %. ~30 ms.
  */
-export function medalTimes(
-	track: Track,
-	rules: TimeAttackRules = TIME_ATTACK_RULES,
-): MedalTimes {
+export function medalTimes(track: Track): MedalTimes {
 	let best = Infinity;
 	for (const skill of STAFF_SKILLS) {
-		const r = botRun(track, skill, rules);
+		const r = botRun(track, skill);
 		if (r) best = Math.min(best, r.finishTick - COUNTDOWN_TICKS);
 	}
 	// A track no bot can finish (shouldn't happen): generous fixed targets.

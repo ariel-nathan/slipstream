@@ -44,7 +44,7 @@ export interface ReplayFrame {
 	shot: DirectorShot | null;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class ReplayViewer {
 	status: "loading" | "ready" | "missing" = "loading";
@@ -93,15 +93,6 @@ export class ReplayViewer {
 	get buffering(): boolean {
 		const r = this.replay;
 		return !!r && !r.complete && this.playing && this.tickF >= r.end;
-	}
-
-	/** Keyframe mismatches seen while playing (debug). */
-	get desyncs(): number {
-		return this.player?.desyncs ?? 0;
-	}
-
-	get bytes(): number {
-		return this.replay?.bytes ?? 0;
 	}
 
 	togglePlay(): void {

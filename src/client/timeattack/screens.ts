@@ -14,29 +14,23 @@ import {
 	type TimeEntry,
 } from "../../net/time-attack.ts";
 import { TICK_RATE } from "../../sim/index.ts";
-import { formatTime, h, Text } from "../ui/dom.ts";
+import { button, formatTime, h, plural, setLabel, Text } from "../ui/dom.ts";
 import { Screen } from "../ui/screens.ts";
 
-const time = (ticks: number) => formatTime(ticks / TICK_RATE);
+/** A time in ticks as m:ss.mmm. */
+export const time = (ticks: number) => formatTime(ticks / TICK_RATE);
+
+/** `ladder`: the ghost just ahead (null hides the button). */
+function showLadder(b: HTMLButtonElement, ladder: TimeEntry | null): void {
+	b.hidden = ladder === null;
+	if (ladder) setLabel(b, `Race ${ladder.name} · ${time(ladder.ticks)}`);
+}
 
 export const MEDAL_NAMES: Record<Medal, string> = {
 	gold: "Gold",
 	silver: "Silver",
 	bronze: "Bronze",
 };
-
-function button(label: string, cls = "btn", primary = false) {
-	return h(
-		"button",
-		{ class: cls, type: "button", "data-primary": primary },
-		h("span", "btn-label", label),
-	);
-}
-
-function setLabel(b: HTMLButtonElement, text: string): void {
-	const l = b.querySelector(".btn-label");
-	if (l) l.textContent = text;
-}
 
 /** "Top 4%" (at least 1 %). */
 export function topPercent(p: number): string {
@@ -111,7 +105,7 @@ class BoardView {
 		this.foot.textContent =
 			board.you && board.percentile !== null
 				? `You: ${board.you.rank} of ${board.total} · ${topPercent(board.percentile)}`
-				: `${board.total} ${board.total === 1 ? "driver" : "drivers"} today`;
+				: `${plural(board.total, "driver")} today`;
 		if (board.total === 0) this.setStatus("No times yet today. Set the first!");
 	}
 }
@@ -163,11 +157,8 @@ export class TimeAttackScreen extends Screen {
 		}
 	}
 
-	/** `ladder`: the ghost just ahead (null hides the button). */
 	setLadder(ladder: TimeEntry | null): void {
-		this.ladder.hidden = ladder === null;
-		if (ladder)
-			setLabel(this.ladder, `Race ${ladder.name} · ${time(ladder.ticks)}`);
+		showLadder(this.ladder, ladder);
 	}
 
 	setBusy(busy: boolean): void {
@@ -262,9 +253,7 @@ export class TimeAttackResults extends Screen {
 	}
 
 	setLadder(ladder: TimeEntry | null): void {
-		this.ladder.hidden = ladder === null;
-		if (ladder)
-			setLabel(this.ladder, `Race ${ladder.name} · ${time(ladder.ticks)}`);
+		showLadder(this.ladder, ladder);
 	}
 
 	setStatus(text: string): void {

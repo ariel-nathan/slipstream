@@ -13,7 +13,7 @@ import {
 	joinRoom,
 	joinWithTicket,
 } from "../online.ts";
-import { h } from "../ui/dom.ts";
+import { button, chip, clock, h, ordinal } from "../ui/dom.ts";
 import type { OnlineScreen } from "../ui/online.ts";
 import type { TitleScreen } from "../ui/screens.ts";
 import { CANCELLED, type Cloud, CloudError } from "./api.ts";
@@ -32,26 +32,17 @@ export interface CloudHooks {
 	adoptName(name: string): void;
 }
 
-function button(label: string, cls = "btn", primary = false) {
-	return h(
-		"button",
-		{ class: cls, type: "button", "data-primary": primary },
-		h("span", "btn-label", label),
-	);
-}
-
-function ordinalPlace(n: number): string {
-	const s = ["th", "st", "nd", "rd"];
-	const v = n % 100;
-	return `${n}${s[(v - 20) % 10] ?? s[v] ?? s[0]}`;
-}
-
 function ago(ms: number): string {
 	const s = Math.max(0, (Date.now() - ms) / 1000);
 	if (s < 60) return "just now";
 	if (s < 3600) return `${Math.floor(s / 60)} min ago`;
 	if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
 	return `${Math.floor(s / 86400)} d ago`;
+}
+
+/** The error's message (or `fallback`) as an empty-list note. */
+function failed(e: unknown, fallback: string): HTMLElement {
+	return h("p", "cloud-empty", e instanceof Error ? e.message : fallback);
 }
 
 function ratingLine(p: Profile): string {
@@ -61,7 +52,7 @@ function ratingLine(p: Profile): string {
 }
 
 /** Name and rating; a button that opens the profile. */
-function chip(cls: string) {
+function profileChip(cls: string) {
 	const name = h("span", "cloud-chip-name", "…");
 	const rating = h("span", "cloud-chip-rating", "");
 	const el = h(
@@ -91,8 +82,8 @@ export class CloudUi {
 	private readonly quick = button("Quick play", "btn btn-primary", true);
 	private readonly ranked = button("Ranked", "btn");
 	private readonly browse = button("Browse rooms", "btn");
-	private readonly onlineChip = chip("cloud-chip-online");
-	private readonly titleChip = chip("cloud-chip-title");
+	private readonly onlineChip = profileChip("cloud-chip-online");
+	private readonly titleChip = profileChip("cloud-chip-title");
 	private search: { cancel: () => void } | null = null;
 	/** Bumped by every cancel: a search that sees it changed stops. */
 	private searchGen = 0;
@@ -240,9 +231,8 @@ export class CloudUi {
 		let min = 2;
 		const show = () => {
 			if (!live()) return;
-			const t = Math.floor((Date.now() - started) / 1000);
 			this.setStatus(
-				`Searching · ${size} of ${min} drivers · ${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`,
+				`Searching · ${size} of ${min} drivers · ${clock((Date.now() - started) / 1000)}`,
 				"busy",
 				"Cancel",
 				() => this.cancelSearch(),
@@ -338,22 +328,12 @@ export class CloudUi {
 
 	private async showRooms(): Promise<void> {
 		const list = h("div", "cloud-rooms", h("p", "cloud-empty", "Loading…"));
-		const refresh = h(
-			"button",
-			{ class: "chip-btn", type: "button" },
-			"Refresh",
-		);
+		const refresh = chip("Refresh");
 		const load = async () => {
 			try {
 				this.renderRooms(list, await this.cloud.rooms());
 			} catch (e) {
-				list.replaceChildren(
-					h(
-						"p",
-						"cloud-empty",
-						e instanceof Error ? e.message : "Couldn't load rooms.",
-					),
-				);
+				list.replaceChildren(failed(e, "Couldn't load rooms."));
 			}
 		};
 		refresh.addEventListener("click", () => void load());
@@ -383,11 +363,7 @@ export class CloudUi {
 		}
 		list.replaceChildren(
 			...rooms.map((r) => {
-				const join = h(
-					"button",
-					{ class: "chip-btn", type: "button" },
-					r.players >= r.capacity ? "Full" : "Join",
-				);
+				const join = chip(r.players >= r.capacity ? "Full" : "Join");
 				join.disabled = r.players >= r.capacity;
 				join.addEventListener("click", () => void this.joinPublic(r.code));
 				const phase =
@@ -414,15 +390,11 @@ export class CloudUi {
 		const body = h("div", "cloud-profile", h("p", "cloud-empty", "Loading…"));
 		this.openSub("Profile", body);
 		try {
-			this.renderProfile(body, await this.cloud.refreshProfile());
+			// Signing in always fetches the profile fresh (every path answers
+			// with it), so no second GET.
+			this.renderProfile(body, await this.cloud.ensure());
 		} catch (e) {
-			body.replaceChildren(
-				h(
-					"p",
-					"cloud-empty",
-					e instanceof Error ? e.message : "Couldn't load the profile.",
-				),
-			);
+			body.replaceChildren(failed(e, "Couldn't load the profile."));
 			if (this.cloud.signedOut) this.renderSignedOut(body);
 		}
 	}
@@ -434,14 +406,8 @@ export class CloudUi {
 		// Disabled together while one of them waits.
 		const keys: HTMLButtonElement[] = [];
 		if (passkeysSupported()) {
-			const signIn = button("Sign in with a passkey", "btn");
+			const signIn = this.signInButton("btn", note, keys);
 			keys.push(signIn);
-			signIn.addEventListener("click", () =>
-				this.passkey(note, keys, async () => {
-					await signInPasskey(this.cloud);
-					return "Signed in.";
-				}),
-			);
 			actions.append(signIn);
 		}
 		const guest = button("Play as a new guest", "btn btn-ghost");
@@ -478,14 +444,7 @@ export class CloudUi {
 				);
 				keys.push(secure);
 			}
-			const signIn = button("Sign in with a passkey", "btn btn-ghost");
-			signIn.addEventListener("click", () =>
-				this.passkey(note, keys, async () => {
-					await signInPasskey(this.cloud);
-					return "Signed in.";
-				}),
-			);
-			keys.push(signIn);
+			keys.push(this.signInButton("btn btn-ghost", note, keys));
 			actions.append(...keys);
 		}
 		const placement = p.tier === "Placement";
@@ -531,7 +490,9 @@ export class CloudUi {
 	/** `placement`: no rating shown yet (as in the headline), so none here. */
 	private matchRow(m: MatchSummary, placement: boolean) {
 		const kind = m.kind[0]?.toUpperCase() + m.kind.slice(1);
-		const place = m.left ? "Left" : `${ordinalPlace(m.place)} of ${m.karts}`;
+		const place = m.left
+			? "Left"
+			: `${m.place}${ordinal(m.place)} of ${m.karts}`;
 		let delta = "";
 		if (!placement && m.ratingBefore !== null && m.ratingAfter !== null) {
 			const d = m.ratingAfter - m.ratingBefore;
@@ -545,6 +506,22 @@ export class CloudUi {
 			h("span", "cloud-match-delta", delta),
 			h("span", "cloud-match-when", ago(m.at)),
 		);
+	}
+
+	/** "Sign in with a passkey"; `keys` are disabled while it waits. */
+	private signInButton(
+		cls: string,
+		note: HTMLElement,
+		keys: HTMLButtonElement[],
+	): HTMLButtonElement {
+		const b = button("Sign in with a passkey", cls);
+		b.addEventListener("click", () =>
+			this.passkey(note, keys, async () => {
+				await signInPasskey(this.cloud);
+				return "Signed in.";
+			}),
+		);
+		return b;
 	}
 
 	private async passkey(
@@ -596,7 +573,7 @@ export class CloudUi {
 		if (kind === "busy") parts.push(h("i", "spinner"));
 		parts.push(h("span", "", text));
 		if (action && onAction) {
-			const b = h("button", { class: "chip-btn", type: "button" }, action);
+			const b = chip(action);
 			b.addEventListener("click", onAction);
 			parts.push(b);
 		}

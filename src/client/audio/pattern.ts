@@ -157,15 +157,16 @@ function bars(pat: string, what: string): string[][] {
 	});
 }
 
-/** Turns token bars into notes: `pick` maps a token to (note, vel) or null. */
+/** Turns a pattern into notes: `pick` maps a token to (note, vel) or null. */
 function notes(
-	tokBars: string[][],
+	pat: string,
 	nBars: number,
 	repeat: boolean,
 	what: string,
 	pick: (tok: string, bar: number) => { note: number; vel: number }[] | null,
 	push: (step: number, e: { note: number; vel: number; len: number }) => void,
 ) {
+	const tokBars = bars(pat, what);
 	if (!repeat && tokBars.length !== nBars)
 		throw new Error(`${what}: ${tokBars.length} bars, chords have ${nBars}`);
 	const total = nBars * STEPS_PER_BAR;
@@ -231,7 +232,7 @@ function compileSection(
 
 	if (sec.lead)
 		notes(
-			bars(sec.lead, `${name} lead`),
+			sec.lead,
 			nBars,
 			false,
 			`${name} lead`,
@@ -243,7 +244,7 @@ function compileSection(
 		);
 	if (sec.bass)
 		notes(
-			bars(sec.bass, `${name} bass`),
+			sec.bass,
 			nBars,
 			true,
 			`${name} bass`,
@@ -260,7 +261,7 @@ function compileSection(
 		);
 	const arp = (pat: string, layer: Layer, what: string) =>
 		notes(
-			bars(pat, what),
+			pat,
 			nBars,
 			true,
 			what,
@@ -274,7 +275,7 @@ function compileSection(
 	if (sec.arp) arp(sec.arp, "base", `${name} arp`);
 	if (sec.keys)
 		notes(
-			bars(sec.keys, `${name} keys`),
+			sec.keys,
 			nBars,
 			true,
 			`${name} keys`,

@@ -701,14 +701,8 @@ export const RACE_SONGS: Record<Environment, SongSpec> = {
 	city: CITY,
 };
 
-/** Every song, for the tests and the scheduler's lookup by name. */
+/** Every song (the tests compile them all). */
 export const ALL_SONGS: SongSpec[] = [
-	TITLE,
-	RESULTS,
-	MEADOW,
-	CANYON,
-	ALPINE,
-	COAST,
-	SKYWAY,
-	CITY,
+	...Object.values(SONGS),
+	...Object.values(RACE_SONGS),
 ];

@@ -212,12 +212,13 @@ and the Forza Horizon series. All names and visuals below are our own.
   - Netcode: low, since it is all sim state.
 - **Recommendation:** keep. Of the new rules, it adds the most skill.
 
-### Tricks off jumps (proposed, given to the track agent)
+### Tricks off jumps (built, with the track features)
 
-- **What:** a button press at a lip gives a mini-boost on landing, as in
+- **What:** a button press in the air gives a mini-boost on landing, as in
   Mario Kart 7/8 and ModNation.
-- **Why handed off:** it depends on the jumps and air time that the track
-  agent owns. When it lands, it should pay into Surge.
+- **Ours:** air tricks live with the jumps in `src/sim/features.ts`: Drift
+  plus a steer direction in the air spins the kart, and landing square pays
+  a boost per spin. They don't pay into Surge.
 
 ### Sideswipe, inspired by ModNation (proposed, not built)
 
@@ -290,8 +291,7 @@ We already have good and great launches and a stall. No change.
     blue fog, a cool dim moon in the sun's direction, and a lower
     hemisphere fill. In the sky (`sky.ts`), stars come out and the sun
     disc becomes a moon. All night values sit in one object shaped as a
-    look override, ready to move into the art pass's look structure
-    (`shadowTint` is reserved for its tinted shadows).
+    look override.
   - **Track lights** (`render/tracklights.ts`): built only from the
     centreline and widths. Lamp posts every 46 m on alternating sides,
     with a warm bulb and a soft pool of light on the road, plus amber and
@@ -318,20 +318,7 @@ We already have good and great launches and a stall. No change.
 - Reflections on a wet road.
 - Lightning flashes that briefly reveal the whole track.
 
-## Day/night and lighting: merge notes
-
-- `render/kartlights.ts` is new and separate from `karts.ts` and
-  `kartgeo.ts`. It reads only `KartView` poses.
-- `render/tracklights.ts` is new and separate from `scenery.ts` and
-  `terrain.ts`.
-- `render/index.ts` hooks:
-  - `createRuleFx` and `createNightLook`.
-  - `night.capture()` at the end of `applyTheme`.
-  - `night.apply(level)` and `rulesFx.update` per frame.
-  - The optional `RenderFrame.rules`.
-- `sky.ts`: `zenith` and `setNight(level, nightSky)`.
-
-## Sounds wanted (audio is out of scope here)
+## Sounds wanted (not built yet)
 
 - **Sparks:** a pickup chime, and a scattered tinkle when sparks are
   knocked loose.

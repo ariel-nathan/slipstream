@@ -82,7 +82,7 @@ export class GameAudio {
 			void ctx.suspend().catch(() => {});
 	}
 
-	/** Start a backend on a context (live, or offline for renders/tests). */
+	/** Start a backend on a context. */
 	async attach(ctx: BaseAudioContext): Promise<void> {
 		this.ctx = ctx;
 		this.music?.dispose();
@@ -101,19 +101,13 @@ export class GameAudio {
 					if (this.backend !== faust) return;
 					console.warn("audio: worklet failed, using the node graph");
 					faust.dispose();
-					this.use(this.graph(ctx));
+					this.use(new GraphAudio(ctx));
 				};
 				backend = faust;
 			} catch (e) {
 				console.warn("audio: falling back to the node graph", e);
 			}
-		this.use(backend ?? this.graph(ctx));
-	}
-
-	private graph(ctx: BaseAudioContext): Backend {
-		const graph = new GraphAudio();
-		graph.attach(ctx);
-		return graph;
+		this.use(backend ?? new GraphAudio(ctx));
 	}
 
 	private use(backend: Backend) {

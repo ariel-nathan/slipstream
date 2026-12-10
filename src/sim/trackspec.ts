@@ -11,9 +11,12 @@ import { placeFeatures, seedPins } from "./features.ts";
 import { atan2, hashInt, mod, mulberry32, PI, sin } from "./math.ts";
 import {
 	buildFromPolygon,
+	CLEARANCE,
 	type CustomShape,
 	generateTrack,
 	type ShapeRamp,
+	START_AHEAD,
+	START_BACK,
 	seedShape,
 } from "./track.ts";
 import {
@@ -40,7 +43,7 @@ import {
 	type SpecPoint,
 	type TrackSpec,
 } from "./trackcode.ts";
-import { BOOST_MULT, VMAX } from "./tuning.ts";
+import { BOOST_MULT, GRAVITY, VMAX } from "./tuning.ts";
 import type { Track } from "./types.ts";
 
 /** Lap length range (m) a hand-made track must fall in. */
@@ -62,9 +65,7 @@ const CUSP_TURN = 2.75;
  */
 const MAX_CURVATURE = 1 / 11;
 const MAX_LATERAL = 0.83;
-const CLEARANCE = 7;
-/** Sim gravity (world.ts) and the boosted top speed: what a crest must not launch. */
-const GRAVITY = 14;
+/** The boosted top speed: a crest must not launch a kart at it. */
 const LAUNCH_SPEED = VMAX * BOOST_MULT;
 /** Past a ramp's lip: the drop and the landing (m), exempt from the slope checks. */
 const RAMP_CLEAR_AFTER = 30;
@@ -75,11 +76,10 @@ const RAMP_CLEAR_AFTER = 30;
 const RAMP_STRAIGHT: [number, number] = [18, 34];
 const RAMP_K = 1 / 50;
 /**
- * The start line needs this stretch (m behind, ahead) under START_K: no
- * corner tighter than a 25 m radius (seeded tracks stay under 1/31).
+ * The start line needs the generator's calm stretch (START_BACK m behind,
+ * START_AHEAD ahead) under START_K: no corner tighter than a 25 m radius
+ * (seeded tracks stay under 1/31).
  */
-const START_BACK = 60;
-const START_AHEAD = 45;
 const START_K = 1 / 25;
 
 export type IssueKind =

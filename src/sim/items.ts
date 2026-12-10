@@ -182,12 +182,17 @@ export function emptyThing(): ItemThing {
 function knock(k: KartState): void {
 	k.hit = HIT_TICKS + HIT_SAFE_TICKS;
 	k.boost = 0;
+	k.driftArm = 0;
+	cancelDrift(k);
+}
+
+/** Drop the drift without a boost; Drift must be released before the next one. */
+export function cancelDrift(k: KartState): void {
 	k.drift = 0;
 	k.driftLevel = 0;
 	k.driftCharge = 0;
 	k.driftGap = 0;
 	k.driftTurn = 0;
-	k.driftArm = 0;
 	k.driftLock = 1;
 }
 
@@ -280,12 +285,14 @@ export function useItem(
 		const vs = sign * Math.max(Math.abs(along), 0.5) * speed;
 		const vl = clamp(dir * side * speed, -GUST_MAX_LAT, GUST_MAX_LAT);
 		const s = mod(k.s + sign * 2.4, track.length);
-		if (level === 1) throwGust(world, k, s, lat0, vs, vl, GUST_BOUNCES);
+		if (level === 1)
+			addThing(world, k, Item.Gust, s, lat0, vs, vl, GUST_BOUNCES);
 		else if (level === 2)
 			for (const d of [-1, 1])
-				throwGust(
+				addThing(
 					world,
 					k,
+					Item.Gust,
 					s,
 					clamp(lat0 + d * TWIN_OFFSET, -half, half),
 					vs,
@@ -294,9 +301,10 @@ export function useItem(
 				);
 		else
 			for (const d of SQUALL_LATS)
-				throwGust(
+				addThing(
 					world,
 					k,
+					Item.Gust,
 					s,
 					clamp(lat0 + d, -half, half),
 					vs * SQUALL_SPEED,
@@ -306,22 +314,27 @@ export function useItem(
 		return;
 	}
 	const s = mod(k.s + (back ? EDDY_TOSS : -EDDY_DROP), track.length);
-	if (level === 1) dropEddy(world, k, s, lat0, 0);
-	else if (level === 2) dropEddy(world, k, s, lat0, 2);
+	if (level === 1) addThing(world, k, Item.Eddy, s, lat0, 0, 0, 0);
+	else if (level === 2) addThing(world, k, Item.Eddy, s, lat0, 0, 0, 2);
 	else
 		for (const d of FAN_LATS)
-			dropEddy(
+			addThing(
 				world,
 				k,
+				Item.Eddy,
 				mod(s - (d !== 0 ? FAN_STAGGER : 0) * (back ? -1 : 1), track.length),
 				clamp(lat0 + d, -half, half),
+				0,
+				0,
 				0,
 			);
 }
 
-function throwGust(
+/** A thrown gust or a dropped eddy (still, vs = vl = 0; bounces 2 = a big one). */
+function addThing(
 	world: World,
 	k: KartState,
+	kind: number,
 	s: number,
 	lat: number,
 	vs: number,
@@ -331,30 +344,11 @@ function throwGust(
 	const t = slot(world.things);
 	t.owner = k.id;
 	t.age = 0;
-	t.kind = Item.Gust;
+	t.kind = kind;
 	t.s = s;
 	t.lat = lat;
 	t.vs = vs;
 	t.vl = vl;
-	t.bounces = bounces;
-}
-
-/** An eddy at (s, lat); `bounces` = 2 marks a big one (item power L2). */
-function dropEddy(
-	world: World,
-	k: KartState,
-	s: number,
-	lat: number,
-	bounces: number,
-): void {
-	const t = slot(world.things);
-	t.owner = k.id;
-	t.age = 0;
-	t.kind = Item.Eddy;
-	t.s = s;
-	t.lat = lat;
-	t.vs = 0;
-	t.vl = 0;
 	t.bounces = bounces;
 }
 

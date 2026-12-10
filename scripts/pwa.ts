@@ -61,19 +61,16 @@ function inside(poly: [number, number][], x: number, y: number): boolean {
 }
 
 function gradient(t: number): [number, number, number] {
-	for (let i = 1; i < STOPS.length; i++) {
-		const [t1, c1] = STOPS[i] as (typeof STOPS)[number];
-		if (t <= t1 || i === STOPS.length - 1) {
-			const [t0, c0] = STOPS[i - 1] as (typeof STOPS)[number];
-			const k = Math.min(1, Math.max(0, (t - t0) / (t1 - t0)));
-			return [0, 1, 2].map((n) =>
-				Math.round(
-					(c0[n] as number) + ((c1[n] as number) - (c0[n] as number)) * k,
-				),
-			) as [number, number, number];
-		}
-	}
-	return [...(STOPS[0] as (typeof STOPS)[number])[1]];
+	// The first stop at or past t (the last one past the end).
+	let i = 1;
+	while (i < STOPS.length - 1 && t > (STOPS[i] as (typeof STOPS)[number])[0])
+		i++;
+	const [t0, c0] = STOPS[i - 1] as (typeof STOPS)[number];
+	const [t1, c1] = STOPS[i] as (typeof STOPS)[number];
+	const k = Math.min(1, Math.max(0, (t - t0) / (t1 - t0)));
+	return [0, 1, 2].map((n) =>
+		Math.round((c0[n] as number) + ((c1[n] as number) - (c0[n] as number)) * k),
+	) as [number, number, number];
 }
 
 /**
@@ -118,24 +115,16 @@ function raster(size: number, bleed: boolean): Uint8Array {
 	return px;
 }
 
-const CRC = new Uint32Array(256).map((_, n) => {
-	let c = n;
-	for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-	return c >>> 0;
-});
-function crc32(bytes: Uint8Array): number {
-	let c = 0xffffffff;
-	for (const b of bytes) c = (CRC[(c ^ b) & 0xff] as number) ^ (c >>> 8);
-	return (c ^ 0xffffffff) >>> 0;
-}
-
 function chunk(type: string, data: Uint8Array): Uint8Array {
 	const out = new Uint8Array(12 + data.length);
 	const dv = new DataView(out.buffer);
 	dv.setUint32(0, data.length);
 	out.set(new TextEncoder().encode(type), 4);
 	out.set(data, 8);
-	dv.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+	dv.setUint32(
+		8 + data.length,
+		Bun.hash.crc32(out.subarray(4, 8 + data.length)),
+	);
 	return out;
 }
 
@@ -151,19 +140,12 @@ function png(size: number, rgba: Uint8Array): Uint8Array<ArrayBuffer> {
 			rgba.subarray(y * size * 4, (y + 1) * size * 4),
 			y * (size * 4 + 1) + 1,
 		);
-	const parts = [
+	return Buffer.concat([
 		new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
 		chunk("IHDR", head),
 		chunk("IDAT", new Uint8Array(deflateSync(rows, { level: 9 }))),
 		chunk("IEND", new Uint8Array(0)),
-	];
-	const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-	let o = 0;
-	for (const p of parts) {
-		out.set(p, o);
-		o += p.length;
-	}
-	return out;
+	]);
 }
 
 export interface PwaFile {

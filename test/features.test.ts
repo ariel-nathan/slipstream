@@ -112,7 +112,7 @@ describe("placement", () => {
 	});
 });
 
-/** One kart on the centreline `back` m before s, rolling at `speed`. */
+/** One kart on the centreline at s, rolling at `speed`. */
 function launchAt(track: Track, s: number, speed: number): World {
 	const w = createWorld(track, 1, { items: false });
 	while (w.phase === "countdown") stepWorld(w, track, [NEUTRAL_INPUT]);
@@ -181,7 +181,7 @@ test("air tricks: Drift + steer spins and a square landing boosts; Drift alone o
 	expect(held.speed).toBeLessThan(held.before * 0.9);
 });
 
-test("12 bots on a track with every feature: identical twice, and a mid-race snapshot resumes exactly", () => {
+test("12 bots on a track with every feature: a run resumed from a mid-race snapshot ends identical", () => {
 	// Seed 7: ramp, mud, oil, pads and a sweeper gate.
 	const track = generateTrack(7);
 	const kinds = new Set(trackFeatures(track).map((f) => f.kind));
@@ -215,11 +215,11 @@ test("12 bots on a track with every feature: identical twice, and a mid-race sna
 		}
 		return { bytes: encodeWorld(w), slips, tricks };
 	};
+	// c is a second run from scratch that also resumes from a snapshot, so it
+	// matching a covers plain determinism too.
 	const a = run();
-	const b = run();
 	const c = run(COUNTDOWN_TICKS + 40 * TICK_RATE);
 	expect(a.slips).toBeGreaterThan(0);
 	expect(a.tricks).toBeGreaterThan(0);
-	expect(b.bytes).toEqual(a.bytes);
 	expect(c.bytes).toEqual(a.bytes);
 });

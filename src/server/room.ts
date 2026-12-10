@@ -1,8 +1,8 @@
 /**
  * Authoritative race room. Transport-agnostic (talks to `Connection`s) and
  * clock-agnostic: the host calls `advance(nowMs)` and the room steps the sim
- * at exactly TICK_RATE via an accumulator. Runs in the solo Web Worker and on
- * the Bun server alike.
+ * at exactly TICK_RATE via an accumulator. Runs in the solo Web Worker, on
+ * the Bun server and in the Cloudflare RoomDO (cloud/src/room-do.ts) alike.
  *
  * - Up to `karts` (<= MAX_KARTS) seats; bots fill empty seats and take over
  *   for players who disconnect. Finished karts are driven by botInput.
@@ -170,6 +170,28 @@ export interface RoomOptions {
 	onStep?: (world: World) => void;
 	/** Called once per real race (not lobby previews), on the tick it finishes. */
 	onResult?: (result: RaceResult) => void;
+}
+
+/**
+ * The solo room (Web Worker, or inline on the page): anyone may restart and
+ * the pause menu freezes the race.
+ */
+export function soloRoom(init: {
+	seed: number;
+	karts: number;
+	items?: boolean;
+	code?: Uint8Array | null;
+	rules?: RaceRules;
+}): Room {
+	return new Room({
+		seed: init.seed,
+		code: init.code ?? null,
+		karts: init.karts,
+		items: init.items,
+		rules: init.rules,
+		restart: "anyone",
+		pausable: true,
+	});
 }
 
 /** Who a connection is, as vouched for by the host (e.g. a signed ticket). */
@@ -523,9 +545,8 @@ export class Room {
 		return Math.max(0, ticks * TICK_MS - this.acc);
 	}
 
-	/** Start a new race now (optionally on a new seed). */
-	restart(seed?: number): void {
-		if (seed !== undefined) this.setSeed(seed);
+	/** Start a new race now. */
+	restart(): void {
 		if (this.lobbyOn) this.startRace();
 		else this.newRace();
 	}

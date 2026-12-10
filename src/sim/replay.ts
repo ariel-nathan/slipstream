@@ -13,6 +13,7 @@
  * 12 keyframes of ~3.7 KB = 45 KB, so about 130 KB.
  */
 import { TICK_RATE } from "./constants.ts";
+import { sameBytes } from "./trackcode.ts";
 import type { Input, Track, World } from "./types.ts";
 import { cloneWorld, decodeWorld, encodeWorld, stepWorld } from "./world.ts";
 
@@ -231,14 +232,7 @@ export class ReplayPlayer {
 		const key = r.keyframe(w.tick);
 		if (key && !sameBytes(encodeWorld(w), key)) {
 			this.desyncs++;
-			const fixed = decodeWorld(key);
-			this.world = fixed;
+			this.world = decodeWorld(key);
 		}
 	}
-}
-
-function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
-	if (a.length !== b.length) return false;
-	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-	return true;
 }

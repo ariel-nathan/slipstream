@@ -5,37 +5,10 @@
  */
 import type { NetSession } from "../../net/session.ts";
 import { canRestart, inviteUrl, playerCount } from "../online.ts";
-import { h } from "./dom.ts";
+import { button, chip, copyFlash, h, plural, setLabel } from "./dom.ts";
 import { kartColor } from "./minimap.ts";
 import { type PauseScreen, type ResultsScreen, Screen } from "./screens.ts";
 import { cleanName } from "./settings.ts";
-
-function button(label: string, cls = "btn", primary = false) {
-	return h(
-		"button",
-		{ class: cls, type: "button", "data-primary": primary },
-		h("span", "btn-label", label),
-	);
-}
-
-function setLabel(b: HTMLButtonElement, text: string) {
-	const l = b.querySelector(".btn-label");
-	if (l) l.textContent = text;
-}
-
-/** Copy `text`, then flash the outcome on the button for a moment. */
-function copy(b: HTMLButtonElement, text: string, idle: string) {
-	void navigator.clipboard?.writeText(text).then(
-		() => flash(b, "Copied", idle),
-		() => flash(b, "Copy failed", idle),
-	);
-}
-function flash(b: HTMLButtonElement, text: string, idle: string) {
-	b.textContent = text;
-	setTimeout(() => {
-		b.textContent = idle;
-	}, 1400);
-}
 
 /** Title → Online: driver name, create a room, or join one by code. */
 export class OnlineScreen extends Screen {
@@ -67,11 +40,7 @@ export class OnlineScreen extends Screen {
 	/** A ranked search runs: the private room controls are locked. */
 	private held = false;
 	private retry: (() => void) | null = null;
-	private retryBtn = h(
-		"button",
-		{ class: "chip-btn", type: "button" },
-		"Try again",
-	);
+	private retryBtn = chip("Try again");
 
 	onCreate: () => void = () => {};
 	onJoin: (code: string) => void = () => {};
@@ -205,11 +174,7 @@ export class LostScreen extends Screen {
 class RoomCard {
 	readonly el = h("div", "room-card");
 	private code = h("span", "room-code");
-	private copyBtn = h(
-		"button",
-		{ class: "chip-btn", type: "button" },
-		"Copy link",
-	);
+	private copyBtn = chip("Copy link");
 	private count = h("span", "room-count");
 	private list = h("div", "room-players");
 	private note = h("p", "room-note", "");
@@ -230,7 +195,7 @@ class RoomCard {
 			this.note,
 		);
 		this.copyBtn.addEventListener("click", () =>
-			copy(this.copyBtn, inviteUrl(this.room), "Copy link"),
+			copyFlash(this.copyBtn, inviteUrl(this.room), "Copy link"),
 		);
 	}
 
@@ -245,7 +210,7 @@ class RoomCard {
 		this.code.textContent = code;
 		// Bots (empty seats, or a player who left mid-race) are only counted.
 		const bots = s.roster.filter((r) => r.bot).length;
-		this.count.textContent = `${humans} ${humans === 1 ? "player" : "players"} · ${bots} ${bots === 1 ? "bot" : "bots"}`;
+		this.count.textContent = `${plural(humans, "player")} · ${plural(bots, "bot")}`;
 		const chips: HTMLElement[] = [];
 		s.roster.forEach((r, i) => {
 			if (r.bot) return;
