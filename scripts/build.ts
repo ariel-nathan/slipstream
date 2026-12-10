@@ -1,11 +1,15 @@
 // Production build: static bundle in dist/.
 import { mkdir, rm } from "node:fs/promises";
+import { resolve } from "node:path";
 import { buildWorker } from "../src/server/bundle.ts";
 import { buildFaust } from "./faust.ts";
 import { pwaFiles } from "./pwa.ts";
 
-await rm("./dist", { recursive: true, force: true });
-await mkdir("./dist", { recursive: true });
+// An absolute path: on Windows, Bun's rm with force quietly skipped the
+// relative "./dist", so old chunks piled up from build to build.
+const dist = resolve(import.meta.dir, "../dist");
+await rm(dist, { recursive: true, force: true });
+await mkdir(dist, { recursive: true });
 
 const hashOf = (bytes: Uint8Array) =>
 	new Bun.CryptoHasher("sha256").update(bytes).digest("hex").slice(0, 10);
@@ -46,6 +50,9 @@ const result = await Bun.build({
 	define: {
 		__SLIPSTREAM_WORKER__: JSON.stringify(workerFile),
 		__SLIPSTREAM_AUDIO__: JSON.stringify(audioFiles),
+		// Single-player site (SLIPSTREAM_SOLO=1): online shows as coming soon
+		// and its code paths drop out of the bundle (src/client/edition.ts).
+		__SLIPSTREAM_SOLO__: JSON.stringify(process.env.SLIPSTREAM_SOLO === "1"),
 		// Online room server URL baked into the page (default: port 8787 on
 		// the page's own host; ?server= overrides either at runtime).
 		__SLIPSTREAM_SERVER__: JSON.stringify(process.env.SLIPSTREAM_SERVER ?? ""),

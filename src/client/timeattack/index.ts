@@ -30,6 +30,7 @@ import {
 } from "../../net/time-attack.ts";
 import { type ReplayChunk, TICK_RATE, type Track } from "../../sim/index.ts";
 import { type Cloud, CloudError } from "../cloud/api.ts";
+import { SOLO } from "../edition.ts";
 import { formatTime } from "../ui/dom.ts";
 import { RunGhost } from "./ghost.ts";
 import { loadMedals, type MedalInfo } from "./medals.ts";
@@ -152,7 +153,9 @@ export class TimeAttack {
 		const info = this.info;
 		if (!cloud) {
 			this.hub.board.setStatus(
-				"The leaderboard needs the online service. Medals work offline.",
+				SOLO
+					? "Global leaderboards are coming soon. Your best and medals are saved on this device."
+					: "The leaderboard needs the online service. Medals work offline.",
 			);
 			return;
 		}
@@ -306,7 +309,9 @@ export class TimeAttack {
 		const info = this.info;
 		if (!cloud) {
 			r.setStatus(
-				"Saved on this device. The leaderboard needs the online service.",
+				SOLO
+					? "Saved on this device. Global leaderboards are coming soon."
+					: "Saved on this device. The leaderboard needs the online service.",
 			);
 			return;
 		}

@@ -91,6 +91,8 @@ Phones and tablets (iOS Safari, Android Chrome) play in landscape. Pressing Race
 | -------------------------------- | ------------------------------------------------------------------------ |
 | `bun dev`                        | Dev server with hot reload, plus the online room server (`ROOM=0` skips) |
 | `bun run build`                  | Static production build in `dist/`                                       |
+| `bun run site:preview`           | Single-player site build (online "coming soon"), served locally on :5198 |
+| `bun run site:deploy`            | Same build, published to Cloudflare (`site/wrangler.jsonc`)              |
 | `bun scripts/server.ts`          | Online room server (WebSocket, and WebTransport when available) on :8787 |
 | `bun scripts/sim-race.ts [seed]` | Headless 12-bot race: results, lap times, µs per tick                    |
 | `bun test`                       | Sim determinism and robustness, plus the rollback netcode test           |

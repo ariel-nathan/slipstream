@@ -39,6 +39,7 @@ import { GameAudio, type MusicCue, type MusicState } from "./audio/index.ts";
 import { CloudError, cloud } from "./cloud/api.ts";
 import type { CloudUi } from "./cloud/ui.ts";
 import { dailyLabel, dailySeed } from "./daily.ts";
+import { SOLO } from "./edition.ts";
 import type { Editor } from "./editor/index.ts";
 import { GhostRacer } from "./ghost/index.ts";
 import { Graphics } from "./graphics.ts";
@@ -327,8 +328,11 @@ function writeRoom(code: string) {
 /** The current track's code (null: the seed's generated track). */
 let code = parseTrackCode();
 let seed = code ? customSeed(code) : (parseSeed() ?? randomSeed());
-/** Invite link opened (?room=CODE): join it once the game is up. */
-const inviteCode = linkedRoom();
+/**
+ * Invite link opened (?room=CODE): join it once the game is up. The
+ * single-player site has no rooms: the link just opens the title.
+ */
+const inviteCode = SOLO ? null : linkedRoom();
 if (!inviteCode) writeSeed(seed);
 
 // ---- Boot the sim session and renderer ------------------------------------
@@ -739,7 +743,7 @@ let paintedLooks: Looks[] | null = null;
 // ---- Online rooms ---------------------------------------------------------
 
 function openOnline() {
-	if (mode !== "title" || overlay) return;
+	if (SOLO || mode !== "title" || overlay) return;
 	overlay = "online";
 	cloudUi?.reset();
 	title.hide();
@@ -827,8 +831,8 @@ onlineScreen.onJoin = (code) =>
 	void goOnline(`Joining ${code}…`, (name) => joinRoom(code, opts(name), true));
 /** Cloud mode (accounts, quick play, ranked): see cloud/api.ts. */
 let cloudUi: CloudUi | null = null;
-const cloudApi = cloud();
-if (cloudApi) {
+const cloudApi = SOLO ? null : cloud();
+if (!SOLO && cloudApi) {
 	const { CloudUi } = await import("./cloud/ui.ts");
 	cloudUi = new CloudUi(cloudApi, onlineScreen, title, {
 		join: goOnline,
@@ -1236,7 +1240,13 @@ function watchRoom(now: number) {
 	toasts.observe(humanNames(net));
 }
 
-title.online.addEventListener("click", openOnline);
+title.online.addEventListener("click", () => {
+	if (SOLO)
+		title.showNotice(
+			"Online racing is coming soon. For now, race the bots or set a time on the daily track.",
+		);
+	else openOnline();
+});
 onlineScreen.back.addEventListener("click", closeOnline);
 lostScreen.leave.addEventListener("click", () => void leaveRoom());
 lostScreen.reconnect.addEventListener("click", () => {
