@@ -82,7 +82,7 @@ export class GameAudio {
 			void ctx.suspend().catch(() => {});
 	}
 
-	/** Start a backend on a context (live, or offline for renders/tests). */
+	/** Start a backend on a context. */
 	async attach(ctx: BaseAudioContext): Promise<void> {
 		this.ctx = ctx;
 		this.music?.dispose();

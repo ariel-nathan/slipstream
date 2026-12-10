@@ -1,6 +1,6 @@
 // slipstream game audio: the whole mix and master bus in one Faust DSP.
 // Compiled to WebAssembly at dev/build time (scripts/faust.ts) and run in an
-// AudioWorklet (worklet.ts). GameAudio (faust.ts) drives the controls below:
+// AudioWorklet (worklet.ts). FaustAudio (faust.ts) drives the controls below:
 // continuous ones per frame, one-shots by bumping a counter ("trigger").
 //
 // Library functions used and their licenses: os.osc, os.polyblep_triangle,

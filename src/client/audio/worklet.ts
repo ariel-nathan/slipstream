@@ -2,7 +2,7 @@
  * AudioWorklet processor running the compiled Faust DSP (game.dsp). Bundled
  * on its own by scripts/faust.ts, which bakes in the DSP's control table as
  * __FAUST__. The main thread passes the compiled WebAssembly.Module in
- * processorOptions. Each control is a k-rate AudioParam, so GameAudio can
+ * processorOptions. Each control is a k-rate AudioParam, so FaustAudio can
  * schedule changes and one-shots on the context clock (works offline too).
  */
 
