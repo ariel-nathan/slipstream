@@ -9,6 +9,19 @@ bun dev          # http://localhost:5173 (and the online room server on :8787)
 
 Press **Race**. Every track is a seed: `?t=1234` shares one, and `?t=sky-42` or `?t=city-7` picks a skyway or city track (docs/map-concepts.md). **Today's track** (or `?t=daily`) is the same for everyone on a given UTC day.
 
+## Track editor
+
+**Create** (title) starts a new track; **Remix** (title, pause, results) opens the current one. The editor works on the real 3D track: the camera orbits, pans and zooms over the road and scenery (**Top view** for a plan, **Frame** to see it all).
+
+- **Shape.** Corners are balls on stems. Drag one to move it: edges snap to 15° steps, or else to a 5 m grid (**Snap**, or G; hold Alt to flip it for one drag). Pick a corner to shape it on the road: the arrow (or Shift-drag) raises it, the violet grips at the road edges set its width, the pink grip its roominess and the amber grip its banking. The sliders do the same. A **+** between corners, a double-click on the road or N adds a corner; Delete removes one.
+- **Features.** Click or tap the road to place the chosen feature (pad, mud, oil, sweeper, planter, tram, ramp), drag its pin along the road, Delete to remove it. **Place automatically** hands them back to the generator.
+- **Start from** a quick shape, or **Sketch** the loop in one stroke on the plan.
+- Problems glow red on the road itself (the list in the panel flies to each one). Undo and redo (Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y) cover every change. The meter shows the length and a bot's lap time.
+- **Test drive** races the track at once. **Back to editor** (pause or results) returns with the history intact. **Copy link** shares it as `?c=…`.
+- Mouse: left-drag on empty ground orbits (pans in top view), right or middle drag pans, the wheel zooms about the cursor; Q/E turn, T top view, F frame. Touch: one finger orbits, two pinch, pan and twist. Gamepad: right stick orbits, triggers zoom, the shoulders pick corners, the d-pad / left stick moves the picked one, X undoes and Y toggles the top view.
+
+The road rebuilds on every change through the same `buildSpec` the race uses (a few ms), so a soft ghost of the new road follows a drag at once; the world around it (terrain, scenery) catches up when the pointer rests.
+
 ## Online
 
 Press **Online**, then **Create room**. You get a short invite code (`?room=K7QX2M` in the address bar) and land in the room's **lobby**, with bots racing a preview of the track behind it. **Copy link** (lobby or pause menu) shares the invite; opening it joins straight away. Friends can also type the code under **Join**.
