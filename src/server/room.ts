@@ -172,6 +172,28 @@ export interface RoomOptions {
 	onResult?: (result: RaceResult) => void;
 }
 
+/**
+ * The solo room (Web Worker, or inline on the page): anyone may restart and
+ * the pause menu freezes the race.
+ */
+export function soloRoom(init: {
+	seed: number;
+	karts: number;
+	items?: boolean;
+	code?: Uint8Array | null;
+	rules?: RaceRules;
+}): Room {
+	return new Room({
+		seed: init.seed,
+		code: init.code ?? null,
+		karts: init.karts,
+		items: init.items,
+		rules: init.rules,
+		restart: "anyone",
+		pausable: true,
+	});
+}
+
 /** Who a connection is, as vouched for by the host (e.g. a signed ticket). */
 export interface PlayerIdentity {
 	/** Opaque id (an account id), reported back in RaceResult. */

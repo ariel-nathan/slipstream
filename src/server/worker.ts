@@ -15,7 +15,7 @@
 import { portConnection } from "../net/connections.ts";
 import { medalTimes, simVersion } from "../net/time-attack.ts";
 import { botLapTicks, generateTrack, type RaceRules } from "../sim/index.ts";
-import { Room } from "./room.ts";
+import { type Room, soloRoom } from "./room.ts";
 
 export interface WorkerInit {
 	type: "init";
@@ -65,22 +65,11 @@ globalThis.addEventListener("message", (e: Event) => {
 		return;
 	}
 	if (msg?.type === "laptime") {
-		const reply = { type: "laptime", ticks: botLapTicks(msg.code) };
-		(globalThis as unknown as { postMessage(m: unknown): void }).postMessage(
-			reply,
-		);
+		postMessage({ type: "laptime", ticks: botLapTicks(msg.code) });
 		return;
 	}
 	if (msg?.type !== "init" || room) return;
-	room = new Room({
-		seed: msg.seed,
-		code: msg.code ?? null,
-		karts: msg.karts,
-		items: msg.items,
-		rules: msg.rules,
-		restart: "anyone",
-		pausable: true,
-	});
+	room = soloRoom(msg);
 	room.join(portConnection(msg.port));
 	room.advance(performance.now());
 	loop();

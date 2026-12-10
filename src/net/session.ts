@@ -13,6 +13,7 @@
  */
 
 import type { TransportInfo } from "../server/main.ts";
+import type { WorkerInit } from "../server/worker.ts";
 import type {
 	Input,
 	RaceRules,
@@ -237,23 +238,21 @@ export function workerUrl(): URL {
 
 const WORKER_TIMEOUT_MS = 5000;
 
+/** The solo room's setup (as the worker's init message carries it). */
+type SoloInit = Omit<WorkerInit, "type" | "port">;
+
 async function startWorker(
-	seed: number,
-	karts: number,
+	init: SoloInit,
 	name: string | undefined,
-	items: boolean,
 	looks: Looks | undefined,
-	rules: RaceRules | undefined,
-	code: Uint8Array | null,
 ): Promise<NetSession> {
 	const worker = new Worker(workerUrl(), { type: "module", name: "room" });
 	const channel = new MessageChannel();
 	const conn = portConnection(channel.port1);
 	const client = new NetClient(conn, { name, looks });
-	worker.postMessage(
-		{ type: "init", seed, karts, items, rules, code, port: channel.port2 },
-		[channel.port2],
-	);
+	worker.postMessage({ type: "init", ...init, port: channel.port2 }, [
+		channel.port2,
+	]);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let onError: ((e: ErrorEvent) => void) | undefined;
 	try {
@@ -284,24 +283,12 @@ async function startWorker(
 }
 
 async function startInline(
-	seed: number,
-	karts: number,
+	init: SoloInit,
 	name: string | undefined,
-	items: boolean,
 	looks: Looks | undefined,
-	rules: RaceRules | undefined,
-	code: Uint8Array | null,
 ): Promise<NetSession> {
-	const { Room } = await import("../server/room.ts");
-	const room = new Room({
-		seed,
-		code,
-		karts,
-		items,
-		rules,
-		restart: "anyone",
-		pausable: true,
-	});
+	const { soloRoom } = await import("../server/room.ts");
+	const room = soloRoom(init);
 	const [clientEnd, roomEnd] = createPipe();
 	room.join(roomEnd);
 	const client = new NetClient(clientEnd, { name, looks });
@@ -348,32 +335,21 @@ export async function estimateLap(code: Uint8Array): Promise<number> {
 export async function createLocalSession(
 	opts: SessionOptions,
 ): Promise<NetSession> {
-	const karts = Math.max(1, Math.min(opts.karts ?? MAX_KARTS, MAX_KARTS));
-	const items = opts.items ?? true;
+	const init: SoloInit = {
+		seed: opts.seed,
+		karts: Math.max(1, Math.min(opts.karts ?? MAX_KARTS, MAX_KARTS)),
+		items: opts.items ?? true,
+		rules: opts.rules,
+		code: opts.code ?? null,
+	};
 	if (!opts.inline && typeof Worker !== "undefined") {
 		try {
-			return await startWorker(
-				opts.seed,
-				karts,
-				opts.name,
-				items,
-				opts.looks,
-				opts.rules,
-				opts.code ?? null,
-			);
+			return await startWorker(init, opts.name, opts.looks);
 		} catch (e) {
 			console.warn("slipstream: solo worker unavailable, running inline", e);
 		}
 	}
-	return startInline(
-		opts.seed,
-		karts,
-		opts.name,
-		items,
-		opts.looks,
-		opts.rules,
-		opts.code ?? null,
-	);
+	return startInline(init, opts.name, opts.looks);
 }
 
 /**
